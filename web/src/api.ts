@@ -6,9 +6,53 @@ import type {
   Status,
 } from "./types";
 
+/** A non-2xx reply. `retryAfter` is the server's Retry-After in seconds, when it sent one. */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+    readonly retryAfter: number | null,
+  ) {
+    super(HttpError.describe(status, detail));
+    this.name = "HttpError";
+  }
+
+  /** Overloaded (503) or rate limited (429): worth trying again after a pause. */
+  get busy(): boolean {
+    return this.status === 503 || this.status === 429;
+  }
+
+  private static describe(status: number, detail: string): string {
+    if (status === 503) return "the server is busy right now. Please try again in a moment.";
+    if (status === 429) return "too many requests. Please wait a moment and try again.";
+    return detail ? `${detail} (${status})` : `HTTP ${status}`;
+  }
+}
+
+/** Overloads and network failures heal on their own; other errors (4xx) will not. */
+export function isTransient(err: unknown): boolean {
+  if (err instanceof HttpError) return err.busy || err.status >= 500;
+  return err instanceof TypeError; // fetch() rejects with a TypeError when the network fails
+}
+
+async function readDetail(r: Response): Promise<string> {
+  const text = await r.text().catch(() => "");
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    if (typeof body.detail === "string") return body.detail;
+  } catch {
+    // not JSON: fall through to the raw text
+  }
+  return text.slice(0, 200);
+}
+
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const r = await fetch(url, { signal });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {
+    const seconds = Number(r.headers.get("Retry-After"));
+    const retryAfter = Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+    throw new HttpError(r.status, await readDetail(r), retryAfter);
+  }
   return r.json() as Promise<T>;
 }
 

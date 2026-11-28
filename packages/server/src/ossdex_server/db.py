@@ -37,8 +37,11 @@ class ReadDb:
     SQLite releases the GIL while it runs a query, so threads with their own connections really run
     in parallel (WAL mode: readers never block each other or the collector's writer). Three limits
     keep a busy public server healthy:
-    - `max_concurrent` caps the requests using SQLite at once *in this process* (default 1, see
-      `open_db`): Python's sqlite3 hands the GIL over on every row step, so competing threads burn
+    - each *lane* caps the requests using SQLite at once *in this process*: `max_concurrent` for the
+      web UI's API (lane "api", default 1, see `open_db`) and `max_concurrent_mcp` for MCP tool
+      calls (lane "mcp", defaults to the same number). Separate lanes mean a burst of slow MCP
+      analyses cannot starve the UI, at the cost of up to two queries per process competing for
+      the GIL. Python's sqlite3 hands the GIL over on every row step, so competing threads burn
       CPU in the kernel instead of working (measured: 4 threads in one process are slower than 1,
       while 4 processes are 4x faster). Scale with worker processes, not threads;
     - `budget()` gives a request a deadline and holds a slot for the whole request, so requests do
@@ -50,14 +53,21 @@ class ReadDb:
 
     PROGRESS_STEPS = 20_000  # SQLite VM instructions between deadline checks
 
+    LANES = ("api", "mcp")
+
     def __init__(self, path: Path, *, check_schema: bool = True, max_concurrent: int | None = None,
-                 query_timeout: float | None = None):
+                 max_concurrent_mcp: int | None = None, query_timeout: float | None = None):
         self.path = Path(path)
         if not self.path.exists():
             raise DbError(f"database not found: {self.path} "
                           "(run `ossdex-collector update` to collect repos, or set OSSDEX_DB)")
         self.query_timeout = query_timeout
-        self._gate = threading.BoundedSemaphore(max_concurrent) if max_concurrent else None
+        mcp_cap = max_concurrent if max_concurrent_mcp is None else max_concurrent_mcp
+        self._gates: dict[str, threading.BoundedSemaphore | None] = {
+            "api": threading.BoundedSemaphore(max_concurrent) if max_concurrent else None,
+            "mcp": threading.BoundedSemaphore(mcp_cap) if mcp_cap else None,
+        }
+        self._gate = self._gates["api"]  # the lane for plain queries outside a budget() block
         self._local = threading.local()
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
@@ -90,18 +100,22 @@ class ReadDb:
 
     # ---- time budget ----
     @contextmanager
-    def budget(self, seconds: float | None = None) -> Iterator[None]:
-        """Give the queries this thread runs inside the block one shared deadline. Nested blocks keep
-        the earlier deadline."""
+    def budget(self, seconds: float | None = None, lane: str = "api") -> Iterator[None]:
+        """Give the queries this thread runs inside the block one shared deadline and hold one slot
+        of `lane` ("api" for the web UI, "mcp" for tool calls) for the whole block. Nested blocks
+        keep the earlier deadline and the slot already held."""
+        if lane not in self._gates:
+            raise ValueError(f"lane must be one of {self.LANES}")
+        gate = self._gates[lane]
         seconds = self.query_timeout if seconds is None else seconds
         previous = getattr(self._local, "deadline", None)
         if seconds is not None:
             deadline = time.monotonic() + seconds
             self._local.deadline = deadline if previous is None else min(previous, deadline)
-        outermost = not getattr(self._local, "holding", False) and self._gate is not None
+        outermost = not getattr(self._local, "holding", False) and gate is not None
         try:
             if outermost:
-                if not self._gate.acquire(timeout=seconds):
+                if not gate.acquire(timeout=seconds):
                     raise QueryTimeout("server busy: no free query slot before the time budget ended")
                 self._local.holding = True
             try:
@@ -109,7 +123,7 @@ class ReadDb:
             finally:
                 if outermost:
                     self._local.holding = False
-                    self._gate.release()
+                    gate.release()
         finally:
             self._local.deadline = previous
 
@@ -217,9 +231,11 @@ class ReadDb:
 
 
 def open_db(path: Path) -> ReadDb:
-    """The production reader: `OSSDEX_MAX_QUERIES` requests using SQLite at once per process
-    (default 1: add worker processes instead) and each request limited to `OSSDEX_QUERY_TIMEOUT`
-    seconds (default 5), queue time included."""
+    """The production reader: per process, `OSSDEX_MAX_QUERIES` web UI requests (default 1) and
+    `OSSDEX_MAX_QUERIES_MCP` MCP tool calls (default 1) using SQLite at once (to serve more, add
+    worker processes), and each request limited to `OSSDEX_QUERY_TIMEOUT` seconds (default 5),
+    queue time included."""
     cap = int(os.environ.get("OSSDEX_MAX_QUERIES") or 1)
+    mcp_cap = int(os.environ.get("OSSDEX_MAX_QUERIES_MCP") or 1)
     timeout = float(os.environ.get("OSSDEX_QUERY_TIMEOUT") or 5)
-    return ReadDb(path, max_concurrent=cap, query_timeout=timeout)
+    return ReadDb(path, max_concurrent=cap, max_concurrent_mcp=mcp_cap, query_timeout=timeout)

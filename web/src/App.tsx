@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { fetchFacets, fetchRepos, fetchStatus } from "./api";
+import { fetchFacets, fetchRepos, fetchStatus, isTransient } from "./api";
 import Filters from "./Filters";
 import {
   IconBookOpen,
@@ -228,6 +228,7 @@ export default function App() {
               data={repos.data}
               loading={repos.isFetching}
               error={repos.error}
+              retrying={repos.isFetching && repos.failureCount > 0 && isTransient(repos.failureReason)}
               state={state}
               pageSize={PAGE_SIZE}
               onChange={update}

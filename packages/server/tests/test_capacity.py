@@ -308,3 +308,81 @@ def test_a_request_queued_past_its_deadline_is_refused_not_run(db_path):
     with db.budget(1):
         assert db.scalar("SELECT 1") == 1
     db.close()
+
+
+# ---- separate lanes for the web UI and MCP ----
+def _hold(db, lane, seconds=10):
+    """Occupy one slot of `lane` from another thread until the returned event is set."""
+    release, held = threading.Event(), threading.Event()
+
+    def hold():
+        with db.budget(seconds, lane=lane):
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    assert held.wait(2)
+    return release, t
+
+
+@pytest.mark.parametrize(("busy", "free"), [("mcp", "api"), ("api", "mcp")])
+def test_a_busy_lane_does_not_block_the_other(db_path, busy, free):
+    db = ReadDb(db_path, max_concurrent=1, max_concurrent_mcp=1)
+    release, t = _hold(db, busy)
+    started = time.perf_counter()
+    with db.budget(0.5, lane=free):
+        assert db.scalar("SELECT 1") == 1
+    assert time.perf_counter() - started < 0.4
+    # the busy lane itself still queues and refuses past the deadline
+    with pytest.raises(QueryTimeout, match="busy"), db.budget(0.2, lane=busy):
+        pytest.fail("the body must not run without a slot")
+    release.set()
+    t.join()
+    db.close()
+
+
+def test_plain_queries_use_the_api_lane(db_path):
+    db = ReadDb(db_path, max_concurrent=1, max_concurrent_mcp=1)
+    release, t = _hold(db, "api")
+    with pytest.raises(QueryTimeout, match="busy"), db.budget(0.2):
+        db.query("SELECT 1")
+    release.set()
+    t.join()
+    db.close()
+
+
+def test_the_mcp_lane_defaults_to_the_api_cap(db_path):
+    db = ReadDb(db_path, max_concurrent=2)
+    assert db._gates["mcp"] is not None and db._gates["mcp"]._value == 2
+    unbounded = ReadDb(db_path)
+    assert unbounded._gates == {"api": None, "mcp": None}
+    with pytest.raises(ValueError), db.budget(lane="nope"):
+        pass
+    unbounded.close()
+    db.close()
+
+
+def test_a_tool_call_runs_in_the_mcp_lane(settings):
+    db = ReadDb(settings.db_path, max_concurrent=1, max_concurrent_mcp=1, query_timeout=0.3)
+    tb = Toolbox(db, settings)
+    release, t = _hold(db, "api")  # the web UI's slot is taken: tools still answer
+    res = tb.call("facets", {})
+    assert "error" not in res, res
+    release.set()
+    t.join()
+    release, t = _hold(db, "mcp")  # the MCP slot is taken: the tool call is refused
+    res = tb.call("facets", {})
+    assert "error" in res and "busy" in res["error"], res
+    release.set()
+    t.join()
+    db.close()
+
+
+def test_open_db_reads_both_lane_caps(db_path, monkeypatch):
+    from ossdex_server.db import open_db
+    monkeypatch.setenv("OSSDEX_MAX_QUERIES", "3")
+    monkeypatch.setenv("OSSDEX_MAX_QUERIES_MCP", "2")
+    db = open_db(db_path)
+    assert db._gates["api"]._value == 3 and db._gates["mcp"]._value == 2
+    db.close()

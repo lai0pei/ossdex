@@ -406,6 +406,8 @@ export default function RepoList(props: {
   data: RepoPage | undefined;
   loading: boolean;
   error: Error | null;
+  /** A transient failure (busy server, dropped connection) is being retried. */
+  retrying?: boolean;
   state: ListState;
   pageSize: number;
   onChange: (p: Partial<ListState>, resetPage?: boolean) => void;
@@ -455,7 +457,11 @@ export default function RepoList(props: {
 
   return (
     <section className="list">
-      {props.error && <div className="error-banner">Could not load repositories: {props.error.message}</div>}
+      {props.retrying ? (
+        <div className="error-banner" role="status">Server is busy, retrying…</div>
+      ) : (
+        props.error && <div className="error-banner" role="alert">Could not load repositories: {props.error.message}</div>
+      )}
 
       <ul className="repos profile-grid">
         {props.loading && !data && Array.from({ length: 8 }).map((_, idx) => (

@@ -8,7 +8,8 @@ User=ossdex
 Group=ossdex
 WorkingDirectory=/srv/ossdex
 EnvironmentFile=/etc/ossdex/server.env
-# One request at a time per worker, so OSSDEX_WORKERS (see server.env) is the number of requests served in parallel.
+# Per worker, one web UI request and one MCP tool call at a time (separate lanes), so OSSDEX_WORKERS (see server.env)
+# sets how many of each are served in parallel.
 ExecStart=/srv/ossdex/.venv/bin/ossdex-server serve --host 127.0.0.1 --port 8200
 Restart=on-failure
 RestartSec=3

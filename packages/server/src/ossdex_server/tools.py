@@ -191,7 +191,9 @@ class Toolbox:
         except ValidationError as e:
             return {"error": "invalid arguments", "details": json.loads(e.json())[:5]}
         try:
-            with self.db.budget():  # one time limit for everything this call queries
+            # one time limit for everything this call queries, in the MCP lane so slow analyses
+            # never use up the web UI's query slot
+            with self.db.budget(lane="mcp"):
                 meta = self.meta()
                 res = tool.handler(args)
             if "as_of" not in res:
