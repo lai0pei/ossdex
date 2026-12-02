@@ -1210,7 +1210,8 @@ mark {
 }
 
 .repo-table {
-  --rt-cols: minmax(0, 1fr) 118px 116px 64px 132px 104px 60px;
+  /* # | repository | language | license | stars | gain | updated | created | actions */
+  --rt-cols: 36px minmax(0, 1fr) 112px 112px 64px 72px 100px 100px 60px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1239,6 +1240,10 @@ mark {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.rt-head .rt-cell {
+  white-space: nowrap;
 }
 
 .rt-head-note {
@@ -1421,10 +1426,9 @@ mark {
   font-weight: 600;
 }
 
-.rt-gain {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.rt-rank {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .rt-up {
@@ -1440,12 +1444,8 @@ mark {
   color: var(--muted);
 }
 
-.rt-spark {
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.rt-updated {
+.rt-updated,
+.rt-created {
   font-size: 12.5px;
   color: var(--muted);
   white-space: nowrap;
@@ -1485,10 +1485,9 @@ mark {
 
 @media (max-width: 960px) {
   .repo-table {
-    --rt-cols: minmax(0, 1fr) 104px 56px 64px 96px 60px;
+    --rt-cols: 28px minmax(0, 1fr) 96px 56px 68px 88px 88px 60px;
   }
-  .rt-license,
-  .rt-spark {
+  .rt-license {
     display: none;
   }
 }
@@ -1892,30 +1891,6 @@ mark {
   opacity: 0.6;
   flex-shrink: 0;
   transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.mini-sparkline {
-  display: block;
-  overflow: visible;
-}
-
-.mini-sparkline-area {
-  fill: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.mini-sparkline-line {
-  stroke-dasharray: 120;
-  stroke-dashoffset: 0;
-  animation: drawSparkline 0.4s ease-out;
-}
-
-@keyframes drawSparkline {
-  from {
-    stroke-dashoffset: 120;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
 }
 
 .bookmark-btn.saved {
@@ -3852,29 +3827,40 @@ mark {
     align-items: center;
     column-gap: 12px;
     row-gap: 4px;
-    padding: 10px 12px;
+    position: relative;
+    /* the avatar sits in this gutter, so every line under the name starts at the same edge */
+    padding: 10px 12px 10px 50px;
+  }
+  .rt-repo .owner-avatar,
+  .rt-repo .avatar-fallback,
+  .rt-skel-avatar {
+    position: absolute;
+    left: 12px;
+    top: 12px;
   }
   .rt-repo { order: 0; flex: 1 1 calc(100% - 90px); min-width: 0; }
   .rt-actions { order: 1; align-self: flex-start; }
+  .rt-rank,
   .rt-lang,
   .rt-stars,
   .rt-gain,
-  .rt-updated {
+  .rt-updated,
+  .rt-created {
     order: 2;
     font-size: 12px;
     text-align: left;
-  }
-  /* the numbers line up under the name, past the avatar */
-  .rt-lang,
-  .rt-lang:empty + .rt-license + .rt-stars {
-    flex-basis: auto;
-    margin-left: 38px;
   }
   .rt-lang:empty {
     display: none;
   }
   .rt-actions {
     flex-shrink: 0;
+  }
+  .rt-row:not(.rt-skeleton) .rt-rank::before {
+    content: "#";
+  }
+  .rt-row:not(.rt-skeleton) .rt-created::before {
+    content: "created ";
   }
   .rt-row:not(.rt-skeleton) .rt-stars::before {
     content: "★ ";

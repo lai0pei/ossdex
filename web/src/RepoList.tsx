@@ -64,59 +64,6 @@ export function OwnerAvatar({ owner, size = 36 }: { owner: string; size?: number
   );
 }
 
-export function MiniSparkline({
-  points,
-  width = 68,
-  height = 20,
-  stroke,
-}: {
-  points?: number[];
-  width?: number;
-  height?: number;
-  stroke?: string;
-}) {
-  if (!points || points.length < 2) return null;
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const range = max - min || 1;
-  const padding = 2;
-  const usableH = height - padding * 2;
-  const usableW = width - padding * 2;
-  const step = usableW / (points.length - 1);
-
-  const coords = points.map((p, i) => {
-    const x = padding + i * step;
-    const y = padding + usableH - ((p - min) / range) * usableH;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-
-  const lineD = `M ${coords.join(" L ")}`;
-  const areaD = `${lineD} L ${padding + usableW},${height} L ${padding},${height} Z`;
-  const isUp = points[points.length - 1] >= points[0];
-  const strokeColor = stroke || (isUp ? "var(--gain-text)" : "var(--muted)");
-
-  return (
-    <svg
-      className="mini-sparkline"
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      aria-hidden="true"
-    >
-      <path d={areaD} className="mini-sparkline-area" />
-      <path
-        d={lineD}
-        className="mini-sparkline-line"
-        stroke={strokeColor}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-      />
-    </svg>
-  );
-}
-
 /** A column header that sorts the list (every sort is "most first"). */
 function SortHeader(props: {
   label: string;
@@ -144,6 +91,7 @@ function SortHeader(props: {
 
 function RepoRow(props: {
   r: Repo;
+  rank: number;
   s: ListState;
   win: GainWindow;
   selected: boolean;
@@ -174,6 +122,8 @@ function RepoRow(props: {
       role="row"
       onClick={open}
     >
+      <div className="rt-cell rt-num rt-rank" role="cell">{props.rank}</div>
+
       <div className="rt-cell rt-repo" role="cell">
         <OwnerAvatar owner={owner} size={28} />
         <div className="rt-identity">
@@ -238,15 +188,14 @@ function RepoRow(props: {
         <span className={gain ? (gain > 0 ? "rt-up" : "rt-down") : "rt-muted"}>
           {gain ? signed(gain) : "–"}
         </span>
-        {r.sparkline && r.sparkline.length >= 2 && (
-          <span className="rt-spark">
-            <MiniSparkline points={r.sparkline} width={56} height={18} />
-          </span>
-        )}
       </div>
 
       <div className="rt-cell rt-updated" role="cell" title={r.pushed_at ? `Last push ${r.pushed_at.slice(0, 10)}` : undefined}>
         {r.pushed_at ? agoWithDate(r.pushed_at) : <span className="rt-muted">–</span>}
+      </div>
+
+      <div className="rt-cell rt-created" role="cell" title={r.created_at ? `Created ${r.created_at.slice(0, 10)}` : undefined}>
+        {r.created_at ? agoWithDate(r.created_at) : <span className="rt-muted">–</span>}
       </div>
 
       <div className="rt-cell rt-actions" role="cell">
@@ -347,6 +296,7 @@ export default function RepoList(props: {
       <div className="repo-table" role="table" aria-label="Repositories">
         {showHead && (
           <div className="rt-head" role="row">
+            <div className="rt-cell rt-num rt-rank" role="columnheader" aria-label="Rank">#</div>
             <div className="rt-cell rt-repo" role="columnheader">
               Repository
               {currentSort === "relevance" && <span className="rt-head-note">by relevance</span>}
@@ -366,6 +316,10 @@ export default function RepoList(props: {
               className="rt-updated" label="Updated" sort="pushed" current={currentSort}
               title="Sort by most recently updated" onSort={() => onChange({ sort: "pushed" })}
             />
+            <SortHeader
+              className="rt-created" label="Created" sort="created" current={currentSort}
+              title="Sort by newest" onSort={() => onChange({ sort: "created" })}
+            />
             <div className="rt-cell rt-actions" role="columnheader" aria-label="Actions" />
           </div>
         )}
@@ -373,6 +327,7 @@ export default function RepoList(props: {
         <ul className="repos rt-body" role="rowgroup">
           {props.loading && !data && Array.from({ length: 12 }).map((_, idx) => (
             <li key={idx} className="rt-row rt-skeleton" aria-hidden="true">
+              <div className="rt-cell rt-num rt-rank" />
               <div className="rt-cell rt-repo">
                 <div className="skeleton-line rt-skel-avatar" />
                 <div className="rt-identity">
@@ -385,6 +340,7 @@ export default function RepoList(props: {
               <div className="rt-cell rt-num rt-stars"><div className="skeleton-line w-70" /></div>
               <div className="rt-cell rt-num rt-gain"><div className="skeleton-line w-70" /></div>
               <div className="rt-cell rt-updated"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-created"><div className="skeleton-line w-70" /></div>
               <div className="rt-cell rt-actions" />
             </li>
           ))}
@@ -393,6 +349,7 @@ export default function RepoList(props: {
             <RepoRow
               key={r.ghr_id}
               r={r}
+              rank={(s.page - 1) * props.pageSize + idx + 1}
               s={s}
               win={win}
               selected={s.repo.toLowerCase() === r.full_name.toLowerCase() || focusIdx === idx}

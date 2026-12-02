@@ -16,7 +16,7 @@ import { serialize, useListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 100; // the API's maximum
 
 export default function App() {
   const [state, update] = useListState();
