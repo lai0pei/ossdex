@@ -32,6 +32,7 @@ export const SORTS: [string, string][] = [
   ["stars", "Most stars"],
   ["gain_1d", "Rising (Daily)"],
   ["gain_7d", "Rising (Weekly)"],
+  ["gain_30d", "Rising (Monthly)"],
   ["pushed", "Recently updated"],
   ["created", "Newest"],
   ["oldest", "Oldest"],
@@ -696,10 +697,9 @@ export default function Filters(props: {
               value={currentSort}
               onChange={(e) => {
                 const nextSort = e.target.value;
-                if (nextSort === "gain_7d") {
-                  onChange({ sort: nextSort, gain_days: "7" });
-                } else if (nextSort === "gain_1d") {
-                  onChange({ sort: nextSort, gain_days: "1" });
+                const win = /^gain_(1|7|30)d$/.exec(nextSort);
+                if (win) {
+                  onChange({ sort: nextSort, gain_days: win[1] });
                 } else {
                   onChange({ sort: nextSort });
                 }

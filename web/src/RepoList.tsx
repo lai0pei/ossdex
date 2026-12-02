@@ -1,24 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Repo, RepoPage } from "./types";
 import type { ListState } from "./state";
 import { agoWithDate, langColor } from "./ago";
 import {
-  IconAward,
   IconBookmark,
   IconCheck,
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconClock,
   IconExternal,
-  IconFileText,
-  IconFork,
-  IconGlobe,
   IconRepo,
   IconSearch,
   IconShieldCheck,
-  IconSparkles,
-  IconStar,
-  IconTrendingUp,
 } from "./icons";
 
 export const fmtStars = (n: number | null | undefined) =>
@@ -35,39 +28,18 @@ function highlight(text: string, q: string) {
   );
 }
 
-function gainLabel(r: Repo, days: string, sort?: string): string {
-  // If explicitly sorting by weekly, show weekly (7d)
-  if (sort === "gain_7d") {
-    const g = r.gain_7d;
-    if (g != null && g !== 0) return `${signed(g)} / 7d`;
-    return "";
-  }
-  // If explicitly sorting by daily, show daily (1d)
-  if (sort === "gain_1d") {
-    const g = r.gain_1d;
-    if (g != null && g !== 0) return `${signed(g)} / 1d`;
-    return "";
-  }
-  // A monthly min_gain filter shows the monthly gain
-  if (days === "30" && r.gain_30d != null && r.gain_30d !== 0) {
-    return `${signed(r.gain_30d)} / 30d`;
-  }
-  // If days is "7", show 7d (fallback to 1d)
-  if (days === "7") {
-    const g = r.gain_7d ?? r.gain_1d;
-    if (g != null && g !== 0) {
-      const windowStr = r.gain_7d != null ? "7d" : "1d";
-      return `${signed(g)} / ${windowStr}`;
-    }
-    return "";
-  }
-  // Otherwise default to 1d (daily), fallback to 7d
-  const g = r.gain_1d ?? r.gain_7d;
-  if (g != null && g !== 0) {
-    const windowStr = r.gain_1d != null ? "1d" : "7d";
-    return `${signed(g)} / ${windowStr}`;
-  }
-  return "";
+type GainWindow = "1" | "7" | "30";
+const WINDOW_NAME: Record<GainWindow, string> = { "1": "day", "7": "week", "30": "month" };
+
+/** The gain column's window: the one being sorted by, else the min-gain filter's window. */
+function gainWindow(s: ListState): GainWindow {
+  const m = /^gain_(1|7|30)d$/.exec(s.sort);
+  if (m) return m[1] as GainWindow;
+  return s.gain_days === "7" || s.gain_days === "30" ? s.gain_days : "1";
+}
+
+function gainOf(r: Repo, w: GainWindow): number | null | undefined {
+  return w === "30" ? r.gain_30d : w === "7" ? r.gain_7d : r.gain_1d;
 }
 
 export function OwnerAvatar({ owner, size = 36 }: { owner: string; size?: number }) {
@@ -145,258 +117,164 @@ export function MiniSparkline({
   );
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}
-
-/** The extra facts an opened card reveals. */
-function CardDetails({ r }: { r: Repo }) {
-  const facts: { label: string; value: string; title?: string }[] = [];
-  if (r.stars != null) facts.push({ label: "Stars", value: r.stars.toLocaleString() });
-  if (r.forks != null) facts.push({ label: "Forks", value: r.forks.toLocaleString() });
-  if (r.open_issues != null) facts.push({ label: "Open issues", value: r.open_issues.toLocaleString() });
-  if (r.gain_1d != null) facts.push({ label: "Stars / day", value: signed(r.gain_1d) });
-  if (r.gain_7d != null) facts.push({ label: "Stars / week", value: signed(r.gain_7d) });
-  if (r.gain_30d != null) facts.push({ label: "Stars / month", value: signed(r.gain_30d) });
-  if (r.pushed_at) facts.push({ label: "Updated", value: agoWithDate(r.pushed_at), title: r.pushed_at.slice(0, 10) });
-  if (r.created_at) facts.push({ label: "Created", value: agoWithDate(r.created_at), title: r.created_at.slice(0, 10) });
-
+/** A column header that sorts the list (every sort is "most first"). */
+function SortHeader(props: {
+  label: string;
+  sort: string;
+  current: string;
+  title: string;
+  className: string;
+  onSort: () => void;
+}) {
+  const active = props.current === props.sort;
   return (
-    <div className="card-details">
-      {facts.length > 0 && (
-        <dl className="card-facts">
-          {facts.map((f) => (
-            <div key={f.label} className="card-fact">
-              <dt>{f.label}</dt>
-              <dd title={f.title}>{f.value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {r.why && r.why.length > 0 && (
-        <div className="match-reasons" title="Why this matched your search">
-          {r.why.map((w) => (
-            <span key={w} className="match-why-badge">{w}</span>
-          ))}
-        </div>
-      )}
-      {r.homepage && (
-        <a
-          className="card-homepage"
-          href={r.homepage}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <IconGlobe size={12} />
-          <span>{hostOf(r.homepage)}</span>
-        </a>
-      )}
+    <div className={`rt-cell ${props.className}`} role="columnheader" aria-sort={active ? "descending" : "none"}>
+      <button
+        type="button"
+        className={`rt-sort ${active ? "active" : ""}`}
+        title={props.title}
+        onClick={props.onSort}
+      >
+        <span>{props.label}</span>
+        <IconChevronDown size={11} className="rt-sort-icon" />
+      </button>
     </div>
   );
 }
 
-function RepoCard(props: {
+function RepoRow(props: {
   r: Repo;
   s: ListState;
+  win: GainWindow;
   selected: boolean;
   stale: boolean;
   saved: boolean;
   onChange: (p: Partial<ListState>, resetPage?: boolean) => void;
   onToggleSaved?: (fullName: string) => void;
 }) {
-  const { r, s, onChange, onToggleSaved } = props;
-
+  const { r, s, win, onChange, onToggleSaved } = props;
+  const ref = useRef<HTMLLIElement>(null);
   const [owner, repoName] = r.full_name.includes("/")
     ? r.full_name.split("/", 2)
     : ["", r.full_name];
-  const gain = gainLabel(r, s.gain_days, s.sort);
+  const gain = gainOf(r, win);
   const ghUrl = r.url || `https://github.com/${r.full_name}`;
-  const hasSignals = (r.money_signals && r.money_signals.length > 0) ||
-                     (r.lists_count != null && r.lists_count > 0) ||
-                     (r.papers_count != null && r.papers_count > 0);
+  const text = r.description || r.snippet;
+  const open = () => onChange({ repo: r.full_name }, false);
+
+  useEffect(() => {
+    // j/k focus: keep the focused row on screen
+    if (props.selected) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [props.selected]);
 
   return (
     <li
-      className={[
-        "repo-card profile-card clickable",
-        props.stale && "stale",
-        props.selected && "active",
-      ].filter(Boolean).join(" ")}
-      onClick={() => onChange({ repo: r.full_name }, false)}
+      ref={ref}
+      className={["rt-row clickable", props.stale && "stale", props.selected && "active"].filter(Boolean).join(" ")}
+      role="row"
+      onClick={open}
     >
-      <div className="profile-head">
-        <OwnerAvatar owner={owner} size={36} />
-        <div className="profile-identity">
-          {owner && <span className="repo-owner">@{owner}</span>}
+      <div className="rt-cell rt-repo" role="cell">
+        <OwnerAvatar owner={owner} size={28} />
+        <div className="rt-identity">
           <button
-            className="repo-name"
+            type="button"
+            className="rt-name"
+            title={r.full_name}
             onClick={(e) => {
               e.stopPropagation();
-              onChange({ repo: r.full_name }, false);
+              open();
             }}
           >
-            <span className="repo-slug">{repoName}</span>
+            {owner && <span className="rt-owner">{owner}/</span>}
+            <span className="rt-slug">{repoName}</span>
           </button>
-        </div>
-
-        <div className="card-head-metrics">
-          {r.sparkline && r.sparkline.length >= 2 && (
-            <div className="card-spark-wrap desktop-sparkline" title={`Recent stars velocity: ${r.sparkline[0]} → ${r.sparkline[r.sparkline.length - 1]}`}>
-              <MiniSparkline points={r.sparkline} width={64} height={20} />
-            </div>
-          )}
-          <div className="card-head-actions">
-            {onToggleSaved && (
-              <button
-                type="button"
-                className={`gh-ext-link bookmark-btn ${props.saved ? "saved" : ""}`}
-                title={props.saved ? "Remove from saved" : "Save repository"}
-                aria-label={props.saved ? `Unsave ${r.full_name}` : `Save ${r.full_name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleSaved(r.full_name);
-                }}
-              >
-                <IconBookmark size={15} filled={props.saved} />
-              </button>
-            )}
-            <a
-              className="gh-ext-link"
-              href={ghUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="Open on GitHub"
-              aria-label={`Open ${r.full_name} on GitHub`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <IconExternal size={15} />
-            </a>
-          </div>
+          {text && <p className="rt-desc" title={text}>{highlight(text, s.q)}</p>}
         </div>
       </div>
 
-      <div className="profile-body">
-        {/* Dedicated language and license meta row for clean mobile & desktop scanning */}
-        {(r.language || r.license) && (
-          <div className="card-meta-row">
-            {r.language && (
-              <button
-                className="chip lang-chip"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange({ languages: [r.language!.toLowerCase()] });
-                }}
-              >
-                <span className="lang-dot" style={{ backgroundColor: langColor(r.language) }} />
-                {r.language}
-              </button>
-            )}
-            {r.license && (
-              <button
-                type="button"
-                className={`chip license-chip kind-${r.license_kind || "other"} clickable`}
-                title={`${r.license} (${r.license_kind || "unclassified"}) — click to filter`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (r.license_kind) {
-                    onChange({ license_kinds: [r.license_kind] });
-                  } else if (r.license) {
-                    onChange({ licenses: [r.license] });
-                  }
-                }}
-              >
-                {r.license_kind === "permissive" ? <IconShieldCheck size={10} /> : <IconCheck size={10} />}
-                <span>{r.license}</span>
-              </button>
-            )}
-          </div>
+      <div className="rt-cell rt-lang" role="cell">
+        {r.language && (
+          <button
+            type="button"
+            className="rt-chip"
+            title={`Only ${r.language}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange({ languages: [r.language!.toLowerCase()] });
+            }}
+          >
+            <span className="lang-dot" style={{ backgroundColor: langColor(r.language) }} />
+            <span className="rt-ellipsis">{r.language}</span>
+          </button>
         )}
-
-        {r.description && (
-          <p className="desc">{highlight(r.description, s.q)}</p>
-        )}
-
-        {r.snippet && (
-          <p className="snippet">{highlight(r.snippet, s.q)}</p>
-        )}
-
-        {/* At-a-Glance Commercial & Velocity Signals */}
-        {hasSignals && (
-          <div className="card-signals-row">
-            {r.money_signals?.map((m) => (
-              <span
-                key={m}
-                className="signal-badge money"
-                title={`Business signal: ${m.replace("_", " ")}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange({ money: [...new Set([...s.money, m])] });
-                }}
-              >
-                <IconSparkles size={11} />
-                <span>{m.replace("_", " ")}</span>
-              </span>
-            ))}
-            {r.lists_count != null && r.lists_count > 0 && (
-              <span className="signal-badge list" title={`Featured in ${r.lists_count} curated Awesome lists`}>
-                <IconAward size={11} />
-                <span>{r.lists_count} {r.lists_count === 1 ? "list" : "lists"}</span>
-              </span>
-            )}
-            {r.papers_count != null && r.papers_count > 0 && (
-              <span className="signal-badge paper" title={`Cites ${r.papers_count} research paper(s)`}>
-                <IconFileText size={11} />
-                <span>{r.papers_count} {r.papers_count === 1 ? "paper" : "papers"}</span>
-              </span>
-            )}
-          </div>
-        )}
-
-        <CardDetails r={r} />
       </div>
 
-      <div className="profile-foot">
-        <div className="profile-metrics">
-          <span className="stat-pill" title={`${r.stars?.toLocaleString() ?? 0} stars`}>
-            <span className="star-icon">
-              <IconStar size={12} filled />
-            </span>
-            {fmtStars(r.stars)}
+      <div className="rt-cell rt-license" role="cell">
+        {r.license ? (
+          <button
+            type="button"
+            className={`rt-chip kind-${r.license_kind || "other"}`}
+            title={`${r.license} (${r.license_kind || "unclassified"}). Click to filter`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (r.license_kind) onChange({ license_kinds: [r.license_kind] });
+              else onChange({ licenses: [r.license!] });
+            }}
+          >
+            {r.license_kind === "permissive" ? <IconShieldCheck size={11} /> : <IconCheck size={11} />}
+            <span className="rt-ellipsis">{r.license}</span>
+          </button>
+        ) : (
+          <span className="rt-muted" title="No license: all rights reserved, not open source">none</span>
+        )}
+      </div>
+
+      <div className="rt-cell rt-num rt-stars" role="cell" title={`${r.stars?.toLocaleString() ?? 0} stars`}>
+        {fmtStars(r.stars)}
+      </div>
+
+      <div className="rt-cell rt-num rt-gain" role="cell" title={`Stars gained in the last ${WINDOW_NAME[win]}`}>
+        <span className={gain ? (gain > 0 ? "rt-up" : "rt-down") : "rt-muted"}>
+          {gain ? signed(gain) : "–"}
+        </span>
+        {r.sparkline && r.sparkline.length >= 2 && (
+          <span className="rt-spark">
+            <MiniSparkline points={r.sparkline} width={56} height={18} />
           </span>
-          {r.forks != null && r.forks > 0 && (
-            <span className="meta-item" title={`${r.forks.toLocaleString()} forks`}>
-              <IconFork size={12} />
-              <span>{fmtStars(r.forks)}</span>
-            </span>
-          )}
-          {!r.license && (
-            <span className="meta-item no-lic" title="No license: all rights reserved, not open source">
-              no license
-            </span>
-          )}
-        </div>
+        )}
+      </div>
 
-        <div className="profile-status">
-          {gain ? (
-            <span
-              className="gain-badge"
-              title={gain.includes("/ 7d") ? "Stars gained over 7 days (weekly)" : gain.includes("/ 30d") ? "Stars gained over 30 days (monthly)" : "Stars gained over 1 day (daily)"}
-            >
-              <IconTrendingUp size={12} />
-              <span>{gain}</span>
-            </span>
-          ) : r.pushed_at ? (
-            <span className="meta-item" title={r.pushed_at.slice(0, 10)}>
-              <IconClock size={12} />
-              <span>{agoWithDate(r.pushed_at)}</span>
-            </span>
-          ) : null}
-        </div>
+      <div className="rt-cell rt-updated" role="cell" title={r.pushed_at ? `Last push ${r.pushed_at.slice(0, 10)}` : undefined}>
+        {r.pushed_at ? agoWithDate(r.pushed_at) : <span className="rt-muted">–</span>}
+      </div>
+
+      <div className="rt-cell rt-actions" role="cell">
+        {onToggleSaved && (
+          <button
+            type="button"
+            className={`gh-ext-link bookmark-btn ${props.saved ? "saved" : ""}`}
+            title={props.saved ? "Remove from saved" : "Save repository"}
+            aria-label={props.saved ? `Unsave ${r.full_name}` : `Save ${r.full_name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSaved(r.full_name);
+            }}
+          >
+            <IconBookmark size={15} filled={props.saved} />
+          </button>
+        )}
+        <a
+          className="gh-ext-link"
+          href={ghUrl}
+          target="_blank"
+          rel="noreferrer"
+          title="Open on GitHub"
+          aria-label={`Open ${r.full_name} on GitHub`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <IconExternal size={15} />
+        </a>
       </div>
     </li>
   );
@@ -427,7 +305,7 @@ export default function RepoList(props: {
     setFocusIdx(-1);
   }, [data?.items]);
 
-  // Keyboard navigation for cards: j/k moves focus, Enter opens inspector
+  // Keyboard navigation for rows: j/k moves focus, Enter opens the repo
   useEffect(() => {
     const items = data?.items ?? [];
     if (items.length === 0) return;
@@ -454,6 +332,9 @@ export default function RepoList(props: {
 
   const searching = s.q.trim() !== "";
   const pages = data ? Math.max(1, Math.ceil(data.total / props.pageSize)) : 1;
+  const currentSort = s.sort || (searching ? "relevance" : "stars");
+  const win = gainWindow(s);
+  const showHead = !(data && data.items.length === 0);
 
   return (
     <section className="list">
@@ -463,46 +344,76 @@ export default function RepoList(props: {
         props.error && <div className="error-banner" role="alert">Could not load repositories: {props.error.message}</div>
       )}
 
-      <ul className="repos profile-grid">
-        {props.loading && !data && Array.from({ length: 8 }).map((_, idx) => (
-          <li key={idx} className="repo-card skeleton-card" aria-hidden="true">
-            <div className="skeleton-row">
-              <div className="skeleton-line w-40" />
-              <div className="skeleton-line w-15" />
+      <div className="repo-table" role="table" aria-label="Repositories">
+        {showHead && (
+          <div className="rt-head" role="row">
+            <div className="rt-cell rt-repo" role="columnheader">
+              Repository
+              {currentSort === "relevance" && <span className="rt-head-note">by relevance</span>}
             </div>
-            <div className="skeleton-line w-85" />
-            <div className="skeleton-line w-70" />
-            <div className="skeleton-row">
-              <div className="skeleton-line w-30" />
-              <div className="skeleton-line w-20" />
-            </div>
-          </li>
-        ))}
-
-        {data?.items.map((r, idx) => (
-          <RepoCard
-            key={r.ghr_id}
-            r={r}
-            s={s}
-            selected={s.repo.toLowerCase() === r.full_name.toLowerCase() || focusIdx === idx}
-            stale={props.loading}
-            saved={savedRepos.includes(r.full_name)}
-            onChange={onChange}
-            onToggleSaved={onToggleSaved}
-          />
-        ))}
-
-        {data && data.items.length === 0 && (
-          <li className="empty">
-            <div className="empty-icon">
-              <IconSearch size={24} />
-            </div>
-            <div>No repositories match your filters{searching ? " or search query" : ""}.</div>
-          </li>
+            <div className="rt-cell rt-lang" role="columnheader">Language</div>
+            <div className="rt-cell rt-license" role="columnheader">License</div>
+            <SortHeader
+              className="rt-num rt-stars" label="Stars" sort="stars" current={currentSort}
+              title="Sort by most stars" onSort={() => onChange({ sort: "stars" })}
+            />
+            <SortHeader
+              className="rt-num rt-gain" label={`Gain ${win}d`} sort={`gain_${win}d`} current={currentSort}
+              title={`Sort by stars gained in the last ${WINDOW_NAME[win]}`}
+              onSort={() => onChange({ sort: `gain_${win}d`, gain_days: win })}
+            />
+            <SortHeader
+              className="rt-updated" label="Updated" sort="pushed" current={currentSort}
+              title="Sort by most recently updated" onSort={() => onChange({ sort: "pushed" })}
+            />
+            <div className="rt-cell rt-actions" role="columnheader" aria-label="Actions" />
+          </div>
         )}
-      </ul>
 
-      {/* Pagination (for cards view) */}
+        <ul className="repos rt-body" role="rowgroup">
+          {props.loading && !data && Array.from({ length: 12 }).map((_, idx) => (
+            <li key={idx} className="rt-row rt-skeleton" aria-hidden="true">
+              <div className="rt-cell rt-repo">
+                <div className="skeleton-line rt-skel-avatar" />
+                <div className="rt-identity">
+                  <div className="skeleton-line w-40" />
+                  <div className="skeleton-line w-70" />
+                </div>
+              </div>
+              <div className="rt-cell rt-lang"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-license"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-num rt-stars"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-num rt-gain"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-updated"><div className="skeleton-line w-70" /></div>
+              <div className="rt-cell rt-actions" />
+            </li>
+          ))}
+
+          {data?.items.map((r, idx) => (
+            <RepoRow
+              key={r.ghr_id}
+              r={r}
+              s={s}
+              win={win}
+              selected={s.repo.toLowerCase() === r.full_name.toLowerCase() || focusIdx === idx}
+              stale={props.loading}
+              saved={savedRepos.includes(r.full_name)}
+              onChange={onChange}
+              onToggleSaved={onToggleSaved}
+            />
+          ))}
+
+          {data && data.items.length === 0 && (
+            <li className="empty">
+              <div className="empty-icon">
+                <IconSearch size={24} />
+              </div>
+              <div>No repositories match your filters{searching ? " or search query" : ""}.</div>
+            </li>
+          )}
+        </ul>
+      </div>
+
       {data && pages > 1 && (
         <nav className="pager" aria-label="Pagination">
           <button className="btn pager-btn prev" disabled={s.page <= 1} onClick={() => onChange({ page: s.page - 1 }, false)}>
