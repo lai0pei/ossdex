@@ -1,8 +1,10 @@
 """GitHub client for the collector: GraphQL search and lookups with rate-limit handling.
 
-Requests go one at a time. A primary-limit reset that is close is waited out; a far one raises
-`RateLimited` so the run stops cleanly and can be resumed. Secondary limits and 5xx errors back off
-and retry. The token is only ever sent in the Authorization header: it is never logged.
+Safe to share across worker threads (`OSSDEX_FETCH_WORKERS`). A primary-limit reset within
+`max_auto_wait` is waited out (shared across all workers); a farther one raises `RateLimited` so
+the run stops cleanly and can be resumed. Secondary limits back off, drop to 1 worker for the rest
+of the run, and retry. 5xx errors back off and retry. The token is only ever sent in the
+Authorization header: it is never logged.
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -26,6 +30,7 @@ SEARCH_PAGE = 100
 MIN_SEARCH_PAGE = 25  # GitHub timing out on big pages: halve down to this, then give up
 README_BATCH = 20
 REPO_LOOKUP_BATCH = 20
+DEFAULT_WORKERS = 3
 README_FILES = ("README.md", "readme.md", "README.rst", "README")
 
 
@@ -57,6 +62,13 @@ REPO_FIELDS = """
   fundingLinks { platform url }
 """
 
+LIGHT_FIELDS = """
+  databaseId id nameWithOwner url
+  licenseInfo { spdxId key }
+  stargazerCount forkCount
+  pushedAt isArchived isFork isMirror isTemplate
+"""
+
 RATE = "rateLimit { cost remaining resetAt }"
 
 SEARCH = ("query($q: String!, $first: Int!, $after: String) { " + RATE +
@@ -70,6 +82,8 @@ TOP = ("query($q: String!) { " + RATE +
        " repositoryCount nodes { ... on Repository { stargazerCount } } } }")
 NODES = ("query($ids: [ID!]!) { " + RATE +
          " nodes(ids: $ids) { ... on Repository { " + REPO_FIELDS + " } } }")
+NODES_LIGHT = ("query($ids: [ID!]!) { " + RATE +
+               " nodes(ids: $ids) { ... on Repository { " + LIGHT_FIELDS + " } } }")
 
 
 def _epoch(iso: str | None) -> float | None:
@@ -81,11 +95,36 @@ def _epoch(iso: str | None) -> float | None:
         return None
 
 
+def _header_reset(resp: httpx.Response, now: float) -> float | None:
+    retry_after = resp.headers.get("retry-after")
+    if retry_after:
+        try:
+            return now + float(retry_after)
+        except ValueError:
+            pass
+    reset = resp.headers.get("x-ratelimit-reset")
+    if reset:
+        try:
+            return float(reset)
+        except ValueError:
+            pass
+    return None
+
+
+def _default_workers() -> int:
+    raw = os.environ.get("OSSDEX_FETCH_WORKERS")
+    try:
+        return max(1, int(raw)) if raw else DEFAULT_WORKERS
+    except ValueError:
+        return DEFAULT_WORKERS
+
+
 class GitHub:
     def __init__(self, token: str, *, client: httpx.Client | None = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 now: Callable[[], float] = time.time, min_interval: float = 0.4,
-                 budget: int | None = None, base_url: str = API):
+                 now: Callable[[], float] = time.time, min_interval: float = 0.25,
+                 budget: int | None = None, base_url: str = API,
+                 workers: int | None = None, max_auto_wait: float = MAX_AUTO_WAIT):
         if not token:
             raise GithubError("a GitHub token is required: set GITHUB_TOKEN in .env "
                               "(or log in with `gh auth login`)")
@@ -94,32 +133,86 @@ class GitHub:
                                  "Accept": "application/vnd.github+json"})
         self.sleep, self.now, self.min_interval = sleep, now, min_interval
         self.budget, self.base_url = budget, base_url.rstrip("/")
+        self.workers = max(1, _default_workers() if workers is None else int(workers))
+        self.max_auto_wait = max_auto_wait
+        self.backed_off = False
         self.remaining: int | None = None
         self.reset_at: float | None = None
         self.spent = 0
         self.requests = 0
-        self._last = 0.0
+        self._next_start = 0.0
+        self._paused_until = 0.0
+        self._lock = threading.Lock()
         self.search_first = SEARCH_PAGE
 
     # ---- plumbing ----
 
-    def _before(self) -> None:
-        if self.budget is not None and self.spent >= self.budget:
-            raise BudgetExhausted(f"used the {self.budget}-point budget for this run")
-        if self.remaining is not None and self.remaining < MIN_REMAINING:
-            self._wait_for_reset(self.reset_at, f"only {self.remaining} points left")
-            self.remaining = None
-        gap = self.min_interval - (self.now() - self._last)
-        if gap > 0:
-            self.sleep(gap)
+    def _plan_wait_locked(self, reset_at: float | None, why: str, now: float) -> float:
+        target = (reset_at + 1.0) if reset_at is not None else (now + 60.0)
+        if self._paused_until > now and target <= self._paused_until + 1.0:
+            return self._paused_until - now
+        wait = target - now
+        if wait > self.max_auto_wait:
+            raise RateLimited(
+                reset_at,
+                f"GitHub rate limit ({why}); resets in {int(wait)}s. "
+                "Run the command again later to resume.",
+            )
+        wait = max(wait, 0.0)
+        self._paused_until = max(self._paused_until, now + wait)
+        log.info("rate limit (%s): waiting %.0fs", why, wait)
+        return wait
 
     def _wait_for_reset(self, reset_at: float | None, why: str) -> None:
-        wait = (reset_at - self.now() + 1) if reset_at else 60.0
-        if wait > MAX_AUTO_WAIT:
-            raise RateLimited(reset_at, f"GitHub rate limit ({why}); resets in {int(wait)}s. "
-                                        "Run the command again later to resume.")
-        log.info("rate limit (%s): waiting %.0fs", why, max(wait, 0))
-        self.sleep(max(wait, 0))
+        with self._lock:
+            before = self.now()
+            wait = self._plan_wait_locked(reset_at, why, before)
+        if wait > 0:
+            self.sleep(wait)
+            if wait >= 0.05 and self.now() - before < 0.001:
+                with self._lock:
+                    if self._paused_until <= before + wait + 1e-6:
+                        self._paused_until = 0.0
+
+    def _back_off_workers(self) -> None:
+        with self._lock:
+            if self.workers > 1:
+                self.workers = 1
+                self.backed_off = True
+                log.warning("secondary rate limit hit: dropping to 1 worker for the rest of this run")
+
+    def _before(self) -> None:
+        while True:
+            with self._lock:
+                if self.budget is not None and self.spent >= self.budget:
+                    raise BudgetExhausted(f"used the {self.budget}-point budget for this run")
+                now = self.now()
+                if self._paused_until > now:
+                    wait = self._paused_until - now
+                    recheck = True
+                elif self.remaining is not None and self.remaining < MIN_REMAINING:
+                    wait = self._plan_wait_locked(self.reset_at, f"only {self.remaining} points left", now)
+                    self.remaining = None
+                    recheck = True
+                else:
+                    slot = max(now, self._next_start)
+                    self._next_start = slot + self.min_interval
+                    wait = slot - now
+                    if wait <= 0:
+                        return
+                    recheck = False
+            self.sleep(wait)
+            if wait >= 0.05 and self.now() - now < 0.001:
+                with self._lock:
+                    if self._paused_until <= now + wait + 1e-6:
+                        self._paused_until = 0.0
+                return
+            if not recheck:
+                with self._lock:
+                    if self.budget is not None and self.spent >= self.budget:
+                        raise BudgetExhausted(f"used the {self.budget}-point budget for this run")
+                    if self._paused_until <= self.now():
+                        return
 
     def _send(self, method: str, url: str, **kw) -> httpx.Response:
         for attempt in range(1, RETRIES + 2):
@@ -132,18 +225,20 @@ class GitHub:
                 self.sleep(2.0 * attempt)
                 continue
             finally:
-                self._last = self.now()
-                self.requests += 1
+                with self._lock:
+                    self.requests += 1
             if resp.status_code in (403, 429):
                 retry_after = resp.headers.get("retry-after")
                 reset = resp.headers.get("x-ratelimit-reset")
                 if resp.headers.get("x-ratelimit-remaining") == "0" and reset:
                     self._wait_for_reset(float(reset), "primary limit")
                 elif retry_after:
+                    self._back_off_workers()
                     self._wait_for_reset(self.now() + float(retry_after), "retry-after")
                 elif resp.status_code == 403 and "rate limit" not in resp.text.lower():
                     raise GithubError(f"GitHub {resp.status_code}: {resp.text[:200]}")
                 else:
+                    self._back_off_workers()
                     self._wait_for_reset(self.now() + 60.0 * attempt, "secondary limit")
                 if attempt > RETRIES:
                     raise RateLimited(None, "GitHub keeps rate limiting; try again later")
@@ -181,7 +276,14 @@ class GitHub:
             if data is not None:
                 self._note_rate(data.get("rateLimit"))
             if any((e or {}).get("type") == "RATE_LIMITED" for e in errors):
-                raise RateLimited(None, "GitHub GraphQL rate limit reached")
+                reset = _header_reset(resp, self.now())
+                if reset is None:
+                    with self._lock:
+                        reset = self.reset_at
+                self._wait_for_reset(reset, "GraphQL rate limit")
+                if attempt > RETRIES:
+                    raise RateLimited(reset, "GitHub GraphQL rate limit reached")
+                continue
             if data is not None and not errors:
                 return data
             if attempt > RETRIES:
@@ -190,10 +292,23 @@ class GitHub:
         raise GithubError("unreachable")  # pragma: no cover
 
     def _note_rate(self, rate: dict | None) -> None:
-        if rate:
-            self.spent += int(rate.get("cost") or 0)
-            self.remaining = rate.get("remaining")
-            self.reset_at = _epoch(rate.get("resetAt"))
+        if not rate:
+            return
+        cost = int(rate.get("cost") or 0)
+        rem = rate.get("remaining")
+        reset = _epoch(rate.get("resetAt"))
+        with self._lock:
+            self.spent += cost
+            now = self.now()
+            if reset is not None and reset <= max(now, self._paused_until - 1.0):
+                return
+            if reset is not None and (self.reset_at is None or reset > self.reset_at):
+                self.reset_at = reset
+                if rem is not None:
+                    self.remaining = int(rem)
+            elif rem is not None and (reset is None or self.reset_at is None or reset == self.reset_at):
+                rem_i = int(rem)
+                self.remaining = rem_i if self.remaining is None else min(self.remaining, rem_i)
 
     # ---- search ----
 
@@ -207,26 +322,32 @@ class GitHub:
 
     def search_page(self, q: str, after: str | None = None) -> tuple[list[dict], dict, int]:
         while True:
+            with self._lock:
+                first = self.search_first
             try:
-                s = self.graphql(SEARCH, {"q": f"{q} sort:stars-desc", "first": self.search_first,
+                s = self.graphql(SEARCH, {"q": f"{q} sort:stars-desc", "first": first,
                                           "after": after})["search"]
                 break
             except ServerError:
                 # big pages are what time out: ask for smaller ones for the rest of the run
-                if self.search_first // 2 < MIN_SEARCH_PAGE:
-                    raise
-                self.search_first //= 2
-                log.warning("GitHub is struggling: search pages of %d from now on",
-                            self.search_first)
+                with self._lock:
+                    if self.search_first == first:
+                        if self.search_first // 2 < MIN_SEARCH_PAGE:
+                            raise
+                        self.search_first //= 2
+                        log.warning("GitHub is struggling: search pages of %d from now on",
+                                    self.search_first)
+                    elif self.search_first > first:
+                        raise
         if s is None:
             raise GithubError("GitHub returned no search result")
         return [n for n in s["nodes"] if n], s["pageInfo"], s["repositoryCount"]
 
     # ---- lookups ----
 
-    def nodes_by_ids(self, node_ids: list[str]) -> list[dict | None]:
+    def nodes_by_ids(self, node_ids: list[str], *, light: bool = False) -> list[dict | None]:
         """Repos by GraphQL node id, in order; None where the repo no longer exists."""
-        return self.graphql(NODES, {"ids": node_ids})["nodes"]
+        return self.graphql(NODES_LIGHT if light else NODES, {"ids": node_ids})["nodes"]
 
     def repos_by_names(self, names: list[str]) -> list[dict | None]:
         """Repos by `'owner/repo'` full name, in order; None where missing."""

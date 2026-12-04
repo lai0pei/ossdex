@@ -339,6 +339,7 @@ function Toggle(props: { label: string; hint: string; checked: boolean; onChange
       type="button"
       role="switch"
       aria-checked={props.checked}
+      title={props.hint}
       className={`adv-toggle ${props.checked ? "on" : ""}`}
       onClick={() => props.onChange(!props.checked)}
     >
@@ -382,159 +383,156 @@ function AdvancedPanel(props: {
         </div>
 
         <div className="adv-grid">
-          <fieldset className="adv-section">
-            <legend>Search</legend>
-            <Toggle
-              label="Search READMEs"
-              hint="Also match words inside READMEs (slower, whole words)"
-              checked={s.readme}
-              onChange={(readme) => onChange({ readme })}
-            />
-          </fieldset>
-
-          <fieldset className="adv-section">
-            <legend>Quality</legend>
-            <Toggle
-              label="Has a README"
-              hint="Skip repos with no documentation"
-              checked={s.with_readme}
-              onChange={(with_readme) => onChange({ with_readme })}
-            />
-            <Toggle
-              label="Cites a research paper"
-              hint="README links to an arXiv paper"
-              checked={s.mentions_paper}
-              onChange={(mentions_paper) => onChange({ mentions_paper })}
-            />
-            {props.unlicensedKept && (
-              <Toggle
-                label="Licensed only"
-                hint="Hide repos with no license"
-                checked={s.licensed_only}
-                onChange={(licensed_only) => onChange({ licensed_only })}
-              />
-            )}
-          </fieldset>
-
-          <fieldset className="adv-section">
-            <legend><IconShieldCheck size={12} /> License</legend>
-            <div className="license-kind-list">
-              {LICENSE_KINDS.map((k) => {
-                const checked = s.license_kinds.includes(k.id);
-                return (
-                  <button
-                    key={k.id}
-                    type="button"
-                    className={`license-kind-btn ${checked ? "active" : ""}`}
-                    aria-pressed={checked}
-                    onClick={() => toggleLicenseKind(k.id)}
-                  >
-                    <div className="kind-header">
-                      <span className="kind-title">{k.label}</span>
-                      {checked && <span className="kind-check">✓</span>}
-                    </div>
-                    <span className="kind-hint">{k.hint}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {facets?.licenses && facets.licenses.length > 0 && (
-              <FacetMenu
-                title="Specific licenses"
-                items={facets.licenses}
-                selected={s.licenses}
-                onChange={(licenses) => onChange({ licenses })}
-              />
-            )}
-          </fieldset>
-
-          <fieldset className="adv-section">
-            <legend>Popularity</legend>
-            <RangeField
-              label="Stars"
-              min={s.min_stars}
-              max={s.max_stars}
-              presets={[100, 1000, 10000, 50000]}
-              onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
-            />
-            <RangeField
-              label="Forks"
-              min={s.min_forks}
-              max={s.max_forks}
-              onChange={(min_forks, max_forks) => onChange({ min_forks, max_forks })}
-            />
-          </fieldset>
-
-          <fieldset className="adv-section">
-            <legend>Momentum</legend>
-            <Toggle
-              label="Trended on GitHub"
-              hint={trendedHint}
-              checked={s.trended}
-              onChange={(trended) => onChange({ trended })}
-            />
-            <div className="adv-field">
-              <span className="adv-label">Gained at least</span>
-              <div className="adv-range">
-                <CountInput
-                  value={s.min_gain}
-                  placeholder="e.g. 50"
-                  label="Minimum stars gained"
-                  onCommit={(min_gain) => onChange({ min_gain })}
-                />
-                <span className="adv-unit">stars per</span>
-              </div>
-              <div className="segmented" role="radiogroup" aria-label="Gain window">
-                {GAIN_WINDOWS.map(([days, label]) => (
-                  <button
-                    key={days}
-                    type="button"
-                    role="radio"
-                    aria-checked={s.gain_days === days}
-                    className={`seg-btn ${s.gain_days === days ? "active" : ""}`}
-                    onClick={() => onChange({ gain_days: days })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span className="adv-hint">Rising repos. Needs a few days of collected star history.</span>
-            </div>
-          </fieldset>
-
-          <fieldset className="adv-section">
-            <legend>Activity</legend>
-            <DateField
-              label="Updated after"
-              value={s.pushed_after}
-              quick={[["30 days", 30], ["6 months", 182], ["1 year", 365]]}
-              onChange={(pushed_after) => onChange({ pushed_after })}
-            />
-            <DateField
-              label="Created after"
-              value={s.created_after}
-              quick={[["90 days", 90], ["1 year", 365], ["3 years", 1095]]}
-              onChange={(created_after) => onChange({ created_after })}
-            />
-            <DateField
-              label="Not updated since"
-              value={s.pushed_before}
-              quick={[["1 year", 365], ["2 years", 730]]}
-              onChange={(pushed_before) => onChange({ pushed_before })}
-            />
-          </fieldset>
-
-          {facets?.money && facets.money.length > 0 && (
+          <div className="adv-col">
             <fieldset className="adv-section">
-              <legend><IconSparkles size={12} /> Business signals</legend>
-              <FacetMenu
-                title="Business signals"
-                items={facets.money}
-                selected={s.money}
-                onChange={(money) => onChange({ money })}
+              <legend>Quality</legend>
+              <Toggle
+                label="Has a README"
+                hint="Skip repos with no documentation"
+                checked={s.with_readme}
+                onChange={(with_readme) => onChange({ with_readme })}
+              />
+              <Toggle
+                label="Cites a research paper"
+                hint="README links to an arXiv paper"
+                checked={s.mentions_paper}
+                onChange={(mentions_paper) => onChange({ mentions_paper })}
+              />
+              {props.unlicensedKept && (
+                <Toggle
+                  label="Licensed only"
+                  hint="Hide repos with no license"
+                  checked={s.licensed_only}
+                  onChange={(licensed_only) => onChange({ licensed_only })}
+                />
+              )}
+            </fieldset>
+
+            <fieldset className="adv-section">
+              <legend><IconShieldCheck size={12} /> License</legend>
+              <div className="license-kind-list">
+                {LICENSE_KINDS.map((k) => {
+                  const checked = s.license_kinds.includes(k.id);
+                  return (
+                    <button
+                      key={k.id}
+                      type="button"
+                      title={k.hint}
+                      className={`license-kind-btn ${checked ? "active" : ""}`}
+                      aria-pressed={checked}
+                      onClick={() => toggleLicenseKind(k.id)}
+                    >
+                      <div className="kind-header">
+                        <span className="kind-title">{k.label}</span>
+                        {checked && <span className="kind-check">✓</span>}
+                      </div>
+                      <span className="kind-hint">{k.hint}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {facets?.licenses && facets.licenses.length > 0 && (
+                <FacetMenu
+                  title="Specific licenses"
+                  items={facets.licenses}
+                  selected={s.licenses}
+                  onChange={(licenses) => onChange({ licenses })}
+                />
+              )}
+            </fieldset>
+          </div>
+
+          <div className="adv-col adv-col--narrow-label">
+            <fieldset className="adv-section">
+              <legend>Popularity</legend>
+              <RangeField
+                label="Stars"
+                min={s.min_stars}
+                max={s.max_stars}
+                presets={[100, 1000, 10000, 50000]}
+                onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
+              />
+              <RangeField
+                label="Forks"
+                min={s.min_forks}
+                max={s.max_forks}
+                onChange={(min_forks, max_forks) => onChange({ min_forks, max_forks })}
               />
             </fieldset>
-          )}
+
+            <fieldset className="adv-section">
+              <legend>Momentum</legend>
+              <Toggle
+                label="Trended on GitHub"
+                hint={trendedHint}
+                checked={s.trended}
+                onChange={(trended) => onChange({ trended })}
+              />
+              <div className="adv-field">
+                <span className="adv-label">Gained</span>
+                <div className="adv-gain-row">
+                  <CountInput
+                    value={s.min_gain}
+                    placeholder="50"
+                    label="Minimum stars gained"
+                    onCommit={(min_gain) => onChange({ min_gain })}
+                  />
+                  <span className="adv-unit">stars in</span>
+                  <div className="segmented" role="radiogroup" aria-label="Gain window">
+                    {GAIN_WINDOWS.map(([days, label]) => (
+                      <button
+                        key={days}
+                        type="button"
+                        role="radio"
+                        aria-checked={s.gain_days === days}
+                        className={`seg-btn ${s.gain_days === days ? "active" : ""}`}
+                        onClick={() => onChange({ gain_days: days })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <span className="adv-hint">Rising repos. Needs a few days of star history.</span>
+              </div>
+            </fieldset>
+          </div>
+
+          <div className="adv-col">
+            <fieldset className="adv-section">
+              <legend>Activity</legend>
+              <DateField
+                label="Updated after"
+                value={s.pushed_after}
+                quick={[["30 days", 30], ["6 months", 182], ["1 year", 365]]}
+                onChange={(pushed_after) => onChange({ pushed_after })}
+              />
+              <DateField
+                label="Created after"
+                value={s.created_after}
+                quick={[["90 days", 90], ["1 year", 365], ["3 years", 1095]]}
+                onChange={(created_after) => onChange({ created_after })}
+              />
+              <DateField
+                label="Not updated since"
+                value={s.pushed_before}
+                quick={[["1 year", 365], ["2 years", 730]]}
+                onChange={(pushed_before) => onChange({ pushed_before })}
+              />
+            </fieldset>
+
+            {facets?.money && facets.money.length > 0 && (
+              <fieldset className="adv-section">
+                <legend><IconSparkles size={12} /> Business signals</legend>
+                <FacetMenu
+                  title="Business signals"
+                  items={facets.money}
+                  selected={s.money}
+                  onChange={(money) => onChange({ money })}
+                />
+              </fieldset>
+            )}
+          </div>
         </div>
 
         <div className="adv-foot">
@@ -545,7 +543,7 @@ function AdvancedPanel(props: {
             onClick={() => onChange({
               min_stars: "", max_stars: "", min_forks: "", max_forks: "", min_gain: "", trended: false,
               pushed_after: "", pushed_before: "", created_after: "",
-              readme: false, with_readme: false, mentions_paper: false, licensed_only: false,
+              with_readme: false, mentions_paper: false, licensed_only: false,
               money: [], licenses: [], license_kinds: [],
             })}
           >
@@ -564,7 +562,6 @@ function AdvancedPanel(props: {
 /** How many filters the Advanced panel holds (excludes top-bar Topics, Lists, Language and Saved). */
 function advancedCount(s: ListState): number {
   return [
-    s.readme && s.q.trim() !== "",
     s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended, s.pushed_after, s.pushed_before,
     s.created_after, s.with_readme, s.mentions_paper, s.licensed_only,
   ].filter(Boolean).length

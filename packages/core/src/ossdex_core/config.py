@@ -30,6 +30,9 @@ def _find_root() -> Path:
 ROOT = _find_root()
 DEFAULT_MIN_STARS = 1000
 DEFAULT_EXCLUDE_TOPICS = ("awesome-list", "awesome", "books", "tutorial", "interview")
+DEFAULT_FETCH_WORKERS = 3
+DEFAULT_RECENT_DAYS = 30
+DEFAULT_FULL_SEARCH_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,9 @@ class Settings:
     min_stars: int = DEFAULT_MIN_STARS
     exclude_topics: tuple[str, ...] = DEFAULT_EXCLUDE_TOPICS
     require_license: bool = True  # unlicensed repos are "all rights reserved", not open source
+    fetch_workers: int = DEFAULT_FETCH_WORKERS  # concurrent GitHub requests in the collector
+    recent_days: int = DEFAULT_RECENT_DAYS  # creation window for daily `discover_recent`
+    full_search_days: int = DEFAULT_FULL_SEARCH_DAYS  # days between weekly full `discover` runs
 
 
 def _path(value: str | Path) -> Path:
@@ -69,6 +75,9 @@ def load_settings() -> Settings:
         min_stars=int(env("OSSDEX_MIN_STARS", str(DEFAULT_MIN_STARS))),
         exclude_topics=_topics(env("OSSDEX_EXCLUDE_TOPICS")),
         require_license=_flag(env("OSSDEX_REQUIRE_LICENSE"), True),
+        fetch_workers=max(1, int(env("OSSDEX_FETCH_WORKERS", str(DEFAULT_FETCH_WORKERS)))),
+        recent_days=max(1, int(env("OSSDEX_RECENT_DAYS", str(DEFAULT_RECENT_DAYS)))),
+        full_search_days=max(1, int(env("OSSDEX_FULL_SEARCH_DAYS", str(DEFAULT_FULL_SEARCH_DAYS)))),
     )
 
 

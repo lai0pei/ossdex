@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -22,6 +24,7 @@ from ossdex_core.store import (
     reject_reason,
     set_meta,
     today_iso,
+    touch_repo,
     touch_sync,
     upsert_repo,
 )
@@ -66,11 +69,15 @@ def _stars(lo: int, hi: int | None) -> str:
 
 
 def plan_slices(gh: GitHub, base: str, lo: int, *, cap: int = SLICE_CAP,
-                today: date | None = None, log: Log = lambda m: None) -> list[tuple[str, int, bool]]:
-    """[(query, count, truncated)] covering every repo with at least `lo` stars, each slice
-    holding at most `cap` repos. Always terminates: stars are bisected down to one value, then
-    that value's repos are bisected by creation date, down to a single day."""
+                today: date | None = None, created_after: date | None = None,
+                log: Log = lambda m: None) -> list[tuple[str, int, bool]]:
+    """[(query, count, truncated)] covering every repo with at least `lo` stars (optionally
+    created on or after `created_after`), each slice holding at most `cap` repos. Always
+    terminates: stars are bisected down to one value, then that value's repos are bisected by
+    creation date, down to a single day."""
     today = today or datetime.now(UTC).date()
+    floor = created_after or FIRST_DAY
+    created_filter = f" created:{created_after.isoformat()}..{today.isoformat()}" if created_after else ""
     out: list[tuple[str, int, bool]] = []
 
     def by_date(star: int, d0: date, d1: date) -> None:
@@ -89,7 +96,7 @@ def plan_slices(gh: GitHub, base: str, lo: int, *, cap: int = SLICE_CAP,
             out.append((q, n, True))
 
     def by_stars(a: int, b: int | None) -> None:
-        q = f"{base} {_stars(a, b)}"
+        q = f"{base}{created_filter} {_stars(a, b)}"
         n = gh.search_count(q)
         if n == 0:
             return
@@ -100,9 +107,9 @@ def plan_slices(gh: GitHub, base: str, lo: int, *, cap: int = SLICE_CAP,
             by_stars(a, mid)
             by_stars(mid + 1, b)
         elif b is not None:  # a == b
-            by_date(a, FIRST_DAY, today)
+            by_date(a, floor, today)
         else:
-            top = gh.top_stars(f"{base} stars:>={a}")
+            top = gh.top_stars(f"{base}{created_filter} stars:>={a}")
             by_stars(a, max(top or a, a))
 
     by_stars(lo, None)
@@ -112,6 +119,121 @@ def plan_slices(gh: GitHub, base: str, lo: int, *, cap: int = SLICE_CAP,
 def _load_state(conn: sqlite3.Connection) -> dict | None:
     raw = get_meta(conn, "discover_run")
     return json.loads(raw) if raw else None
+
+
+def needs_full_search(conn: sqlite3.Connection, settings: Settings,
+                      min_stars: int | None = None) -> bool:
+    """Whether `update` should run the weekly full search instead of the daily recent+light path."""
+    threshold = settings.min_stars if min_stars is None else min_stars
+    state = _load_state(conn)
+    if state and not state.get("finished"):
+        return True  # resume an unfinished full search
+    raw = get_meta(conn, "full_search_at")
+    if not raw:
+        return True
+    if get_meta(conn, "min_stars") != str(threshold):
+        return True
+    want_lic = "1" if settings.require_license else "0"
+    if get_meta(conn, "require_license") != want_lic:
+        return True
+    if state and state.get("exclude") != list(settings.exclude_topics):
+        return True
+    try:
+        last = datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    return datetime.now(UTC) - last >= timedelta(days=settings.full_search_days)
+
+
+def _store_page(conn: sqlite3.Connection, nodes: list[dict], exclude: tuple[str, ...], day: str,
+                now: str, report: DiscoverReport, *, require_license: bool) -> None:
+    report.pages += 1
+    for node in nodes:
+        report.seen += 1
+        why = reject_reason(node, exclude, require_license=require_license)
+        if why:
+            report.skipped[why] = report.skipped.get(why, 0) + 1
+            if conn.execute("SELECT 1 FROM repos WHERE ghr_id = ?",
+                            (node["databaseId"],)).fetchone():
+                mark(conn, node["databaseId"], "filtered", now)
+            continue
+        if upsert_repo(conn, node, now=now, day=day):
+            report.new += 1
+        else:
+            report.updated += 1
+
+
+def _read_slices(gh: GitHub, conn: sqlite3.Connection, slices: list[tuple[str, str | None]],
+                 exclude: tuple[str, ...], day: str, now: str, report: DiscoverReport, log: Log,
+                 *, require_license: bool, persist_slices: bool) -> None:
+    """Read search slices (up to `gh.workers` slices in parallel, checked dynamically). Workers
+    only fetch one page at a time; all SQLite writes and cursor commits stay on the main thread."""
+    if not slices:
+        return
+
+    def commit_page(query: str, nodes: list[dict], page: dict) -> tuple[str | None, bool]:
+        _store_page(conn, nodes, exclude, day, now, report, require_license=require_license)
+        cursor = page.get("endCursor")
+        done = not page.get("hasNextPage")
+        if persist_slices:
+            conn.execute("UPDATE slices SET cursor = ?, done = ? WHERE query = ?",
+                         (cursor, int(done), query))
+        conn.commit()  # the page and its cursor land together: a stop never loses or repeats it
+        if done:
+            report.slices_done += 1
+            log(f"slice {report.slices_done}/{report.slices} done ({report.seen} repos read)")
+        return cursor, done
+
+    if gh.workers <= 1:
+        for query, cursor in slices:
+            while True:
+                try:
+                    nodes, page, _ = gh.search_page(query, cursor)
+                except (RateLimited, BudgetExhausted):
+                    raise
+                except GithubError as e:
+                    report.failed_slices += 1
+                    log(f"slice failed, it will be retried next run: {e}")
+                    break
+                cursor, done = commit_page(query, nodes, page)
+                if done:
+                    break
+        return
+
+    queue: deque[tuple[str, str | None]] = deque(slices)
+    in_flight: dict[Future, str] = {}
+    with ThreadPoolExecutor(max_workers=gh.workers) as pool:
+        try:
+            while queue or in_flight:
+                while queue and len(in_flight) < max(1, gh.workers):
+                    q, cur = queue.popleft()
+                    in_flight[pool.submit(gh.search_page, q, cur)] = q
+                if not in_flight:
+                    break
+                done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                abort: BaseException | None = None
+                for fut in done_futs:
+                    q = in_flight.pop(fut)
+                    try:
+                        nodes, page, _ = fut.result()
+                    except (RateLimited, BudgetExhausted) as e:
+                        if abort is None:
+                            abort = e
+                    except GithubError as e:
+                        report.failed_slices += 1
+                        log(f"slice failed, it will be retried next run: {e}")
+                    else:
+                        cursor, finished = commit_page(q, nodes, page)
+                        if not finished and abort is None:
+                            queue.append((q, cursor))
+                if abort is not None:
+                    for pending in in_flight:
+                        pending.cancel()
+                    raise abort
+        except BaseException:
+            for pending in in_flight:
+                pending.cancel()
+            raise
 
 
 def discover(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
@@ -159,60 +281,47 @@ def discover(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
     report.truncated = sum(r["truncated"] for r in rows)
     report.slices_done = sum(r["done"] for r in rows)
     day, now = today_iso(), now_iso()
-    for row in rows:
-        if row["done"]:
-            continue
-        if _read_slice(gh, conn, row, exclude, day, now, report, log,
-                       require_license=settings.require_license):
-            report.slices_done += 1
-            log(f"slice {report.slices_done}/{report.slices} done ({report.seen} repos read)")
+    todo = [(r["query"], r["cursor"]) for r in rows if not r["done"]]
+    _read_slices(gh, conn, todo, exclude, day, now, report, log,
+                 require_license=settings.require_license, persist_slices=True)
 
     apply_threshold(conn, min_stars)
     set_meta(conn, "require_license", "1" if settings.require_license else "0")
     if report.failed_slices == 0:
         state["finished"] = True
         set_meta(conn, "discover_run", json.dumps(state))
+        set_meta(conn, "full_search_at", now_iso())
         report.finished = True
     touch_sync(conn)
     conn.commit()
     return report
 
 
-def _read_slice(gh: GitHub, conn: sqlite3.Connection, row, exclude: tuple[str, ...], day: str,
-                now: str, report: DiscoverReport, log: Log, *, require_license: bool) -> bool:
-    """Read one slice page by page. False when GitHub keeps failing on it (not a rate limit):
-    the slice stays unfinished with its cursor, so the next run resumes it."""
-    cursor = row["cursor"]
-    while True:
-        try:
-            nodes, page, _ = gh.search_page(row["query"], cursor)
-        except (RateLimited, BudgetExhausted):
-            raise
-        except GithubError as e:
-            report.failed_slices += 1
-            log(f"slice failed, it will be retried next run: {e}")
-            return False
-        report.pages += 1
-        for node in nodes:
-            report.seen += 1
-            why = reject_reason(node, exclude, require_license=require_license)
-            if why:
-                report.skipped[why] = report.skipped.get(why, 0) + 1
-                if conn.execute("SELECT 1 FROM repos WHERE ghr_id = ?",
-                                (node["databaseId"],)).fetchone():
-                    mark(conn, node["databaseId"], "filtered", now)
-                continue
-            if upsert_repo(conn, node, now=now, day=day):
-                report.new += 1
-            else:
-                report.updated += 1
-        cursor = page.get("endCursor")
-        done = not page.get("hasNextPage")
-        conn.execute("UPDATE slices SET cursor = ?, done = ? WHERE query = ?",
-                     (cursor, int(done), row["query"]))
-        conn.commit()  # the page and its cursor land together: a stop never loses or repeats it
-        if done:
-            return True
+def discover_recent(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
+                    min_stars: int | None = None, days: int | None = None,
+                    cap: int = SLICE_CAP, today: date | None = None,
+                    log: Log = lambda m: None) -> DiscoverReport:
+    """Search GitHub for recently created repos above `min_stars` (full fields, in-memory slices).
+    Never modifies the `slices` table, `meta.discover_run`, or `meta.full_search_at`."""
+    min_stars = settings.min_stars if min_stars is None else min_stars
+    days = settings.recent_days if days is None else days
+    exclude = tuple(settings.exclude_topics)
+    base = base_query(exclude)
+    today = today or datetime.now(UTC).date()
+    since = today - timedelta(days=days)
+    report = DiscoverReport()
+
+    plan = plan_slices(gh, base, min_stars, cap=cap, today=today, created_after=since, log=log)
+    report.slices = len(plan)
+    report.estimate = sum(n for _, n, _ in plan)
+    report.truncated = sum(1 for *_, t in plan if t)
+    day, now = today_iso(), now_iso()
+    _read_slices(gh, conn, [(q, None) for q, _, _ in plan], exclude, day, now, report, log,
+                 require_license=settings.require_license, persist_slices=False)
+    report.finished = report.failed_slices == 0
+    touch_sync(conn)
+    conn.commit()
+    return report
 
 
 def run_started(conn: sqlite3.Connection) -> str | None:
@@ -239,6 +348,50 @@ def resilient(batch: list, fetch: Callable[[list], list]) -> list[tuple]:
         return resilient(batch[:mid], fetch) + resilient(batch[mid:], fetch)
 
 
+def fetch_parallel(gh: GitHub, batches: Iterable[list],
+                   fetch: Callable[[list], list]) -> Iterator[tuple[list, list[tuple]]]:
+    """Run `resilient(batch, fetch)` with up to `gh.workers` requests in flight (checked
+    dynamically so a secondary-limit back-off takes effect immediately), yielding `(batch, pairs)`
+    in order. On `RateLimited` or `BudgetExhausted`, stops submitting, drains in-flight requests,
+    and re-raises."""
+    batch_iter = iter(batches)
+    if gh.workers <= 1:
+        for batch in batch_iter:
+            yield batch, resilient(batch, fetch)
+        return
+
+    pending: deque[tuple[list, Future]] = deque()
+    exhausted = False
+
+    with ThreadPoolExecutor(max_workers=gh.workers) as pool:
+        def fill() -> None:
+            nonlocal exhausted
+            while not exhausted and len(pending) < max(1, gh.workers):
+                try:
+                    batch = next(batch_iter)
+                except StopIteration:
+                    exhausted = True
+                    return
+                pending.append((batch, pool.submit(resilient, batch, fetch)))
+
+        try:
+            fill()
+            while pending:
+                batch, fut = pending.popleft()
+                try:
+                    result = fut.result()
+                except BaseException:
+                    for _, other in pending:
+                        other.cancel()
+                    raise
+                fill()
+                yield batch, result
+        except BaseException:
+            for _, other in pending:
+                other.cancel()
+            raise
+
+
 @dataclass
 class RefreshReport:
     checked: int = 0
@@ -249,18 +402,25 @@ class RefreshReport:
 
 
 def refresh(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *, cutoff: str,
-            limit: int | None = None, log: Log = lambda m: None) -> RefreshReport:
-    """Look up visible repos last seen before `cutoff` by id: they dropped out of the search
-    (deleted, no longer qualify, renamed, or simply missed), so check each one directly."""
+            limit: int | None = None, light: bool = False, include_below: bool = False,
+            log: Log = lambda m: None) -> RefreshReport:
+    """Look up repos last seen before `cutoff` by id: checks for gone / filtered / renamed repos
+    and takes today's star snapshot. `light=True` fetches minimal fields via `NODES_LIGHT` and
+    updates with `touch_repo`; `include_below=True` also refreshes `below`-threshold repos."""
     report = RefreshReport()
     exclude = tuple(settings.exclude_topics)
-    sql = ("SELECT ghr_id, node_id FROM repos WHERE enrich_status = 'ok' AND node_id IS NOT NULL "
-           "AND (last_seen IS NULL OR last_seen < ?) ORDER BY stars DESC")
+    statuses = "('ok', 'below')" if include_below else "('ok')"
+    sql = (f"SELECT ghr_id, node_id FROM repos WHERE enrich_status IN {statuses} "
+           "AND node_id IS NOT NULL AND (last_seen IS NULL OR last_seen < ?) ORDER BY stars DESC")
     todo = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (cutoff,)).fetchall()
     day, now = today_iso(), now_iso()
-    for i in range(0, len(todo), REFRESH_BATCH):
-        batch = todo[i:i + REFRESH_BATCH]
-        for row, node in resilient(batch, lambda b: gh.nodes_by_ids([r["node_id"] for r in b])):
+    batches = [todo[i:i + REFRESH_BATCH] for i in range(0, len(todo), REFRESH_BATCH)]
+
+    def fetch(b: list) -> list:
+        return gh.nodes_by_ids([r["node_id"] for r in b], light=light)
+
+    for _, pairs in fetch_parallel(gh, batches, fetch):
+        for row, node in pairs:
             report.checked += 1
             if node is FAILED:
                 report.errors += 1
@@ -271,7 +431,10 @@ def refresh(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *, cutoff:
                 mark(conn, row["ghr_id"], "filtered", now)
                 report.filtered += 1
             else:
-                upsert_repo(conn, node, now=now, day=day)
+                if light:
+                    touch_repo(conn, node, now=now, day=day)
+                else:
+                    upsert_repo(conn, node, now=now, day=day)
                 report.updated += 1
         conn.commit()
         log(f"refreshed {report.checked}/{len(todo)}")
@@ -300,14 +463,16 @@ def fetch_readmes(gh: GitHub, conn: sqlite3.Connection, *, days: int = 30,
            "ORDER BY stars DESC")
     todo = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (cutoff,)).fetchall()
     report.due = len(todo)
-    for i in range(0, len(todo), README_BATCH):
-        batch = todo[i:i + README_BATCH]
-        def fetch(b: list) -> list:
-            got = gh.readmes([(r["ghr_id"], r["full_name"]) for r in b])
-            return [got.get(r["ghr_id"]) for r in b]
+    batches = [todo[i:i + README_BATCH] for i in range(0, len(todo), README_BATCH)]
 
+    def fetch(b: list) -> list:
+        got = gh.readmes([(r["ghr_id"], r["full_name"]) for r in b])
+        return [got.get(r["ghr_id"]) for r in b]
+
+    done_count = 0
+    for batch, pairs in fetch_parallel(gh, batches, fetch):
         now = now_iso()
-        for row, found in resilient(batch, fetch):
+        for row, found in pairs:
             if found is FAILED:  # stamp it so the run moves on; it is retried after `days`
                 conn.execute("UPDATE repos SET readme_at = ? WHERE ghr_id = ?", (now, row["ghr_id"]))
                 report.failed += 1
@@ -324,5 +489,6 @@ def fetch_readmes(gh: GitHub, conn: sqlite3.Connection, *, days: int = 30,
                 report.stored += 1
         touch_sync(conn)
         conn.commit()
-        log(f"readmes {min(i + README_BATCH, len(todo))}/{len(todo)}")
+        done_count += len(batch)
+        log(f"readmes {done_count}/{len(todo)}")
     return report

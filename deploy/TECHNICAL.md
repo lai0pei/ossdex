@@ -127,7 +127,7 @@ codex mcp add ossdex --url http://127.0.0.1:8200/mcp                 # Codex CLI
 | `ossdex-collector readmes [--limit N] [--days D]` | Download READMEs, biggest repos first. Refetch ones older than D days (default 30). |
 | `ossdex-collector enrich [--offline]` | Tag repos with the Awesome lists they appear in and the arXiv papers they link to. |
 | `ossdex-collector index [--full]` | Rebuild the keyword-search index. |
-| `ossdex-collector update [--min-stars N] [--budget P]` | Run discover → refresh → trending → readmes → enrich → index. Safe to stop and run again. |
+| `ossdex-collector update [--min-stars N] [--budget P] [--full]` | Daily run: recent-repos search + light ID star snapshot on normal days, full search once a week (or with `--full` / when filters change), then trending → READMEs → enrich → index. Waits out hourly rate limits. Safe to stop and run again. |
 | `ossdex-collector prune [--yes]` | Delete hidden repos (asks first). |
 | `ossdex-collector status` | Show what is in the database. |
 | `ossdex-collector schedule install` / `remove` | Run `update` daily (launchd on macOS; on Linux it prints a crontab line). |
@@ -167,13 +167,13 @@ The public server:
 ## Collector limits
 
 - **GitHub search returns at most 1,000 results per query.** Discovery splits the star range (and creation date) into small slices. One star count on one day with over 1,000 repos would still be cut off, and the run tells you when that happens.
-- **Rate limits:** GitHub allows 5,000 GraphQL points per hour. The client:
-  - waits when the limit resets soon
-  - stops cleanly when the reset is far off (just run it again)
-  - backs off on errors
-  - uses smaller pages if GitHub times out
+- **Rate limits & concurrency:** GitHub allows 5,000 GraphQL points per hour. The collector sends up to `OSSDEX_FETCH_WORKERS` (default 3) requests concurrently with a 0.25 s start spacing:
+  - `update` waits out hourly rate-limit resets (up to 3,700 s, shared across all workers) so one daily cron run finishes; standalone commands (`discover`, `refresh`, `readmes`) wait up to 120 s and stop cleanly to resume later
+  - secondary rate limits (403/429) back off, drop to 1 worker for the rest of the run, and retry
+  - server errors (5xx) back off and retry, halving search page sizes if GitHub times out
+  - daily `update` runs a small recent-repo search (`OSSDEX_RECENT_DAYS`) plus a light ID-based star snapshot (1 point per 100 repos, skipping topics/issues/funding) for every other repo; the full search runs every `OSSDEX_FULL_SEARCH_DAYS` days (or with `--full`, or when `min_stars` / `exclude_topics` / `require_license` changes)
 
-  A failed slice is retried on the next run.
+  A failed slice is retried on the next run. On Linux, cron wraps `update` in `flock -n -E 0` so a long weekly run never overlaps the next day's trigger.
 - **First run is big:** about 60,000 repos at 1,000+ stars (counted in October 2026) and roughly 2,500 README requests. Expect it to take under an hour, though that is an estimate.
 - **`--dry-run` is an upper bound.** License and other filters apply later, so fewer repos are saved.
 - **No past star history.** It starts the day you first run it.
@@ -188,6 +188,9 @@ Collector, in `.env`:
 | `OSSDEX_MIN_STARS` | `1000` | star threshold |
 | `OSSDEX_EXCLUDE_TOPICS` | `awesome-list,awesome,books,tutorial,interview` | topics to skip |
 | `OSSDEX_REQUIRE_LICENSE` | `true` | `false` keeps unlicensed repos |
+| `OSSDEX_FETCH_WORKERS` | `3` | concurrent GitHub requests in the collector (auto-drops to 1 on secondary limits) |
+| `OSSDEX_RECENT_DAYS` | `30` | creation window (days) for daily recent-repo search |
+| `OSSDEX_FULL_SEARCH_DAYS` | `7` | days between weekly full GitHub searches |
 | `OSSDEX_DATA`, `OSSDEX_DB` | `data`, `data/ossdex.db` | where files are stored |
 | `OSSDEX_HOME` | nearest workspace root | folder with `.env`, `data/`, `web/` |
 

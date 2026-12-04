@@ -7,14 +7,25 @@ from ossdex_collector import collect
 from ossdex_collector.collect import (
     base_query,
     discover,
+    discover_recent,
     fetch_readmes,
+    needs_full_search,
     plan_slices,
     refresh,
     run_started,
 )
 from ossdex_collector.github import GitHub, RateLimited
 from ossdex_core.config import Settings
-from ossdex_core.store import apply_threshold, connect, get_meta, prune, reject_reason, upsert_repo
+from ossdex_core.store import (
+    apply_threshold,
+    connect,
+    get_meta,
+    prune,
+    reject_reason,
+    set_meta,
+    touch_repo,
+    upsert_repo,
+)
 from ossdex_server import repo_query as rq
 from ossdex_server.db import ReadDb
 
@@ -402,7 +413,11 @@ def test_cli_dry_run_and_update(world, monkeypatch):
     assert "vector" not in out.output
     assert world.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0
     again = runner.invoke(cli.app, ["update"])
-    assert "0 new, 6 updated" in again.output and "readmes: 0 stored" in again.output
+    assert again.exit_code == 0, again.output
+    assert "discover (recent):" in again.output and "readmes: 0 stored" in again.output
+    full = runner.invoke(cli.app, ["update", "--full"])
+    assert full.exit_code == 0, full.output
+    assert "0 new, 6 updated" in full.output and "readmes: 0 stored" in full.output
     monkeypatch.setenv("OSSDEX_VECTORS", "off")
     off = runner.invoke(cli.app, ["update"])
     assert off.exit_code == 0 and "ossdex index" not in off.output  # nothing else to run
@@ -469,3 +484,197 @@ def test_reject_reason_license_rule():
     node = {"licenseInfo": None}
     assert reject_reason(node) == "unlicensed"
     assert reject_reason(node, require_license=False) is None
+
+
+# ---- light refresh, daily/weekly scheduling, and parallel workers ----
+
+
+def test_light_refresh_updates_stars_and_preserves_rich_fields(tmp_path, monkeypatch):
+    from testsupport.fake_github import node as make_node
+
+    repos = [
+        make_repo(1, stars=2000, topics=("ai", "agents"), open_issues=42, homepage="https://example.org",
+                  funding=[{"platform": "GITHUB", "url": "https://github.com/sponsors/org1"}]),
+        make_repo(2, stars=500),  # will be marked below
+    ]
+    w = start(repos, tmp_path)
+    try:
+        monkeypatch.setattr(collect, "today_iso", lambda: "2026-10-20")
+        discover(w.gh, w.conn, w.settings, min_stars=1000)
+        # Seed repo 2 as a known `below` repo
+        upsert_repo(w.conn, make_node(repos[1]), now="2026-10-20T00:00:00Z", day="2026-10-20")
+        apply_threshold(w.conn, 1000)
+        w.conn.execute("UPDATE repos SET last_seen = '2026-10-20T00:00:00Z'")
+        w.conn.commit()
+        assert set(rows(w.conn, "below")) == {2}
+
+        # Direct touch_repo on a `below` repo must NOT flip enrich_status to 'ok' mid-run
+        w.fake.by_id[2]["stars"] = 1200
+        touch_repo(w.conn, make_node(w.fake.by_id[2], light=True),
+                   now="2026-10-21T00:00:00Z", day="2026-10-21")
+        assert w.conn.execute("SELECT enrich_status, stars FROM repos WHERE ghr_id = 2").fetchone()[:] == ("below", 1200)
+
+        # Reset repo 2's last_seen so light refresh with include_below promotes it via apply_threshold
+        w.conn.execute("UPDATE repos SET last_seen = '2026-10-20T00:00:00Z' WHERE ghr_id = 2")
+        w.conn.commit()
+        w.fake.by_id[1]["stars"] = 2345
+        monkeypatch.setattr(collect, "today_iso", lambda: "2026-10-21")
+        rep = refresh(w.gh, w.conn, w.settings, cutoff="2026-10-21T00:00:00Z",
+                      light=True, include_below=True)
+        assert rep.checked == 2 and rep.updated == 2
+
+        r1 = rows(w.conn)[1]
+        assert r1["stars"] == 2345
+        assert r1["topics"] == '["ai", "agents"]'
+        assert r1["open_issues"] == 42
+        assert r1["homepage"] == "https://example.org"
+        assert r1["language"] == "Python"
+        funding = w.conn.execute("SELECT funding FROM repo_money WHERE ghr_id = 1").fetchone()[0]
+        assert "sponsors/org1" in funding
+        assert w.conn.execute("SELECT stars FROM repo_stats WHERE ghr_id = 1 AND day = '2026-10-21'").fetchone()[0] == 2345
+        # Repo 2 rose above 1000 and is now visible
+        assert set(rows(w.conn)) == {1, 2} and not rows(w.conn, "below")
+    finally:
+        w.mock.stop()
+        w.conn.close()
+
+
+def test_light_day_update_uses_recent_search_and_id_refresh(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from ossdex_collector import cli, trending
+    from typer.testing import CliRunner
+
+    today = datetime.now(UTC).date()
+    old_repos = [make_repo(i, stars=1000 + i * 100, created="2020-01-01") for i in range(1, 7)]
+    w = start(old_repos, tmp_path)
+    try:
+        monkeypatch.setattr(cli, "_github", lambda settings, budget: w.gh)
+        monkeypatch.setattr(trending, "collect_trending", lambda *a, **k: trending.TrendingReport())
+        monkeypatch.setenv("OSSDEX_DB", str(w.path))
+        monkeypatch.setenv("OSSDEX_MIN_STARS", "1000")
+        monkeypatch.setenv("OSSDEX_EXCLUDE_TOPICS", "awesome")
+        runner = CliRunner()
+
+        # Day 1: no full_search_at -> full search runs
+        res1 = runner.invoke(cli.app, ["update"])
+        assert res1.exit_code == 0, res1.output
+        assert get_meta(w.conn, "full_search_at") is not None
+        slices_before = w.conn.execute("SELECT query, done FROM slices").fetchall()
+
+        # Simulate next day: age last_seen, add a brand-new repo, and bump an existing repo's stars
+        w.conn.execute("UPDATE repos SET last_seen = '2020-01-01T00:00:00Z'")
+        w.conn.commit()
+        w.fake.by_id[1]["stars"] = 1999
+        brand_new = make_repo(99, stars=1500, created=(today - timedelta(days=3)).isoformat())
+        w.fake.repos.append(brand_new)
+        w.fake.by_id[99] = brand_new
+
+        pages_before = w.fake.search_pages
+        res2 = runner.invoke(cli.app, ["update"])
+        assert res2.exit_code == 0, res2.output
+        assert "discover (recent):" in res2.output and "1 new" in res2.output
+        assert "refresh: 6 checked, 6 updated" in res2.output
+        assert w.fake.search_pages - pages_before == 1  # only the small recent slice, not a full search
+        assert w.conn.execute("SELECT stars FROM repos WHERE ghr_id = 1").fetchone()[0] == 1999
+        assert 99 in rows(w.conn)
+        # slices table untouched by discover_recent
+        assert w.conn.execute("SELECT query, done FROM slices").fetchall() == slices_before
+    finally:
+        w.mock.stop()
+        w.conn.close()
+
+
+def test_discover_recent_dense_day_splits_with_single_created_qualifier(tmp_path):
+    today = date(2026, 10, 27)
+    repos = [
+        make_repo(i, stars=1000, created=(today - timedelta(days=i % 20)).isoformat())
+        for i in range(1, 151)
+    ]
+    w = start(repos, tmp_path)
+    try:
+        plan = plan_slices(w.gh, base_query(()), 1000, cap=50, today=today,
+                           created_after=today - timedelta(days=30))
+        assert len(plan) > 1
+        assert all(q.count("created:") == 1 for q, _, _ in plan)
+        rep = discover_recent(w.gh, w.conn, w.settings, min_stars=1000, days=30, cap=50, today=today)
+        assert rep.finished and rep.new == 150
+        assert w.conn.execute("SELECT COUNT(*) FROM slices").fetchone()[0] == 0
+    finally:
+        w.mock.stop()
+        w.conn.close()
+
+
+def test_needs_full_search_triggers(world):
+    from dataclasses import replace
+
+    # No full_search_at yet -> True
+    assert needs_full_search(world.conn, world.settings) is True
+    discover(world.gh, world.conn, world.settings)
+    assert needs_full_search(world.conn, world.settings) is False
+
+    # Threshold changed -> True
+    assert needs_full_search(world.conn, world.settings, min_stars=500) is True
+    # Exclude topics changed -> True
+    assert needs_full_search(world.conn, replace(world.settings, exclude_topics=("books",))) is True
+    # License requirement changed -> True
+    assert needs_full_search(world.conn, replace(world.settings, require_license=False)) is True
+
+    # 8 days old -> True
+    set_meta(world.conn, "full_search_at", "2020-01-01T00:00:00Z")
+    world.conn.commit()
+    assert needs_full_search(world.conn, world.settings) is True
+
+
+def test_parallel_workers_match_single_worker_output(tmp_path):
+    repos = [make_repo(i, stars=1000 + i * 3) for i in range(1, 261)]
+
+    def run_with(workers: int, sub: str):
+        p = tmp_path / sub
+        p.mkdir()
+        w = start(repos, p)
+        w.gh.workers = workers
+        try:
+            discover(w.gh, w.conn, w.settings, cap=80)
+            w.conn.execute("UPDATE repos SET last_seen = '2020-01-01T00:00:00Z'")
+            w.conn.commit()
+            refresh(w.gh, w.conn, w.settings, cutoff="2030-01-01T00:00:00Z", light=True)
+            fetch_readmes(w.gh, w.conn)
+            return {
+                r["ghr_id"]: (r["full_name"], r["stars"], r["enrich_status"], r["readme_sha"])
+                for r in w.conn.execute("SELECT ghr_id, full_name, stars, enrich_status, readme_sha FROM repos")
+            }
+        finally:
+            w.mock.stop()
+            w.conn.close()
+
+    assert run_with(3, "w3") == run_with(1, "w1")
+
+
+def test_secondary_limit_during_parallel_refresh_drops_to_one_worker_and_finishes(tmp_path):
+    import httpx
+
+    repos = [make_repo(i, stars=1000 + i) for i in range(1, 251)]
+    w = start(repos, tmp_path)
+    w.gh.workers = 3
+    try:
+        discover(w.gh, w.conn, w.settings, cap=100)
+        w.conn.execute("UPDATE repos SET last_seen = '2020-01-01T00:00:00Z'")
+        w.conn.commit()
+
+        real = w.fake.handler
+        fired = {"once": False}
+
+        def handler(request):
+            if not fired["once"]:
+                fired["once"] = True
+                return httpx.Response(403, text="secondary rate limit", headers={"retry-after": "5"})
+            return real(request)
+
+        w.mock.routes[0].mock(side_effect=handler)
+        rep = refresh(w.gh, w.conn, w.settings, cutoff="2030-01-01T00:00:00Z", light=True)
+        assert rep.checked == 250 and rep.updated == 250
+        assert w.gh.workers == 1 and w.gh.backed_off is True
+    finally:
+        w.mock.stop()
+        w.conn.close()

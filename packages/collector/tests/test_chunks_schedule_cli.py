@@ -97,6 +97,7 @@ def test_schedule_install_off_macos_prints_a_cron_line(monkeypatch, tmp_path):
     res = CliRunner().invoke(cli.app, ["schedule", "install", "--hour", "3", "--minute", "15"])
     assert res.exit_code == 0, res.output
     assert "crontab -e" in res.output and "15 3 * * *" in res.output
+    assert "flock -n -E 0" in res.output and "update.lock" in res.output
     assert "run --package ossdex-collector ossdex-collector update" in res.output and "update.log" in res.output
 
 

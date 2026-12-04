@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 import httpx
 
@@ -21,19 +22,31 @@ def make_repo(i: int, *, stars: int, created: str = "2020-01-01", license: str |
             "readme": {"README.md": f"# repo{i}\nHello from repo {i}.\n"}, **kw}
 
 
-def node(r: dict) -> dict:
+def node(r: dict, *, light: bool = False) -> dict:
     lic = r["license"]
-    return {
+    base = {
         "databaseId": r["id"], "id": f"R_{r['id']}", "nameWithOwner": r["name"],
-        "url": f"https://github.com/{r['name']}", "description": r["description"],
-        "homepageUrl": None, "primaryLanguage": {"name": r["language"]},
-        "repositoryTopics": {"nodes": [{"topic": {"name": t}} for t in r["topics"]]},
+        "url": f"https://github.com/{r['name']}",
         "licenseInfo": {"spdxId": lic, "key": lic.lower()} if lic else None,
-        "stargazerCount": r["stars"], "forkCount": r["forks"], "openIssues": {"totalCount": 3},
-        "pushedAt": r["pushed"], "createdAt": f"{r['created']}T00:00:00Z",
+        "stargazerCount": r["stars"], "forkCount": r["forks"],
+        "pushedAt": r["pushed"],
         "isArchived": r["archived"], "isFork": r["fork"], "isMirror": r["mirror"],
         "isTemplate": r["template"],
     }
+    if light:
+        return base
+    out = {
+        **base,
+        "description": r["description"],
+        "homepageUrl": r.get("homepage"),
+        "primaryLanguage": {"name": r["language"]},
+        "repositoryTopics": {"nodes": [{"topic": {"name": t}} for t in r["topics"]]},
+        "openIssues": {"totalCount": r.get("open_issues", 3)},
+        "createdAt": f"{r['created']}T00:00:00Z",
+    }
+    if "funding" in r:
+        out["fundingLinks"] = r["funding"]
+    return out
 
 
 def _matches(r: dict, q: str) -> bool:
@@ -76,6 +89,7 @@ class FakeGitHub:
         self.statuses: list[int | str] = []  # canned statuses for the next requests
         self.html_pages = 0  # the next search pages come back as an HTML page (HTTP 200)
         self.poison: set[int] = set()  # a query touching one of these repos fails (HTTP 200 + errors)
+        self._lock = threading.Lock()
 
     def search(self, q: str) -> list[dict]:
         out = [r for r in self.repos if _matches(r, q)]
@@ -91,6 +105,10 @@ class FakeGitHub:
             {"type": "INTERNAL", "message": "Something went wrong while executing your query."}]})
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        with self._lock:
+            return self._handle_locked(request)
+
+    def _handle_locked(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
         self.seen.append(request)
         if self.statuses:
@@ -109,8 +127,11 @@ class FakeGitHub:
         if "nodes(ids:" in query:
             if self.poison & {int(i[2:]) for i in v["ids"]}:
                 return self._boom({"nodes": None})
-            data["nodes"] = [node(self.by_id[int(i[2:])]) if int(i[2:]) in self.by_id else None
-                             for i in v["ids"]]
+            is_light = "repositoryTopics" not in query
+            data["nodes"] = [
+                node(self.by_id[int(i[2:])], light=is_light) if int(i[2:]) in self.by_id else None
+                for i in v["ids"]
+            ]
         elif "pageInfo" in query:
             if self.fail_after_pages is not None and self.search_pages >= self.fail_after_pages:
                 return httpx.Response(403, text="rate limit", headers={

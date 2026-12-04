@@ -28,7 +28,7 @@ def _github(settings: Settings, budget: int | None):
         raise _fail("no GitHub token: set GITHUB_TOKEN in .env (a classic token with no "
                     "scopes is enough), or log in with `gh auth login`")
     try:
-        return GitHub(token, budget=budget)
+        return GitHub(token, budget=budget, workers=settings.fetch_workers)
     except GithubError as e:
         raise _fail(str(e)) from e
 
@@ -56,9 +56,9 @@ def _print_enrich(r: dict) -> None:
                f"{t['titles']} paper titles fetched, {t['pending']} pending")
 
 
-def _print_discover(r) -> None:
+def _print_discover(r, *, label: str = "discover") -> None:
     skipped = ", ".join(f"{n} {why}" for why, n in sorted(r.skipped.items())) or "none"
-    typer.echo(f"discover{' (resumed)' if r.resumed else ''}: {r.seen} repos read in {r.pages} "
+    typer.echo(f"{label}{' (resumed)' if r.resumed else ''}: {r.seen} repos read in {r.pages} "
                f"pages, {r.new} new, {r.updated} updated; skipped: {skipped}")
     if r.truncated:
         typer.echo(f"  {r.truncated} slice(s) held more than 1000 repos on a single day and star "
@@ -88,9 +88,9 @@ def discover(
         typer.echo(f"{r.estimate:,} repos match stars >= {threshold:,} in {r.slices} search slices "
                    f"(an upper bound: repos without a license are dropped after reading)")
         pages = -(-r.estimate // 100)
-        typer.echo(f"rough estimate: {pages:,} search pages (about {2 * pages:,} GraphQL points) to "
-                   f"read them, and about {-(-r.estimate // 20):,} more requests for the READMEs; "
-                   "every later run reads the same search pages again to take the daily snapshots")
+        typer.echo(f"rough estimate: {pages:,} search pages for the weekly full search, "
+                   f"about {-(-r.estimate // 20):,} requests for the initial READMEs, and "
+                   f"about {pages:,} light ID lookups (~{pages:,} GraphQL points) for daily star snapshots")
         if r.estimate > 50_000:
             typer.echo("that is a large run: consider a higher --min-stars first")
         return
@@ -171,29 +171,43 @@ def trending(budget: int = typer.Option(None, "--budget", help="GraphQL points t
 def update(
     min_stars: int = typer.Option(None, "--min-stars"),
     budget: int = typer.Option(None, "--budget", help="GraphQL points to spend in this run"),
+    full: bool = typer.Option(False, "--full", help="force the weekly full search instead of the daily light refresh"),
 ) -> None:
-    """The daily fetch: discover, refresh, trending, READMEs, then enrich (Awesome lists, arXiv
-    papers) and rebuild the keyword-search chunks. Safe to stop and run again."""
-    from ossdex_core.store import connect
+    """The daily fetch: weekly full search (or daily recent search + light ID snapshot), trending,
+    READMEs, then enrich (Awesome lists, arXiv papers) and rebuild the keyword-search chunks.
+    Waits out hourly rate limits so one cron run finishes. Safe to stop and run again."""
+    from ossdex_core.store import connect, now_iso
 
     from .collect import discover as run_discover
-    from .collect import fetch_readmes, run_started
+    from .collect import discover_recent, fetch_readmes, needs_full_search
     from .collect import refresh as run_refresh
 
     settings = load_settings()
     threshold = settings.min_stars if min_stars is None else min_stars
     gh = _github(settings, budget)
+    gh.max_auto_wait = 3700.0
     conn = connect(settings.db_path)
     try:
-        found = _guard(lambda: run_discover(gh, conn, settings, min_stars=threshold, log=_log))
-        _print_discover(found)
-        if found.finished:
-            r = _guard(lambda: run_refresh(gh, conn, settings, cutoff=run_started(conn) or "",
-                                           log=_log))
-            typer.echo(f"refresh: {r.checked} checked, {r.gone} gone, {r.filtered} no longer "
-                       f"qualify" + (f", {r.errors} could not be checked" if r.errors else ""))
-        else:  # repos from the failed slices would look "missing": do not judge them yet
-            typer.echo("discover is incomplete: skipping refresh until it has finished")
+        started = now_iso()
+        if full or needs_full_search(conn, settings, threshold):
+            found = _guard(lambda: run_discover(gh, conn, settings, min_stars=threshold, log=_log))
+            _print_discover(found)
+            if found.finished:
+                r = _guard(lambda: run_refresh(gh, conn, settings, cutoff=started, light=True,
+                                               log=_log))
+                typer.echo(f"refresh: {r.checked} checked, {r.updated} updated, {r.gone} gone, "
+                           f"{r.filtered} no longer qualify"
+                           + (f", {r.errors} could not be checked" if r.errors else ""))
+            else:  # repos from the failed slices would look "missing": do not judge them yet
+                typer.echo("discover is incomplete: skipping refresh until it has finished")
+        else:
+            found = _guard(lambda: discover_recent(gh, conn, settings, min_stars=threshold, log=_log))
+            _print_discover(found, label="discover (recent)")
+            r = _guard(lambda: run_refresh(gh, conn, settings, cutoff=started, light=True,
+                                           include_below=True, log=_log))
+            typer.echo(f"refresh: {r.checked} checked, {r.updated} updated, {r.gone} gone, "
+                       f"{r.filtered} no longer qualify"
+                       + (f", {r.errors} could not be checked" if r.errors else ""))
         try:
             from .trending import collect_trending
 
@@ -218,7 +232,8 @@ def update(
             typer.echo("note: readers held up the WAL checkpoint; it is retried on the next run",
                        err=True)
     finally:
-        typer.echo(f"GitHub: {gh.requests} requests, {gh.spent} GraphQL points used", err=True)
+        note = " (dropped to 1 worker after secondary rate limit)" if getattr(gh, "backed_off", False) else ""
+        typer.echo(f"GitHub: {gh.requests} requests, {gh.spent} GraphQL points used{note}", err=True)
 
 
 @app.command()

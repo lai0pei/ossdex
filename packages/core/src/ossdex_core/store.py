@@ -196,16 +196,20 @@ def node_topics(node: dict) -> list[str]:
     return [n["topic"]["name"].lower() for n in nodes if n and n.get("topic")]
 
 
-def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> bool:
-    """Insert or update one repo from a GraphQL node and record today's star snapshot.
-    Returns True when the repo is new. README columns are never touched here."""
-    ghr_id, name = node["databaseId"], node["nameWithOwner"]
-    # a name can be reused by a different repo after a rename: free it up first
+def _free_name_clash(conn: sqlite3.Connection, name: str, ghr_id: int) -> None:
+    """A name can be reused by a different repo after a rename: free it up first."""
     clash = conn.execute("SELECT ghr_id FROM repos WHERE lower(full_name) = lower(?) AND ghr_id != ?",
                          (name, ghr_id)).fetchone()
     if clash:
         conn.execute("UPDATE repos SET full_name = full_name || '~' || ghr_id WHERE ghr_id = ?",
                      (clash[0],))
+
+
+def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> bool:
+    """Insert or update one repo from a GraphQL node and record today's star snapshot.
+    Returns True when the repo is new. README columns are never touched here."""
+    ghr_id, name = node["databaseId"], node["nameWithOwner"]
+    _free_name_clash(conn, name, ghr_id)
     existed = conn.execute("SELECT 1 FROM repos WHERE ghr_id = ?", (ghr_id,)).fetchone() is not None
     lic = node.get("licenseInfo") or {}
     stars = node.get("stargazerCount")
@@ -242,6 +246,41 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
         conn.execute("INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
                      (ghr_id, day, stars, node.get("forkCount")))
     return not existed
+
+
+def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> None:
+    """Light daily update from a `NODES_LIGHT` node: updates stars, forks, push time, rename and
+    license/status fields plus today's star snapshot. Preserves `enrich_status` (so `below` repos
+    wait for `apply_threshold`) and never touches topics, open_issues, description, language,
+    homepage or repo_money."""
+    ghr_id, name = node["databaseId"], node["nameWithOwner"]
+    _free_name_clash(conn, name, ghr_id)
+    lic = node.get("licenseInfo") or {}
+    stars = node.get("stargazerCount")
+    conn.execute(
+        """UPDATE repos SET
+             full_name = :name, url = :url, license = :lic,
+             archived = :arch, is_fork = :fork, stars = :stars, forks = :forks,
+             stars_at = :now, pushed_at = :pushed, last_seen = :now, enriched_at = :now
+           WHERE ghr_id = :id""",
+        {
+            "id": ghr_id,
+            "name": name,
+            "url": node.get("url") or f"https://github.com/{name}",
+            "lic": lic.get("spdxId") or lic.get("key"),
+            "arch": int(bool(node.get("isArchived"))),
+            "fork": int(bool(node.get("isFork"))),
+            "stars": stars,
+            "forks": node.get("forkCount"),
+            "now": now,
+            "pushed": node.get("pushedAt"),
+        },
+    )
+    if stars is not None:
+        conn.execute(
+            "INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
+            (ghr_id, day, stars, node.get("forkCount")),
+        )
 
 
 def mark(conn: sqlite3.Connection, ghr_id: int, status: str, now: str) -> None:
