@@ -5,11 +5,10 @@ from __future__ import annotations
 import functools
 import logging
 import os
-from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -23,11 +22,10 @@ from .cache import ApiCacheMiddleware, ResponseCache
 from .db import QueryTimeout, open_db
 from .limits import Limits, RateLimitMiddleware
 from .mcp import create_mcp, public_host, transport_security
-from .search import search
+from .search import search_page
 from .tools import Toolbox
 
 log = logging.getLogger("ossdex.api")
-SEARCH_DEPTH = 300  # results kept for a text search; the UI pages through them
 
 
 def web_dist() -> Path:
@@ -43,6 +41,7 @@ def filters_dep(
     license_kinds: Annotated[list[str], Query()] = [],  # noqa: B006
     in_lists: Annotated[list[str], Query()] = [],  # noqa: B006
     mentions_paper: bool = False,
+    trended: bool = False,
     money: Annotated[list[str], Query()] = [],  # noqa: B006
     min_stars: int | None = None,
     max_stars: int | None = None,
@@ -63,21 +62,6 @@ def filters_dep(
 
 
 Filters = Annotated[rq.RepoFilters, Depends(filters_dep)]
-
-_SORT_KEYS: dict[str, Callable[[dict], tuple]] = {
-    "stars": lambda d: (-(d["stars"] or 0),),
-    "pushed": lambda d: (d["pushed_at"] is None, _neg(d["pushed_at"])),
-    "created": lambda d: (d["created_at"] is None, _neg(d["created_at"])),
-    "oldest": lambda d: (d["created_at"] is None, d["created_at"] or ""),
-    "forks": lambda d: (-(d["forks"] or 0),),
-    "gain_1d": lambda d: (d["gain_1d"] is None, -(d["gain_1d"] or 0)),
-    "gain_7d": lambda d: (d["gain_7d"] is None, -(d["gain_7d"] or 0)),
-    "gain_30d": lambda d: (d["gain_30d"] is None, -(d["gain_30d"] or 0)),
-}
-
-
-def _neg(s: str | None) -> tuple:
-    return tuple(-ord(c) for c in (s or ""))
 
 
 def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = None,
@@ -132,23 +116,37 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
         }
 
     @get("/api/repos")
-    def repos(f: Filters, q: Annotated[str, Query(max_length=200)] = "", sort: str = "", page: int = Query(1, ge=1),
-              page_size: int = Query(50, ge=1, le=100)) -> dict:
+    def repos(f: Filters, q: Annotated[str, Query(max_length=200)] = "", readme: bool = False, sort: str = "",
+              page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)) -> dict:
         sort = sort or ("relevance" if q.strip() else "stars")
         if sort not in rq.SORTS:
             raise HTTPException(422, f"sort must be one of {rq.SORTS}")
         if not q.strip():
             return rq.list_repos(db, f, "stars" if sort == "relevance" else sort, page, page_size)
-        hits = search(db, q, f, SEARCH_DEPTH)
-        if sort != "relevance":
-            hits.sort(key=_SORT_KEYS[sort])
-        start = (page - 1) * page_size
-        page_items = rq.enrich_dtos(db, hits[start:start + page_size])
-        return {"items": page_items, "total": len(hits), "mode": "search"}
+        hits, total = search_page(db, q, f, readme=readme, sort=sort, page=page, page_size=page_size)
+        page_items = rq.enrich_dtos(db, hits)
+        return {"items": page_items, "total": total, "mode": "search"}
 
     @get("/api/facets")
     def facets(f: Filters) -> dict:
         return rq.facets(db, f)
+
+    @get("/api/facets/values")
+    def facet_values(
+        f: Filters,
+        kind: Literal["topics", "lists"],
+        q: Annotated[str, Query(min_length=1, max_length=100)],
+        limit: int = Query(100, ge=1, le=100),
+    ) -> list[dict]:
+        return rq.facet_values(db, f, kind, q, limit)
+
+    @get("/api/trending")
+    def trending(
+        since: rq.TrendingSince = "daily",
+        kind: rq.TrendingKind = "repos",
+        limit: int = Query(50, ge=1, le=50),
+    ) -> dict:
+        return rq.trending(db, since, kind, limit)
 
     @get("/api/repos/{owner}/{name}")
     def repo(owner: str, name: str) -> dict:

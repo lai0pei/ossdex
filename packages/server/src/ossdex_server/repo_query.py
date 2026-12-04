@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import statistics
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
 from ossdex_core.licenses import LicenseKind, ids_for, known_ids, license_kind
+from ossdex_core.store import TRENDING_KEEP_DAYS
 from pydantic import BaseModel, Field
 
 from .db import ENRICHED, VISIBLE, ReadDb
@@ -21,6 +23,8 @@ from .db import ENRICHED, VISIBLE, ReadDb
 Sort = Literal["relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest"]
 SORTS = ("relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest")
 GainDays = Literal[1, 7, 30]
+TrendingSince = Literal["daily", "weekly", "monthly"]
+TrendingKind = Literal["repos", "developers"]
 
 
 class RepoFilters(BaseModel):
@@ -43,6 +47,7 @@ class RepoFilters(BaseModel):
     in_lists: list[str] = Field(default_factory=list, max_length=50, description="Only repos listed in any of these Awesome lists (owner/repo of the list, e.g. ['vinta/awesome-python']). Use facets() 'lists' to see the ones present.")
     money: list[str] = Field(default_factory=list, max_length=50, description="Only repos with any of these business-model hints: hosted_cloud, enterprise, pricing, support_consulting (from the README) or sponsors (lists funding links). They show companies already pay for services around the project. See facets() 'money'.")
     mentions_paper: bool = Field(False, description="Only repos whose README links to an arXiv paper. This means the README mentions a paper, not that the repo implements it.")
+    trended: bool = Field(False, description="Only repos that appeared on GitHub Trending (any of daily, weekly or monthly) in the last 30 days.")
 
     def to_filters(self) -> RepoFilters:
         return RepoFilters(**{k: getattr(self, k) for k in RepoFilters.model_fields})
@@ -54,10 +59,73 @@ def gain_expr(days: int) -> str:
             f"AND s.day <= date(?, '-{int(days)} days') ORDER BY s.day DESC LIMIT 1))")
 
 
-def where_clause(f: RepoFilters, anchor: str | None = None) -> tuple[str, list]:
-    """WHERE fragment over `repos r` (always present: hides repos that are not visible).
+@dataclass(frozen=True)
+class GainSnapshot:
+    """All visible repos pre-sorted by `gain_{days}d DESC NULLS LAST, stars DESC, ghr_id`,
+    plus a map of non-null gains for O(1) lookup and `min_gain` filtering."""
+
+    ranked: tuple[int, ...]
+    gains: dict[int, int]
+
+
+def _gain_snapshot_sql(days: int) -> str:
+    """Covering-index SQL that computes all visible repos' gains without reading the wide `repos`
+    table (avoiding `readme` overflow pages when checking `enrich_status`)."""
+    return (
+        f"WITH vis AS (SELECT ghr_id FROM repos WHERE {VISIBLE}), "
+        "st AS MATERIALIZED (SELECT ghr_id, stars FROM repos) "
+        "SELECT st.ghr_id, "
+        "(st.stars - (SELECT s.stars FROM repo_stats s "
+        f"WHERE s.ghr_id = st.ghr_id AND s.day <= date(?, '-{int(days)} days') "
+        "ORDER BY s.day DESC LIMIT 1)) AS g "
+        "FROM st "
+        "WHERE st.ghr_id IN (SELECT ghr_id FROM vis) "
+        "ORDER BY g DESC NULLS LAST, st.stars DESC, st.ghr_id"
+    )
+
+
+def gain_snapshot(db: ReadDb, days: int, *, cached_only: bool = False) -> GainSnapshot | None:
+    """Return the cached `GainSnapshot` for `days`, building it via covering indexes if needed.
+    Returns `None` when `repo_stats` has no snapshots yet (or when `cached_only=True` on a miss)."""
+    version = db.data_version()
+    cached = db.get_gain_cache(version, days)
+    if cached is not None:
+        return cached
+    if cached_only:
+        return None
+    anchor = db.latest_day()
+    if anchor is None:
+        return None
+    rows = db.query(_gain_snapshot_sql(days), (anchor,))
+    snap = GainSnapshot(
+        ranked=tuple(r[0] for r in rows),
+        gains={r[0]: r[1] for r in rows if r[1] is not None},
+    )
+    if db.data_version() == version:
+        db.set_gain_cache(version, days, snap)
+    return snap
+
+
+def _gain_days(sort: str) -> int | None:
+    if sort == "gain_1d":
+        return 1
+    if sort == "gain_7d":
+        return 7
+    if sort == "gain_30d":
+        return 30
+    return None
+
+
+_TRENDED_EXISTS = (
+    "EXISTS (SELECT 1 FROM trending_repos tr WHERE tr.ghr_id = r.ghr_id "
+    f"AND tr.day >= date((SELECT MAX(day) FROM trending_repos), '-{int(TRENDING_KEEP_DAYS)} days'))"
+)
+
+
+def where_clause(f: RepoFilters, anchor: str | None = None, *, include_visible: bool = True) -> tuple[str, list]:
+    """WHERE fragment over `repos r` (hides non-visible repos when `include_visible` is True).
     `anchor` is the newest snapshot day, needed only for the growth filter."""
-    parts, params = [f"{VISIBLE}"], []
+    parts, params = ([f"{VISIBLE}"] if include_visible else []), []
     if f.languages:
         parts.append(f"lower(r.language) IN ({','.join('?' * len(f.languages))})")
         params += [x.lower() for x in f.languages]
@@ -124,6 +192,8 @@ def where_clause(f: RepoFilters, anchor: str | None = None) -> tuple[str, list]:
         params += [x.lower() for x in f.in_lists]
     if f.mentions_paper:
         parts.append("EXISTS (SELECT 1 FROM repo_papers rp WHERE rp.ghr_id = r.ghr_id)")
+    if f.trended:
+        parts.append(_TRENDED_EXISTS)
     if f.money:
         ors = []
         for m in dict.fromkeys(f.money):
@@ -136,11 +206,22 @@ def where_clause(f: RepoFilters, anchor: str | None = None) -> tuple[str, list]:
                            "WHERE m.ghr_id = r.ghr_id AND j.value = ?)")
                 params.append(m)
         parts.append("(" + " OR ".join(ors) + ")")
-    return " AND ".join(parts), params
+    return (" AND ".join(parts) if parts else "1 = 1"), params
 
 
 def matching_ids(db: ReadDb, f: RepoFilters) -> set[int]:
-    where, params = where_clause(f, db.latest_day())
+    if f.min_gain is not None:
+        snap = gain_snapshot(db, f.gain_days)
+        if snap is None:
+            return set()
+        gain_ok = {gid for gid, g in snap.gains.items() if g >= f.min_gain}
+        if not gain_ok:
+            return set()
+        where, params = where_clause(f.model_copy(update={"min_gain": None}), include_visible=False)
+        if where == "1 = 1":
+            return gain_ok
+        return gain_ok & {r[0] for r in db.query(f"SELECT r.ghr_id FROM repos r WHERE {where}", params)}
+    where, params = where_clause(f)
     return {r[0] for r in db.query(f"SELECT r.ghr_id FROM repos r WHERE {where}", params)}
 
 
@@ -241,15 +322,43 @@ def enrich_dtos(db: ReadDb, dtos: list[dict]) -> list[dict]:
 
 def list_repos(db: ReadDb, f: RepoFilters, sort: str = "stars", page: int = 1,
                page_size: int = 50, offset: int | None = None) -> dict:
+    page = max(page, 1)
+    start = max(offset, 0) if offset is not None else (page - 1) * page_size
+    sort_days = _gain_days(sort)
+    if sort_days is not None:
+        snap = gain_snapshot(db, sort_days)
+        if snap is not None:
+            f_other = f.model_copy(update={"min_gain": None}) if f.min_gain is not None else f
+            where, params = where_clause(f_other, include_visible=False)
+            allowed: set[int] | None = None
+            if where != "1 = 1":
+                allowed = {r[0] for r in db.query(f"SELECT r.ghr_id FROM repos r WHERE {where}", params)}
+            if f.min_gain is not None:
+                filter_snap = snap if f.gain_days == sort_days else gain_snapshot(db, f.gain_days)
+                if filter_snap is None:
+                    return {"items": [], "total": 0, "mode": "list"}
+                gain_ok = {gid for gid, g in filter_snap.gains.items() if g >= f.min_gain}
+                allowed = gain_ok if allowed is None else (allowed & gain_ok)
+            if allowed is None:
+                total = len(snap.ranked)
+                page_ids = list(snap.ranked[start:start + page_size])
+            elif not allowed:
+                return {"items": [], "total": 0, "mode": "list"}
+            else:
+                matched = [gid for gid in snap.ranked if gid in allowed]
+                total = len(matched)
+                page_ids = matched[start:start + page_size]
+            dtos = enrich_dtos(db, dtos_for_ids(db, page_ids))
+            return {"items": dtos, "total": total, "mode": "list"}
+
     anchor = db.latest_day()
     cols, cparams = _select_cols(anchor)
     where, params = where_clause(f, anchor)
-    total = db.scalar(f"SELECT COUNT(*) FROM repos r WHERE {where}", params)
+    total = db.scalar(f"SELECT COUNT(*) FROM repos r WHERE {where}", params) or 0
     order, oparams = _order_by(sort, anchor)
-    page = max(page, 1)
     rows = db.query(
         f"SELECT {cols} FROM repos r WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-        cparams + params + oparams + [page_size, offset if offset is not None else (page - 1) * page_size],
+        cparams + params + oparams + [page_size, start],
     )
     dtos = enrich_dtos(db, rows_to_dtos(rows))
     return {"items": dtos, "total": total, "mode": "list"}
@@ -260,39 +369,71 @@ def dtos_for_ids(db: ReadDb, ids: list[int], f: RepoFilters | None = None) -> li
     if not ids:
         return []
     cols, cparams = _select_cols(db.latest_day())
-    rows = db.query(f"SELECT {cols} FROM repos r WHERE r.ghr_id IN ({','.join('?' * len(ids))})",
-                    cparams + ids)
-    by_id = {r["ghr_id"]: r for r in rows}
+    by_id = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        rows = db.query(f"SELECT {cols} FROM repos r WHERE r.ghr_id IN ({','.join('?' * len(part))})",
+                        cparams + part)
+        for r in rows:
+            by_id[r["ghr_id"]] = r
     return rows_to_dtos([by_id[i] for i in ids if i in by_id])
+
+
+def _facet_counts(
+    db: ReadDb,
+    f: RepoFilters,
+    anchor: str | None,
+    sql_expr: str,
+    join: str,
+    own: dict,
+    *,
+    limit: int | None = None,
+    extra_where: str = "",
+    extra_params: list | None = None,
+) -> list[dict]:
+    where, params = where_clause(f.model_copy(update=own), anchor)
+    all_params = list(params) + (list(extra_params) if extra_params else [])
+    extra = f" AND {extra_where}" if extra_where else ""
+    lim_sql = " LIMIT ?" if limit is not None else ""
+    if limit is not None:
+        all_params.append(limit)
+    rows = db.query(
+        f"SELECT {sql_expr} AS v, COUNT(DISTINCT r.ghr_id) AS n FROM repos r {join} "
+        f"WHERE {where} AND {sql_expr} IS NOT NULL AND {sql_expr} <> ''{extra} "
+        f"GROUP BY v ORDER BY n DESC, v{lim_sql}",
+        all_params,
+    )
+    return [{"value": r["v"], "count": r["n"]} for r in rows]
+
+
+def _escape_like(q: str) -> str:
+    return q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def facets(db: ReadDb, f: RepoFilters, topic_limit: int = 50) -> dict:
     """Value counts for the filter dropdowns. Each facet ignores its own filter."""
     anchor = db.latest_day()
 
-    def counts(sql_expr: str, join: str, own: dict) -> list[dict]:
-        where, params = where_clause(f.model_copy(update=own), anchor)
-        rows = db.query(
-            f"SELECT {sql_expr} AS v, COUNT(DISTINCT r.ghr_id) AS n FROM repos r {join} "
-            f"WHERE {where} AND {sql_expr} IS NOT NULL AND {sql_expr} <> '' "
-            f"GROUP BY v ORDER BY n DESC, v LIMIT ?", params + [topic_limit * 4],
-        )
-        return [{"value": r["v"], "count": r["n"]} for r in rows]
-
-    langs = counts("lower(r.language)", "", {"languages": []})
-    topics = counts(
+    langs = _facet_counts(db, f, anchor, "lower(r.language)", "", {"languages": []}, limit=None)
+    topics = _facet_counts(
+        db,
+        f,
+        anchor,
         "lower(t.value)",
         ", json_each(CASE WHEN json_valid(r.topics) THEN r.topics ELSE '[]' END) t",
         {"topics": []},
-    )[:topic_limit]
-    licenses = counts("r.license", "", {"licenses": []})
+        limit=topic_limit,
+    )
+    licenses = _facet_counts(db, f, anchor, "r.license", "", {"licenses": []}, limit=topic_limit * 4)
     lists: list[dict] = []
     if db.has_enrich:
         where, params = where_clause(f.model_copy(update={"in_lists": []}), anchor)
         lists = [{"value": r["v"], "count": r["n"]} for r in db.query(
-            f"SELECT (SELECT l.full_name FROM repos l WHERE l.ghr_id = rl.list_id) AS v, "
-            f"COUNT(DISTINCT r.ghr_id) AS n FROM repos r JOIN repo_lists rl ON rl.ghr_id = r.ghr_id "
-            f"WHERE {where} GROUP BY rl.list_id ORDER BY n DESC, v LIMIT ?", params + [topic_limit])]
+            "SELECT (SELECT l.full_name FROM repos l WHERE l.ghr_id = rl.list_id) AS v, "
+            "COUNT(DISTINCT r.ghr_id) AS n FROM repos r JOIN repo_lists rl ON rl.ghr_id = r.ghr_id "
+            f"WHERE {where} GROUP BY rl.list_id HAVING v IS NOT NULL ORDER BY n DESC, v",
+            params,
+        )]
     money: list[dict] = []
     if db.has_money:
         where, params = where_clause(f.model_copy(update={"money": []}), anchor)
@@ -305,8 +446,67 @@ def facets(db: ReadDb, f: RepoFilters, topic_limit: int = 50) -> dict:
             f"WHERE {where} AND COALESCE(m.funding, '[]') NOT IN ('', '[]')", params) or 0
         money = [{"value": k, "count": n} for k, n in sorted(counts_.items(), key=lambda kv: -kv[1])
                  if n]
+    trended = 0
+    if db.has_trending:
+        where, params = where_clause(f.model_copy(update={"trended": False}), anchor)
+        trended = db.scalar(
+            f"SELECT COUNT(*) FROM repos r WHERE {where} AND {_TRENDED_EXISTS}",
+            params,
+        ) or 0
     return {"languages": langs, "topics": topics, "licenses": licenses, "lists": lists,
-            "money": money}
+            "money": money, "trended": trended}
+
+
+def facet_values(
+    db: ReadDb,
+    f: RepoFilters,
+    kind: Literal["topics", "lists"],
+    q: str,
+    limit: int = 100,
+) -> list[dict]:
+    """Search across all topic or curated-list facet values matching `q` under current filters."""
+    q_norm = q.strip().lower()
+    if not q_norm:
+        return []
+    anchor = db.latest_day()
+    like = f"%{_escape_like(q_norm)}%"
+    if kind == "topics":
+        items = _facet_counts(
+            db,
+            f,
+            anchor,
+            "lower(t.value)",
+            ", json_each(CASE WHEN json_valid(r.topics) THEN r.topics ELSE '[]' END) t",
+            {"topics": []},
+            extra_where="lower(t.value) LIKE ? ESCAPE '\\'",
+            extra_params=[like],
+        )
+    else:
+        if not db.has_enrich:
+            return []
+        where, params = where_clause(f.model_copy(update={"in_lists": []}), anchor)
+        items = [{"value": r["v"], "count": r["n"]} for r in db.query(
+            "SELECT (SELECT l.full_name FROM repos l WHERE l.ghr_id = rl.list_id) AS v, "
+            "COUNT(DISTINCT r.ghr_id) AS n FROM repos r JOIN repo_lists rl ON rl.ghr_id = r.ghr_id "
+            f"WHERE {where} AND rl.list_id IN ("
+            "SELECT l.ghr_id FROM repos l WHERE lower(l.full_name) LIKE ? ESCAPE '\\') "
+            "GROUP BY rl.list_id HAVING v IS NOT NULL",
+            params + [like],
+        )]
+
+    def rank_key(item: dict) -> tuple:
+        v = item["value"].lower()
+        slug = v.split("/", 1)[-1] if "/" in v else v
+        if v == q_norm or (kind == "lists" and slug == q_norm):
+            tier = 0
+        elif v.startswith(q_norm) or (kind == "lists" and slug.startswith(q_norm)):
+            tier = 1
+        else:
+            tier = 2
+        return (tier, -item["count"], v)
+
+    items.sort(key=rank_key)
+    return items[:limit]
 
 
 def repo_detail(db: ReadDb, full_name: str) -> dict | None:
@@ -475,3 +675,114 @@ def grouped_counts(db: ReadDb, f: RepoFilters, group_by: str, limit: int = 30) -
     return {"total_matching": len(rows), "groups": [
         {"value": k, "repos": len(v), "total_stars": sum(v), "median_stars": int(statistics.median(v))}
         for k, v in ranked]}
+
+
+def trending(
+    db: ReadDb,
+    since: TrendingSince = "daily",
+    kind: TrendingKind = "repos",
+    limit: int = 50,
+) -> dict:
+    """Latest GitHub Trending snapshot for `since` (`daily`|`weekly`|`monthly`) and `kind`."""
+    if not db.has_trending:
+        return {"day": None, "since": since, "kind": kind, "items": []}
+    table = "trending_repos" if kind == "repos" else "trending_devs"
+    day = db.scalar(f"SELECT MAX(day) FROM {table} WHERE since = ?", (since,))
+    if day is None:
+        return {"day": None, "since": since, "kind": kind, "items": []}
+
+    if kind == "repos":
+        rows = db.query(
+            "SELECT rank, full_name, ghr_id, description, language, stars, forks, "
+            "stars_gained, built_by FROM trending_repos "
+            "WHERE day = ? AND since = ? ORDER BY rank ASC LIMIT ?",
+            (day, since, limit),
+        )
+        gids = [r["ghr_id"] for r in rows if r["ghr_id"] is not None]
+        visible_ids: set[int] = set()
+        if gids:
+            marks = ",".join("?" * len(gids))
+            visible_ids = {
+                r[0] for r in db.query(
+                    f"SELECT ghr_id FROM repos WHERE ghr_id IN ({marks}) AND {VISIBLE}", gids
+                )
+            }
+        name_to_gid: dict[str, int] = {}
+        missing_names = [r["full_name"].lower() for r in rows if r["ghr_id"] is None]
+        if missing_names:
+            marks = ",".join("?" * len(missing_names))
+            for r in db.query(
+                f"SELECT ghr_id, lower(full_name) FROM repos WHERE lower(full_name) IN ({marks}) AND {VISIBLE}",
+                missing_names,
+            ):
+                name_to_gid[r[1]] = r[0]
+                visible_ids.add(r[0])
+
+        hydrated = {
+            d["ghr_id"]: d
+            for d in enrich_dtos(db, dtos_for_ids(db, sorted(visible_ids)))
+        }
+        items = []
+        for r in rows:
+            gid = r["ghr_id"] if r["ghr_id"] is not None else name_to_gid.get(r["full_name"].lower())
+            extra = {
+                "rank": r["rank"],
+                "stars_gained": r["stars_gained"],
+                "built_by": _json_list(r["built_by"]),
+            }
+            if gid is not None and gid in hydrated:
+                items.append(hydrated[gid] | extra | {"indexed": True})
+            else:
+                items.append({
+                    "ghr_id": r["ghr_id"],
+                    "full_name": r["full_name"],
+                    "url": f"https://github.com/{r['full_name']}",
+                    "description": r["description"],
+                    "language": r["language"],
+                    "topics": [],
+                    "stars": r["stars"],
+                    "forks": r["forks"],
+                    "license": None,
+                    "license_kind": None,
+                    "homepage": None,
+                    "open_issues": None,
+                    "pushed_at": None,
+                    "created_at": None,
+                    "has_readme": False,
+                    "gain_1d": None,
+                    "gain_7d": None,
+                    "gain_30d": None,
+                    "indexed": False,
+                    **extra,
+                })
+        return {"day": day, "since": since, "kind": kind, "items": items}
+
+    rows = db.query(
+        "SELECT rank, login, name, avatar_url, popular_repo, popular_repo_desc "
+        "FROM trending_devs WHERE day = ? AND since = ? ORDER BY rank ASC LIMIT ?",
+        (day, since, limit),
+    )
+    pop_names = [r["popular_repo"].lower() for r in rows if r["popular_repo"]]
+    indexed_pops: dict[str, str] = {}
+    if pop_names:
+        marks = ",".join("?" * len(pop_names))
+        for r in db.query(
+            f"SELECT lower(full_name), full_name FROM repos WHERE lower(full_name) IN ({marks}) AND {VISIBLE}",
+            pop_names,
+        ):
+            indexed_pops[r[0]] = r[1]
+    items = []
+    for r in rows:
+        pop = r["popular_repo"]
+        canonical_pop = indexed_pops.get(pop.lower()) if pop else None
+        items.append({
+            "rank": r["rank"],
+            "login": r["login"],
+            "name": r["name"],
+            "url": f"https://github.com/{r['login']}",
+            "avatar_url": r["avatar_url"],
+            "popular_repo": canonical_pop or pop,
+            "popular_repo_desc": r["popular_repo_desc"],
+            "popular_repo_indexed": canonical_pop is not None,
+        })
+    return {"day": day, "since": since, "kind": kind, "items": items}

@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
-import { fetchRepo, fetchSimilar } from "./api";
+import { fetchRepo, fetchSimilar, isTransient } from "./api";
 import { fmtStars, OwnerAvatar } from "./RepoList";
+import { useElapsed } from "./loading";
 import type { StarPoint } from "./types";
 import { agoWithDate, langColor } from "./ago";
 import { analyzeSingleRepo } from "./ideaAnalysis";
@@ -22,6 +23,7 @@ import {
   IconFork,
   IconGitHub,
   IconGlobe,
+  IconLoader,
   IconShieldCheck,
   IconSparkles,
   IconStar,
@@ -110,7 +112,22 @@ export default function RepoDrawer({
   isSaved?: boolean;
   onToggleSaved?: (repoName: string) => void;
 }) {
-  const { data: r, error, isLoading } = useQuery({ queryKey: ["repo", name], queryFn: () => fetchRepo(name) });
+  const {
+    data: r,
+    error,
+    isLoading,
+    isFetching,
+    failureCount,
+    failureReason,
+  } = useQuery({ queryKey: ["repo", name], queryFn: () => fetchRepo(name) });
+  const retrying = isFetching && failureCount > 0 && isTransient(failureReason);
+  const elapsed = useElapsed(isLoading, name);
+  const waitLabel =
+    !retrying && isLoading && elapsed >= 1.5
+      ? elapsed >= 6
+        ? "Still working — taking longer than usual…"
+        : "Loading…"
+      : null;
   const similar = useQuery({ queryKey: ["repo", name, "similar"], queryFn: () => fetchSimilar(name), staleTime: 60_000 });
   const [chartMetric, setChartMetric] = useState<"stars" | "forks">("stars");
   const [copiedSlug, setCopiedSlug] = useState(false);
@@ -221,6 +238,20 @@ export default function RepoDrawer({
           </div>
         )}
       </header>
+
+      {retrying && (
+        <div className="drawer-wait-status" role="status">
+          <IconLoader size={12} />
+          <span>Server is busy, retrying…</span>
+        </div>
+      )}
+
+      {waitLabel && (
+        <div className="drawer-wait-status" role="status">
+          <IconLoader size={12} />
+          <span>{waitLabel}</span>
+        </div>
+      )}
 
       {isLoading && (
         <div className="modal-body" aria-hidden="true">

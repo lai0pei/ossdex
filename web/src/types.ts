@@ -45,6 +45,7 @@ export interface Facets {
   licenses: Facet[];
   lists?: Facet[];
   money?: Facet[];
+  trended?: number;
 }
 
 export interface StarPoint {
@@ -101,4 +102,32 @@ export interface InferredHabit {
   habit: string;
   label: string;
   evidence: string;
+}
+
+export type TrendingSince = "daily" | "weekly" | "monthly";
+export type TrendingKind = "repos" | "developers";
+
+export interface TrendingRepo extends Repo {
+  rank: number;
+  stars_gained: number | null;
+  built_by: string[];
+  indexed: boolean;
+}
+
+export interface TrendingDev {
+  rank: number;
+  login: string;
+  name: string | null;
+  url: string;
+  avatar_url: string | null;
+  popular_repo: string | null;
+  popular_repo_desc: string | null;
+  popular_repo_indexed: boolean;
+}
+
+export interface TrendingResponse<T> {
+  day: string | null;
+  since: TrendingSince;
+  kind: TrendingKind;
+  items: T[];
 }

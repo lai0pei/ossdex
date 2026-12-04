@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_type_hints
 
 import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
@@ -16,17 +17,35 @@ from ossdex_core.licenses import LicenseKind
 from pydantic import Field
 
 from . import repo_query as rq
+from .brief_tools import (
+    AnalyzeForksArgs,
+    ClassifyArtifactArgs,
+    ClassifyGrowthArgs,
+    CommercialLandscapeArgs,
+    CompanyEventsArgs,
+    EvaluateBriefArgs,
+    LicenseAuditArgs,
+    MaintainerHealthArgs,
+    NameCollisionArgs,
+    PackageAdoptionArgs,
+    PlatformCompatArgs,
+    RuntimeDepsArgs,
+    SaasBaseToolArgs,
+)
 from .db import open_db
 from .tools import (
     CompareArgs,
     CountArgs,
+    FacetsArgs,
     ListReposArgs,
     NichesArgs,
     OpportunityArgs,
+    RisingArgs,
     SearchReposArgs,
     SimilarArgs,
     SortName,
     Toolbox,
+    TrendingArgs,
     _Filters,
 )
 
@@ -49,6 +68,7 @@ MinStars = Annotated[int | None, _doc(_Filters, "min_stars")]
 MaxStars = Annotated[int | None, _doc(_Filters, "max_stars")]
 MinForks = Annotated[int | None, _doc(_Filters, "min_forks")]
 MaxForks = Annotated[int | None, _doc(_Filters, "max_forks")]
+CreatedAfter = Annotated[str | None, _doc(_Filters, "created_after")]
 PushedAfter = Annotated[str | None, _doc(_Filters, "pushed_after")]
 PushedBefore = Annotated[str | None, _doc(_Filters, "pushed_before")]
 MinGain = Annotated[int | None, _doc(_Filters, "min_gain")]
@@ -56,8 +76,56 @@ GainDays = Annotated[Literal[1, 7, 30] | None, _doc(_Filters, "gain_days")]
 InLists = Annotated[list[str] | None, _doc(_Filters, "in_lists")]
 Money = Annotated[list[str] | None, _doc(_Filters, "money")]
 MentionsPaper = Annotated[bool | None, _doc(_Filters, "mentions_paper")]
+Trended = Annotated[bool | None, _doc(_Filters, "trended")]
 LicensedOnly = Annotated[bool | None, _doc(_Filters, "licensed_only")]
 GroupBy = Literal["language", "license_kind", "topic", "created_year", "pushed_year"]
+BriefAngle = Literal["saas", "services", "vertical", "plugin", "api", "support"]
+FacetKind = Literal["all", "languages", "topics", "licenses", "lists", "money"]
+
+# RepoFilters fields intentionally not exposed as MCP filter parameters.
+EXCLUDED_MCP_FILTERS: frozenset[str] = frozenset({"names", "with_readme"})
+
+FILTER_ANNOTATIONS: dict[str, Any] = {
+    "languages": Languages,
+    "topics": Topics,
+    "licenses": Licenses,
+    "license_kinds": Kinds,
+    "min_stars": MinStars,
+    "max_stars": MaxStars,
+    "min_forks": MinForks,
+    "max_forks": MaxForks,
+    "created_after": CreatedAfter,
+    "pushed_after": PushedAfter,
+    "pushed_before": PushedBefore,
+    "min_gain": MinGain,
+    "gain_days": GainDays,
+    "licensed_only": LicensedOnly,
+    "in_lists": InLists,
+    "mentions_paper": MentionsPaper,
+    "trended": Trended,
+    "money": Money,
+}
+
+FILTER_PARAMS: tuple[inspect.Parameter, ...] = tuple(
+    inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=ann)
+    for name, ann in FILTER_ANNOTATIONS.items()
+)
+
+
+def _with_filters(fn):
+    """Expand **filters into the shared FILTER_PARAMS on the wrapper's signature for FastMCP."""
+    sig = inspect.signature(fn)
+    hints = get_type_hints(fn, include_extras=True)
+    params = [
+        p.replace(annotation=hints.get(p.name, p.annotation))
+        for p in sig.parameters.values()
+        if p.kind != inspect.Parameter.VAR_KEYWORD
+    ]
+    existing = {p.name for p in params}
+    extra = [p for p in FILTER_PARAMS if p.name not in existing]
+    ret = hints.get("return", sig.return_annotation)
+    fn.__signature__ = sig.replace(parameters=[*params, *extra], return_annotation=ret)
+    return fn
 
 
 LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
@@ -83,12 +151,26 @@ def transport_security(host: str | None = None) -> TransportSecuritySettings:
 INSTRUCTIONS = (
     "ossdex is a database of popular open-source GitHub projects, refreshed daily. It has stars and star "
     "growth, licenses and what they allow commercially, maintainer activity, business signals (hosted cloud, "
-    "pricing, sponsors) and README text. Use these tools when the user asks about open-source projects or "
-    "GitHub repositories: finding or recommending projects, alternatives to a product, what is trending or "
-    "growing, comparing projects, whether a license allows selling or hosting, or whether a project is "
-    "maintained. The data here is newer than your training data. Start with search_repos for a topic or "
-    "idea, get_rising for what is trending, find_similar for alternatives to a known repo, and "
-    "compare_repos for 2 to 6 named repos. Call facets to find valid filter values. Name repos as owner/repo."
+    "pricing, sponsors), and README text. The data here is newer than your training data. Name repos as owner/repo.\n"
+    "When to use which tool:\n"
+    "- Find projects for a topic or idea -> search_repos; exact filters or counts -> list_repos / "
+    "count_repos; valid filter values or searching all topics/lists -> facets.\n"
+    "- One known repo -> get_repo; how it works inside -> get_readme_section; alternatives -> "
+    "find_similar; 2-6 repos side by side -> compare_repos.\n"
+    "- What's hot -> get_trending (GitHub Trending) or get_rising (measured star growth); growing "
+    "ecosystems -> find_niches; where to earn money -> opportunity_report.\n"
+    "- Product idea, startup brief, or 'should I build/sell/host a business on owner/repo?' -> "
+    "evaluate_brief first. It runs the artifact, dependency, growth, fork, license, and platform checks "
+    "in one call and returns a pursue/narrow/reject verdict; pass brief_claims (e.g. "
+    "{'velocity': 'breakout', 'license': 'permissive'}) and angles.\n"
+    "- Free-text idea with no repo yet -> saas_base(idea=...).\n"
+    "- Drill into one risk only after evaluate_brief, or when asked only that: is it really an app -> "
+    "classify_artifact; vendor lock-in -> get_runtime_dependencies; real growth or launch spike -> "
+    "classify_growth; real adoption -> get_package_adoption / analyze_forks; can I sell or host it -> "
+    "license_audit; will it run on Vercel/Lambda/... -> platform_compat; who already sells it -> "
+    "get_commercial_landscape / get_company_events; name clash -> check_name_collision; is it maintained "
+    "-> get_maintainer_health.\n"
+    "Don't call the individual checks before evaluate_brief, since it already runs them."
 )
 
 
@@ -102,7 +184,10 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
     def reg(name: str):
         # Every tool only reads ossdex's database. Saying so lets ChatGPT and Claude skip the
         # "this tool may change data" confirmation they show for unannotated tools.
-        return mcp.tool(name=name, description=tb.tools[name].description, annotations=READ_ONLY)
+        tool = tb.tools[name]
+        return mcp.tool(
+            name=name, title=tool.title, description=tool.description, annotations=READ_ONLY
+        )
 
     async def call(name: str, **args) -> dict:
         # tb.call blocks on SQLite; FastMCP runs async tools on the event loop, so hand it to a
@@ -111,72 +196,57 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
         return await anyio.to_thread.run_sync(tb.call, name, arguments)
 
     @reg("search_repos")
-    async def search_repos(query: Annotated[str, _doc(SearchReposArgs, "query")],
-                     languages: Languages = None, topics: Topics = None, licenses: Licenses = None,
-                     license_kinds: Kinds = None, min_stars: MinStars = None,
-                     max_stars: MaxStars = None, min_forks: MinForks = None, max_forks: MaxForks = None,
-                     pushed_after: PushedAfter = None, pushed_before: PushedBefore = None, min_gain: MinGain = None,
-                     gain_days: GainDays = None, licensed_only: LicensedOnly = None,
-                     in_lists: InLists = None, mentions_paper: MentionsPaper = None,
-                     money: Money = None,
-                     limit: int = 10, offset: Annotated[int, _doc(SearchReposArgs, "offset")] = 0
-                     ) -> dict:
-        return await call("search_repos", query=query, languages=languages, topics=topics,
-                    licenses=licenses, license_kinds=license_kinds, min_stars=min_stars,
-                    max_stars=max_stars, min_forks=min_forks, max_forks=max_forks, pushed_after=pushed_after, pushed_before=pushed_before,
-                    min_gain=min_gain, gain_days=gain_days, licensed_only=licensed_only,
-                    in_lists=in_lists, mentions_paper=mentions_paper, money=money,
-                    limit=limit, offset=offset)
+    @_with_filters
+    async def search_repos(
+        query: Annotated[str, _doc(SearchReposArgs, "query")],
+        limit: int = 10,
+        offset: Annotated[int, _doc(SearchReposArgs, "offset")] = 0,
+        **filters,
+    ) -> dict:
+        return await call("search_repos", query=query, limit=limit, offset=offset, **filters)
 
     @reg("list_repos")
-    async def list_repos(languages: Languages = None, topics: Topics = None, licenses: Licenses = None,
-                   license_kinds: Kinds = None, min_stars: MinStars = None,
-                   max_stars: MaxStars = None, min_forks: MinForks = None, max_forks: MaxForks = None,
-                   pushed_after: PushedAfter = None, pushed_before: PushedBefore = None, min_gain: MinGain = None,
-                   gain_days: GainDays = None, licensed_only: LicensedOnly = None,
-                   in_lists: InLists = None, mentions_paper: MentionsPaper = None,
-                   money: Money = None,
-                   sort: SortName = "stars", limit: int = 20,
-                   offset: Annotated[int, _doc(ListReposArgs, "offset")] = 0) -> dict:
-        return await call("list_repos", languages=languages, topics=topics, licenses=licenses,
-                    license_kinds=license_kinds, min_stars=min_stars, max_stars=max_stars,
-                    min_forks=min_forks, max_forks=max_forks, pushed_after=pushed_after, pushed_before=pushed_before, min_gain=min_gain,
-                    gain_days=gain_days, licensed_only=licensed_only, in_lists=in_lists,
-                    mentions_paper=mentions_paper, money=money,
-                    sort=sort, limit=limit,
-                    offset=offset)
+    @_with_filters
+    async def list_repos(
+        sort: SortName = "stars",
+        limit: int = 20,
+        offset: Annotated[int, _doc(ListReposArgs, "offset")] = 0,
+        **filters,
+    ) -> dict:
+        return await call("list_repos", sort=sort, limit=limit, offset=offset, **filters)
 
     @reg("find_similar")
-    async def find_similar(full_name: Annotated[str, _doc(SimilarArgs, "full_name")],
-                     license_kinds: Kinds = None, languages: Languages = None,
-                     min_stars: MinStars = None, min_forks: MinForks = None, max_forks: MaxForks = None,
-                     pushed_after: PushedAfter = None, pushed_before: PushedBefore = None, limit: int = 10) -> dict:
-        return await call("find_similar", full_name=full_name, license_kinds=license_kinds,
-                    languages=languages, min_stars=min_stars, min_forks=min_forks, max_forks=max_forks,
-                    pushed_after=pushed_after, pushed_before=pushed_before, limit=limit)
+    @_with_filters
+    async def find_similar(
+        full_name: Annotated[str, _doc(SimilarArgs, "full_name")],
+        limit: int = 10,
+        **filters,
+    ) -> dict:
+        return await call("find_similar", full_name=full_name, limit=limit, **filters)
 
     @reg("compare_repos")
     async def compare_repos(full_names: Annotated[list[str], _doc(CompareArgs, "full_names")]) -> dict:
         return await call("compare_repos", full_names=full_names)
 
     @reg("count_repos")
-    async def count_repos(group_by: Annotated[GroupBy, _doc(CountArgs, "group_by")],
-                    languages: Languages = None, topics: Topics = None,
-                    license_kinds: Kinds = None, min_stars: MinStars = None,
-                    max_stars: MaxStars = None, min_forks: MinForks = None, max_forks: MaxForks = None,
-                    pushed_after: PushedAfter = None, pushed_before: PushedBefore = None, limit: int = 30) -> dict:
-        return await call("count_repos", group_by=group_by, languages=languages, topics=topics,
-                    license_kinds=license_kinds, min_stars=min_stars, max_stars=max_stars,
-                    min_forks=min_forks, max_forks=max_forks, pushed_after=pushed_after, pushed_before=pushed_before, limit=limit)
+    @_with_filters
+    async def count_repos(
+        group_by: Annotated[GroupBy, _doc(CountArgs, "group_by")],
+        limit: int = 30,
+        **filters,
+    ) -> dict:
+        return await call("count_repos", group_by=group_by, limit=limit, **filters)
 
     @reg("find_niches")
-    async def find_niches(languages: Languages = None, topics: Topics = None, license_kinds: Kinds = None,
-                    days: Annotated[Literal[1, 7, 30], _doc(NichesArgs, "days")] = 7,
-                    min_repos: Annotated[int, _doc(NichesArgs, "min_repos")] = 5,
-                    sort: Annotated[Literal["growth", "momentum", "size"], _doc(NichesArgs, "sort")] = "growth",
-                    limit: int = 15) -> dict:
-        return await call("find_niches", languages=languages, topics=topics, license_kinds=license_kinds,
-                    days=days, min_repos=min_repos, sort=sort, limit=limit)
+    @_with_filters
+    async def find_niches(
+        days: Annotated[Literal[1, 7, 30], _doc(NichesArgs, "days")] = 7,
+        min_repos: Annotated[int, _doc(NichesArgs, "min_repos")] = 5,
+        sort: Annotated[Literal["growth", "momentum", "size"], _doc(NichesArgs, "sort")] = "growth",
+        limit: int = 15,
+        **filters,
+    ) -> dict:
+        return await call("find_niches", days=days, min_repos=min_repos, sort=sort, limit=limit, **filters)
 
     @reg("opportunity_report")
     async def opportunity_report(language: Annotated[str | None, _doc(OpportunityArgs, "language")] = None,
@@ -196,63 +266,109 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
         return await call("get_readme_section", full_name=full_name, query=query)
 
     @reg("get_rising")
-    async def get_rising(days: int = 1, language: str | None = None, limit: int = 20) -> dict:
-        return await call("get_rising", days=days, language=language, limit=limit)
+    @_with_filters
+    async def get_rising(
+        days: Annotated[Literal[1, 7, 30], _doc(RisingArgs, "days")] = 1,
+        language: Annotated[str | None, _doc(RisingArgs, "language")] = None,
+        limit: int = 20,
+        **filters,
+    ) -> dict:
+        return await call("get_rising", days=days, language=language, limit=limit, **filters)
+
+    @reg("get_trending")
+    async def get_trending(
+        since: Annotated[Literal["daily", "weekly", "monthly"], _doc(TrendingArgs, "since")] = "daily",
+        kind: Annotated[Literal["repos", "developers"], _doc(TrendingArgs, "kind")] = "repos",
+        limit: Annotated[int, _doc(TrendingArgs, "limit")] = 25,
+    ) -> dict:
+        return await call("get_trending", since=since, kind=kind, limit=limit)
 
     @reg("facets")
-    async def facets() -> dict:
-        return await call("facets")
+    @_with_filters
+    async def facets(
+        kind: Annotated[FacetKind, _doc(FacetsArgs, "kind")] = "all",
+        q: Annotated[str | None, _doc(FacetsArgs, "q")] = None,
+        limit: Annotated[int, _doc(FacetsArgs, "limit")] = 40,
+        **filters,
+    ) -> dict:
+        return await call("facets", kind=kind, q=q, limit=limit, **filters)
 
     @reg("classify_artifact")
-    async def classify_artifact(full_name: str) -> dict:
+    async def classify_artifact(full_name: Annotated[str, _doc(ClassifyArtifactArgs, "full_name")]) -> dict:
         return await call("classify_artifact", full_name=full_name)
 
     @reg("get_runtime_dependencies")
-    async def get_runtime_dependencies(full_name: str) -> dict:
+    async def get_runtime_dependencies(full_name: Annotated[str, _doc(RuntimeDepsArgs, "full_name")]) -> dict:
         return await call("get_runtime_dependencies", full_name=full_name)
 
     @reg("classify_growth")
-    async def classify_growth(full_name: str, days: int = 60) -> dict:
+    async def classify_growth(
+        full_name: Annotated[str, _doc(ClassifyGrowthArgs, "full_name")],
+        days: Annotated[int, _doc(ClassifyGrowthArgs, "days")] = 60,
+    ) -> dict:
         return await call("classify_growth", full_name=full_name, days=days)
 
     @reg("get_package_adoption")
-    async def get_package_adoption(full_name: str) -> dict:
+    async def get_package_adoption(full_name: Annotated[str, _doc(PackageAdoptionArgs, "full_name")]) -> dict:
         return await call("get_package_adoption", full_name=full_name)
 
     @reg("analyze_forks")
-    async def analyze_forks(full_name: str, sample_size: int = 500) -> dict:
+    async def analyze_forks(
+        full_name: Annotated[str, _doc(AnalyzeForksArgs, "full_name")],
+        sample_size: int = 500,
+    ) -> dict:
         return await call("analyze_forks", full_name=full_name, sample_size=sample_size)
 
     @reg("get_maintainer_health")
-    async def get_maintainer_health(full_name: str, months: int = 6) -> dict:
+    async def get_maintainer_health(
+        full_name: Annotated[str, _doc(MaintainerHealthArgs, "full_name")],
+        months: int = 6,
+    ) -> dict:
         return await call("get_maintainer_health", full_name=full_name, months=months)
 
     @reg("get_commercial_landscape")
-    async def get_commercial_landscape(full_name: str | None = None, category: str | None = None, limit: int = 10) -> dict:
+    async def get_commercial_landscape(
+        full_name: Annotated[str | None, _doc(CommercialLandscapeArgs, "full_name")] = None,
+        category: Annotated[str | None, _doc(CommercialLandscapeArgs, "category")] = None,
+        limit: int = 10,
+    ) -> dict:
         return await call("get_commercial_landscape", full_name=full_name, category=category, limit=limit)
 
     @reg("get_company_events")
-    async def get_company_events(full_name: str) -> dict:
+    async def get_company_events(full_name: Annotated[str, _doc(CompanyEventsArgs, "full_name")]) -> dict:
         return await call("get_company_events", full_name=full_name)
 
     @reg("check_name_collision")
-    async def check_name_collision(name: str, category: str | None = None) -> dict:
+    async def check_name_collision(
+        name: Annotated[str, _doc(NameCollisionArgs, "name")],
+        category: Annotated[str | None, _doc(NameCollisionArgs, "category")] = None,
+    ) -> dict:
         return await call("check_name_collision", name=name, category=category)
 
     @reg("license_audit")
-    async def license_audit(full_name: str) -> dict:
+    async def license_audit(full_name: Annotated[str, _doc(LicenseAuditArgs, "full_name")]) -> dict:
         return await call("license_audit", full_name=full_name)
 
     @reg("platform_compat")
-    async def platform_compat(full_name: str, platforms: list[str] | None = None) -> dict:
+    async def platform_compat(
+        full_name: Annotated[str, _doc(PlatformCompatArgs, "full_name")],
+        platforms: Annotated[list[str] | None, _doc(PlatformCompatArgs, "platforms")] = None,
+    ) -> dict:
         return await call("platform_compat", full_name=full_name, platforms=platforms)
 
     @reg("saas_base")
-    async def saas_base_tool(idea: str, language: str | None = None) -> dict:
+    async def saas_base_tool(
+        idea: Annotated[str, _doc(SaasBaseToolArgs, "idea")],
+        language: Annotated[str | None, _doc(SaasBaseToolArgs, "language")] = None,
+    ) -> dict:
         return await call("saas_base", idea=idea, language=language)
 
     @reg("evaluate_brief")
-    async def evaluate_brief(full_name: str, angles: list[str] | None = None, brief_claims: dict | None = None) -> dict:
+    async def evaluate_brief(
+        full_name: Annotated[str, _doc(EvaluateBriefArgs, "full_name")],
+        angles: Annotated[list[BriefAngle] | None, _doc(EvaluateBriefArgs, "angles")] = None,
+        brief_claims: Annotated[dict[str, Any] | None, _doc(EvaluateBriefArgs, "brief_claims")] = None,
+    ) -> dict:
         return await call("evaluate_brief", full_name=full_name, angles=angles, brief_claims=brief_claims)
 
     @mcp.resource("ossdex://repo/{owner}/{name}")
@@ -280,7 +396,8 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
             "or closed product, maturity (stars, age), momentum (star gains), open issues, whether a "
             "paid cloud version exists (homepage), and the effort to rebrand or extend it.\n"
             "Mention AGPL or unclassified licenses only as warnings. Recommend one, say what would "
-            "change that choice, and end with: license summary, not legal advice; read each LICENSE.")
+            "change that choice, and end with: license summary, not legal advice; read each LICENSE.\n"
+            "Before recommending a repo, run evaluate_brief on it.")
 
     @mcp.prompt(name="freelance_niches", description="Find platforms businesses run that you could "
                                                      "get paid to set up, customize or extend.")
@@ -324,7 +441,8 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
             "and domain-specific integrations.\n"
             "4. Deliver: (a) Value proposition for the target vertical; (b) Required compliance & "
             "custom connectors (e.g. HIPAA, SOC2, FINRA, GDPR); (c) Packaging & pricing tiers; "
-            "(d) Sales & distribution strategy for reaching buyers in this industry.")
+            "(d) Sales & distribution strategy for reaching buyers in this industry.\n"
+            "Before recommending a repo, run evaluate_brief on it.")
 
     @mcp.prompt(name="compose_product_stack", description="Compose 2 to 5 open-source repositories "
                                                           "into a unified product architecture with "
@@ -394,23 +512,24 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
             "4. Deliver: (a) Top 3 breakout themes; (b) Market gaps with few repos but high momentum; "
             "(c) 2 actionable product concepts to build in these niches.")
 
-    @mcp.prompt(name="evaluate_product_brief", description="Evaluate a Product Idea Brief against 10 commercialization failure modes (F1-F10).")
+    @mcp.prompt(name="evaluate_product_brief", description="Evaluate a Product Idea Brief on an open-source repo for commercial viability and risk.")
     def evaluate_product_brief(full_name: str, angles: str = "", claims: str = "") -> str:
         angles_note = f" Proposed commercial angles: {angles}." if angles else ""
         claims_note = f" Claims to verify: {claims}." if claims else ""
         return (
             f"Evaluate the Product Idea Brief for repository: {full_name}.{angles_note}{claims_note}\n"
-            "Use the ossdex tools to verify all assumptions and prevent the 10 failure modes (F1-F10):\n"
-            "1. Run classify_artifact(full_name=full_name) to prevent category errors (F1) and confirm deployability.\n"
-            "2. Run get_runtime_dependencies(full_name=full_name) to audit vendor lock-in risk (F2).\n"
-            "3. Run classify_growth(full_name=full_name) to distinguish launch spikes from sustained growth (F3).\n"
-            "4. Run analyze_forks(full_name=full_name) and get_package_adoption(full_name=full_name) to verify production adoption (F4).\n"
-            "5. Run get_commercial_landscape(full_name=full_name) and get_company_events(full_name=full_name) to map competitors (F5).\n"
-            "6. Run check_name_collision(name=full_name.split('/')[1]) to check trademark/name collisions (F6).\n"
-            "7. Run license_audit(full_name=full_name) to audit system binaries and copyleft risks (F7).\n"
-            "8. Run platform_compat(full_name=full_name) to evaluate serverless, GPU, and daemon constraints (F8).\n"
-            "9. Finally, run evaluate_brief(full_name=full_name) to synthesize the evidence-based verdict (pursue/narrow/reject), "
-            "recommend the commercial wedge, and specify concrete kill tests.")
+            "Use the ossdex tools in order without duplicating checks:\n"
+            "1. Run evaluate_brief(full_name=full_name, angles=..., brief_claims=...) first, passing the "
+            "user's proposed angles (from saas, services, vertical, plugin, api, support) and claims "
+            "(deployable/kind, velocity, fork_ratio/forks, license). It already runs classify_artifact, "
+            "get_runtime_dependencies, classify_growth, analyze_forks, license_audit, and platform_compat.\n"
+            "2. Then run only the checks evaluate_brief does not run: get_package_adoption, "
+            "get_commercial_landscape, get_company_events, check_name_collision(name=<repo name>), "
+            "and get_maintainer_health.\n"
+            "3. Drill into any individual check from step 1 only if its result was 'unknown', low "
+            "confidence, or flagged in suggested_calls.\n"
+            "4. Synthesize the evidence-based verdict (pursue/narrow/reject), fact-checked claims, "
+            "recommended commercial wedge, and concrete kill tests.")
 
     @mcp.prompt(name="articulate_repo_ideas", description="Brainstorm and articulate 5 concrete product/startup ideas based on an open-source repository.")
     def articulate_repo_ideas(full_name: str, target_audience: str = "") -> str:
@@ -427,7 +546,8 @@ def create_mcp(tb: Toolbox, **kwargs) -> FastMCP:
             "(b) Commercial Shape & Packaging (seat-based, usage-based, or enterprise tier);\n"
             "(c) 80/20 Value Split: What the open-source repo supplies vs. what proprietary value you build on top;\n"
             "(d) Grounding Evidence: Specific capabilities, gaps, or traction signals from the tools;\n"
-            "(e) Fastest 14-day MVP wedge and kill criteria.")
+            "(e) Fastest 14-day MVP wedge and kill criteria.\n"
+            "Before recommending a repo, run evaluate_brief on it.")
 
     @mcp.prompt(name="articulate_stack_ideas", description="Brainstorm 4 concrete '1+1=3' mashup product ideas combining 2 to 6 open-source repositories.")
     def articulate_stack_ideas(repos: str, domain_hint: str = "") -> str:

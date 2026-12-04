@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import type { TrendingKind, TrendingSince } from "./types";
 
 /** All list filters live in the URL so a view can be bookmarked. */
 export interface ListState {
+  view: "list" | "trending";
+  tsince: TrendingSince;
+  tkind: TrendingKind;
   q: string;
+  readme: boolean; // also match keywords inside READMEs (opt-in)
   sort: string;
   page: number;
   languages: string[];
@@ -21,6 +26,7 @@ export interface ListState {
   pushed_before: string;
   with_readme: boolean;
   mentions_paper: boolean; // README links to an arXiv paper
+  trended: boolean; // appeared on GitHub Trending in the last 30 days
   licensed_only: boolean; // only offered when unlicensed repos are collected
   min_gain: string;
   gain_days: string; // "1" (daily), "7" (weekly) or "30" (monthly): the window min_gain is measured over
@@ -28,7 +34,11 @@ export interface ListState {
 }
 
 export const DEFAULTS: ListState = {
+  view: "list",
+  tsince: "daily",
+  tkind: "repos",
   q: "",
+  readme: false,
   sort: "",
   page: 1,
   languages: [],
@@ -47,6 +57,7 @@ export const DEFAULTS: ListState = {
   pushed_before: "",
   with_readme: false,
   mentions_paper: false,
+  trended: false,
   licensed_only: false,
   min_gain: "",
   gain_days: "1",
@@ -54,7 +65,7 @@ export const DEFAULTS: ListState = {
 };
 
 const LISTS = ["languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money"] as const;
-const BOOLS = ["with_readme", "licensed_only", "mentions_paper"] as const;
+const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended"] as const;
 
 export function parse(search: string): ListState {
   const p = new URLSearchParams(search);
@@ -66,6 +77,13 @@ export function parse(search: string): ListState {
       if (p.has(k)) (s as unknown as Record<string, boolean>)[k] = p.get(k) === "1";
     } else if (k === "page") {
       s.page = Math.max(1, Number(p.get("page")) || 1);
+    } else if (k === "view") {
+      s.view = p.get("view") === "trending" ? "trending" : "list";
+    } else if (k === "tsince") {
+      const v = p.get("tsince");
+      s.tsince = v === "weekly" || v === "monthly" ? v : "daily";
+    } else if (k === "tkind") {
+      s.tkind = p.get("tkind") === "developers" ? "developers" : "repos";
     } else if (p.has(k)) {
       (s as unknown as Record<string, string>)[k] = p.get(k) ?? "";
     }
@@ -73,11 +91,11 @@ export function parse(search: string): ListState {
   return s;
 }
 
-/** Query string for the page URL (`withUi`) or for the API (without `repo`/`page`). */
+/** Query string for the page URL (`withUi`) or for the API (without `repo`/`page`/`view`/`tsince`/`tkind`). */
 export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   const p = new URLSearchParams();
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
-    if (!withUi && (k === "repo" || k === "page")) continue;
+    if (!withUi && (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind")) continue;
     const v = s[k];
     if (Array.isArray(v)) v.forEach((x) => p.append(k, x));
     else if (typeof v === "boolean") {
@@ -89,6 +107,7 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   // the API wants real booleans
   if (!withUi) {
     for (const b of BOOLS) if (p.has(b)) p.set(b, p.get(b) === "1" ? "true" : "false");
+    if (!s.q.trim()) p.delete("readme");
     // the API's own gain_days default (7) differs from ours (1), so always say which window min_gain means
     if (s.min_gain) p.set("gain_days", s.gain_days);
   }

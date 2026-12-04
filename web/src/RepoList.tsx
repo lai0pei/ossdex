@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Repo, RepoPage } from "./types";
 import type { ListState } from "./state";
 import { agoWithDate, langColor } from "./ago";
@@ -9,22 +9,93 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconExternal,
+  IconFileText,
+  IconLoader,
   IconRepo,
   IconSearch,
   IconShieldCheck,
 } from "./icons";
+import { useDelayedFlag, useElapsed } from "./loading";
 
 export const fmtStars = (n: number | null | undefined) =>
   n == null ? "–" : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 
 const signed = (n: number) => `${n > 0 ? "+" : ""}${fmtStars(n)}`;
 
-function highlight(text: string, q: string) {
-  const terms = q.toLowerCase().match(/\w{2,}/g);
-  if (!terms) return text;
-  const re = new RegExp(`(${[...new Set(terms)].map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
-  return text.split(re).map((part, i) =>
-    i % 2 === 1 ? <mark key={i}>{part}</mark> : part,
+const SNIPPET_STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i", "in", "is", "it",
+  "of", "on", "or", "that", "the", "this", "to", "was", "what", "which", "who", "with", "would",
+  "could", "should", "can", "do", "does", "did", "me", "my", "show", "list", "find", "give",
+  "tell", "about", "any", "some", "good", "best", "top", "projects", "project", "repos", "repo",
+  "repositories",
+]);
+
+function mergeRanges(text: string, re: RegExp): [number, number][] {
+  const ranges: [number, number][] = [];
+  for (const m of text.matchAll(re)) {
+    if (m.index == null || m[0].length === 0) continue;
+    const s = m.index;
+    const e = s + m[0].length;
+    if (ranges.length && s <= ranges[ranges.length - 1][1]) {
+      ranges[ranges.length - 1][1] = Math.max(ranges[ranges.length - 1][1], e);
+    } else {
+      ranges.push([s, e]);
+    }
+  }
+  return ranges;
+}
+
+function highlightRange(text: string, q: string): [number, number][] {
+  const terms = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return [];
+  const escaped = [...new Set(terms)]
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return mergeRanges(text, new RegExp(escaped.join("|"), "gi"));
+}
+
+function highlightSnippetRange(text: string, q: string): [number, number][] {
+  const words = q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  if (words.length === 0) return [];
+  const filtered = words.filter((w) => w.length > 1 && !SNIPPET_STOPWORDS.has(w));
+  const terms = [...new Set(filtered.length > 0 ? filtered : words)].slice(0, 8);
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const exact = terms.slice().sort((a, b) => b.length - a.length).map(esc);
+  const ranges = mergeRanges(text, new RegExp(`\\b(?:${exact.join("|")})\\w*`, "gi"));
+  if (ranges.length > 0) return ranges;
+  const stems = [...new Set(terms.filter((t) => t.length >= 4).map((t) => t.slice(0, Math.max(3, t.length - 2))))];
+  if (stems.length === 0) return [];
+  const stemEsc = stems.sort((a, b) => b.length - a.length).map(esc);
+  return mergeRanges(text, new RegExp(`\\b(?:${stemEsc.join("|")})\\w*`, "gi"));
+}
+
+function renderSlice(text: string, ranges: [number, number][], start: number, end: number) {
+  const out: ReactNode[] = [];
+  let pos = start;
+  for (const [rs, re] of ranges) {
+    if (re <= start) continue;
+    if (rs >= end) break;
+    const s = Math.max(rs, start);
+    const e = Math.min(re, end);
+    if (s > pos) out.push(text.slice(pos, s));
+    out.push(<mark key={s}>{text.slice(s, e)}</mark>);
+    pos = e;
+  }
+  if (pos < end) out.push(text.slice(pos, end));
+  return out;
+}
+
+function HighlightedName({ fullName, q }: { fullName: string; q: string }) {
+  const slash = fullName.indexOf("/");
+  const ranges = q.trim() ? highlightRange(fullName, q) : [];
+  if (slash === -1) {
+    return <span className="rt-slug">{renderSlice(fullName, ranges, 0, fullName.length)}</span>;
+  }
+  return (
+    <>
+      <span className="rt-owner">{renderSlice(fullName, ranges, 0, slash + 1)}</span>
+      <span className="rt-slug">{renderSlice(fullName, ranges, slash + 1, fullName.length)}</span>
+    </>
   );
 }
 
@@ -69,6 +140,7 @@ function SortHeader(props: {
   label: string;
   sort: string;
   current: string;
+  loading?: boolean;
   title: string;
   className: string;
   onSort: () => void;
@@ -83,32 +155,46 @@ function SortHeader(props: {
         onClick={props.onSort}
       >
         <span>{props.label}</span>
-        <IconChevronDown size={11} className="rt-sort-icon" />
+        {props.loading ? (
+          <IconLoader size={11} className="rt-sort-icon rt-sort-loading" />
+        ) : (
+          <IconChevronDown size={11} className="rt-sort-icon" />
+        )}
       </button>
     </div>
   );
 }
 
-function RepoRow(props: {
+export function RepoRow(props: {
   r: Repo;
   rank: number;
   s: ListState;
   win: GainWindow;
   selected: boolean;
   stale: boolean;
+  loading?: boolean;
   saved: boolean;
+  indexed?: boolean;
+  gainOverride?: number | null;
+  gainTitle?: string;
+  highlightQuery?: string;
   onChange: (p: Partial<ListState>, resetPage?: boolean) => void;
   onToggleSaved?: (fullName: string) => void;
 }) {
   const { r, s, win, onChange, onToggleSaved } = props;
+  const indexed = props.indexed ?? true;
+  const blocked = props.loading ?? props.stale;
+  const hq = props.highlightQuery ?? s.q;
   const ref = useRef<HTMLLIElement>(null);
-  const [owner, repoName] = r.full_name.includes("/")
-    ? r.full_name.split("/", 2)
-    : ["", r.full_name];
-  const gain = gainOf(r, win);
+  const owner = r.full_name.includes("/") ? r.full_name.split("/", 2)[0] : "";
+  const gain = props.gainOverride !== undefined ? props.gainOverride : gainOf(r, win);
   const ghUrl = r.url || `https://github.com/${r.full_name}`;
-  const text = r.description || r.snippet;
-  const open = () => onChange({ repo: r.full_name }, false);
+  const isReadme = Boolean(r.why?.includes("readme"));
+  const desc = isReadme && r.snippet ? r.description : (r.description || r.snippet);
+  const snippetRanges = isReadme && r.snippet && hq.trim() ? highlightSnippetRange(r.snippet, hq) : [];
+  const open = () => {
+    if (indexed && !blocked) onChange({ repo: r.full_name }, false);
+  };
 
   useEffect(() => {
     // j/k focus: keep the focused row on screen
@@ -118,28 +204,59 @@ function RepoRow(props: {
   return (
     <li
       ref={ref}
-      className={["rt-row clickable", props.stale && "stale", props.selected && "active"].filter(Boolean).join(" ")}
+      className={[
+        "rt-row",
+        indexed && !blocked && "clickable",
+        blocked && "loading",
+        props.stale && "stale",
+        props.selected && "active",
+      ].filter(Boolean).join(" ")}
       role="row"
-      onClick={open}
+      onClick={indexed && !blocked ? open : undefined}
     >
       <div className="rt-cell rt-num rt-rank" role="cell">{props.rank}</div>
 
       <div className="rt-cell rt-repo" role="cell">
-        <OwnerAvatar owner={owner} size={28} />
+        <OwnerAvatar owner={owner} size={36} />
         <div className="rt-identity">
-          <button
-            type="button"
-            className="rt-name"
-            title={r.full_name}
-            onClick={(e) => {
-              e.stopPropagation();
-              open();
-            }}
-          >
-            {owner && <span className="rt-owner">{owner}/</span>}
-            <span className="rt-slug">{repoName}</span>
-          </button>
-          {text && <p className="rt-desc" title={text}>{highlight(text, s.q)}</p>}
+          <div className="rt-name-row">
+            {indexed ? (
+              <button
+                type="button"
+                className="rt-name"
+                title={r.full_name}
+                disabled={blocked}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  open();
+                }}
+              >
+                <HighlightedName fullName={r.full_name} q={hq} />
+              </button>
+            ) : (
+              <a
+                className="rt-name"
+                href={ghUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={r.full_name}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <HighlightedName fullName={r.full_name} q={hq} />
+              </a>
+            )}
+            {isReadme && (
+              <span className="rt-badge-readme" title="Matched in README">
+                README
+              </span>
+            )}
+          </div>
+          {desc && <p className="rt-desc" title={desc}>{desc}</p>}
+          {isReadme && r.snippet && (
+            <p className="rt-snippet" title={r.snippet}>
+              {renderSlice(r.snippet, snippetRanges, 0, r.snippet.length)}
+            </p>
+          )}
         </div>
       </div>
 
@@ -151,7 +268,7 @@ function RepoRow(props: {
             title={`Only ${r.language}`}
             onClick={(e) => {
               e.stopPropagation();
-              onChange({ languages: [r.language!.toLowerCase()] });
+              onChange({ view: "list", languages: [r.language!.toLowerCase()] });
             }}
           >
             <span className="lang-dot" style={{ backgroundColor: langColor(r.language) }} />
@@ -168,15 +285,17 @@ function RepoRow(props: {
             title={`${r.license} (${r.license_kind || "unclassified"}). Click to filter`}
             onClick={(e) => {
               e.stopPropagation();
-              if (r.license_kind) onChange({ license_kinds: [r.license_kind] });
-              else onChange({ licenses: [r.license!] });
+              if (r.license_kind) onChange({ view: "list", license_kinds: [r.license_kind] });
+              else onChange({ view: "list", licenses: [r.license!] });
             }}
           >
             {r.license_kind === "permissive" ? <IconShieldCheck size={11} /> : <IconCheck size={11} />}
             <span className="rt-ellipsis">{r.license}</span>
           </button>
         ) : (
-          <span className="rt-muted" title="No license: all rights reserved, not open source">none</span>
+          <span className="rt-muted" title={indexed ? "No license: all rights reserved, not open source" : undefined}>
+            {indexed ? "none" : "–"}
+          </span>
         )}
       </div>
 
@@ -184,7 +303,7 @@ function RepoRow(props: {
         {fmtStars(r.stars)}
       </div>
 
-      <div className="rt-cell rt-num rt-gain" role="cell" title={`Stars gained in the last ${WINDOW_NAME[win]}`}>
+      <div className="rt-cell rt-num rt-gain" role="cell" title={props.gainTitle ?? `Stars gained in the last ${WINDOW_NAME[win]}`}>
         <span className={gain ? (gain > 0 ? "rt-up" : "rt-down") : "rt-muted"}>
           {gain ? signed(gain) : "–"}
         </span>
@@ -199,7 +318,7 @@ function RepoRow(props: {
       </div>
 
       <div className="rt-cell rt-actions" role="cell">
-        {onToggleSaved && (
+        {onToggleSaved && indexed && (
           <button
             type="button"
             className={`gh-ext-link bookmark-btn ${props.saved ? "saved" : ""}`}
@@ -232,6 +351,7 @@ function RepoRow(props: {
 export default function RepoList(props: {
   data: RepoPage | undefined;
   loading: boolean;
+  queryKey?: string;
   error: Error | null;
   /** A transient failure (busy server, dropped connection) is being retried. */
   retrying?: boolean;
@@ -249,10 +369,22 @@ export default function RepoList(props: {
     onToggleSaved,
   } = props;
   const [focusIdx, setFocusIdx] = useState<number>(-1);
+  const [pendingSort, setPendingSort] = useState<string | null>(null);
+  const [pendingPage, setPendingPage] = useState<"prev" | "next" | null>(null);
+
+  const delayedLoading = useDelayedFlag(props.loading, 300);
+  const elapsed = useElapsed(props.loading, props.queryKey);
 
   useEffect(() => {
     setFocusIdx(-1);
   }, [data?.items]);
+
+  useEffect(() => {
+    if (!props.loading) {
+      setPendingSort(null);
+      setPendingPage(null);
+    }
+  }, [props.loading, s.sort, s.page]);
 
   // Keyboard navigation for rows: j/k moves focus, Enter opens the repo
   useEffect(() => {
@@ -270,20 +402,36 @@ export default function RepoList(props: {
       } else if (e.key === "k" || e.key === "ArrowUp") {
         e.preventDefault();
         setFocusIdx((i) => Math.max(0, i <= 0 ? 0 : i - 1));
-      } else if (e.key === "Enter" && focusIdx >= 0 && focusIdx < items.length) {
+      } else if (e.key === "Enter" && !props.loading && focusIdx >= 0 && focusIdx < items.length) {
         e.preventDefault();
         onChange({ repo: items[focusIdx].full_name }, false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [data?.items, focusIdx, onChange, s.repo]);
+  }, [data?.items, focusIdx, onChange, props.loading, s.repo]);
 
   const searching = s.q.trim() !== "";
   const pages = data ? Math.max(1, Math.ceil(data.total / props.pageSize)) : 1;
   const currentSort = s.sort || (searching ? "relevance" : "stars");
   const win = gainWindow(s);
   const showHead = !(data && data.items.length === 0);
+
+  const waitLabel =
+    !props.retrying && props.loading && elapsed >= 1.5
+      ? elapsed >= 6
+        ? "Still working — taking longer than usual…"
+        : s.readme && searching
+          ? "Searching READMEs…"
+          : currentSort.startsWith("gain_") || Boolean(s.min_gain)
+            ? "Ranking by star gain…"
+            : "Loading…"
+      : null;
+
+  const handleSort = (sort: string, extra?: Partial<ListState>) => {
+    setPendingSort(sort);
+    onChange({ sort, ...extra });
+  };
 
   return (
     <section className="list">
@@ -293,8 +441,8 @@ export default function RepoList(props: {
         props.error && <div className="error-banner" role="alert">Could not load repositories: {props.error.message}</div>
       )}
 
-      <div className="repo-table" role="table" aria-label="Repositories">
-        {showHead && (
+      <div className="repo-table" role="table" aria-label="Repositories" aria-busy={props.loading}>
+        {showHead ? (
           <div className="rt-head" role="row">
             <div className="rt-cell rt-num rt-rank" role="columnheader" aria-label="Rank">#</div>
             <div className="rt-cell rt-repo" role="columnheader">
@@ -305,23 +453,44 @@ export default function RepoList(props: {
             <div className="rt-cell rt-license" role="columnheader">License</div>
             <SortHeader
               className="rt-num rt-stars" label="Stars" sort="stars" current={currentSort}
-              title="Sort by most stars" onSort={() => onChange({ sort: "stars" })}
+              loading={delayedLoading && pendingSort === "stars"}
+              title="Sort by most stars" onSort={() => handleSort("stars")}
             />
             <SortHeader
               className="rt-num rt-gain" label={`Gain ${win}d`} sort={`gain_${win}d`} current={currentSort}
+              loading={delayedLoading && pendingSort === `gain_${win}d`}
               title={`Sort by stars gained in the last ${WINDOW_NAME[win]}`}
-              onSort={() => onChange({ sort: `gain_${win}d`, gain_days: win })}
+              onSort={() => handleSort(`gain_${win}d`, { gain_days: win })}
             />
             <SortHeader
               className="rt-updated" label="Updated" sort="pushed" current={currentSort}
-              title="Sort by most recently updated" onSort={() => onChange({ sort: "pushed" })}
+              loading={delayedLoading && pendingSort === "pushed"}
+              title="Sort by most recently updated" onSort={() => handleSort("pushed")}
             />
             <SortHeader
               className="rt-created" label="Created" sort="created" current={currentSort}
-              title="Sort by newest" onSort={() => onChange({ sort: "created" })}
+              loading={delayedLoading && pendingSort === "created"}
+              title="Sort by newest" onSort={() => handleSort("created")}
             />
             <div className="rt-cell rt-actions" role="columnheader" aria-label="Actions" />
+            {delayedLoading && <div className="rt-progress" aria-hidden="true" />}
+            {waitLabel && (
+              <div className="rt-wait-status" role="status">
+                <IconLoader size={12} />
+                <span>{waitLabel}</span>
+              </div>
+            )}
           </div>
+        ) : (
+          <>
+            {delayedLoading && <div className="rt-progress rt-progress-top" aria-hidden="true" />}
+            {waitLabel && (
+              <div className="rt-wait-status rt-wait-status-top" role="status">
+                <IconLoader size={12} />
+                <span>{waitLabel}</span>
+              </div>
+            )}
+          </>
         )}
 
         <ul className="repos rt-body" role="rowgroup">
@@ -353,7 +522,8 @@ export default function RepoList(props: {
               s={s}
               win={win}
               selected={s.repo.toLowerCase() === r.full_name.toLowerCase() || focusIdx === idx}
-              stale={props.loading}
+              loading={props.loading}
+              stale={delayedLoading}
               saved={savedRepos.includes(r.full_name)}
               onChange={onChange}
               onToggleSaved={onToggleSaved}
@@ -366,6 +536,16 @@ export default function RepoList(props: {
                 <IconSearch size={24} />
               </div>
               <div>No repositories match your filters{searching ? " or search query" : ""}.</div>
+              {searching && !s.readme && (
+                <button
+                  type="button"
+                  className="btn empty-readme-btn"
+                  onClick={() => onChange({ readme: true })}
+                >
+                  <IconFileText size={13} />
+                  <span>Search inside READMEs</span>
+                </button>
+              )}
             </li>
           )}
         </ul>
@@ -373,14 +553,30 @@ export default function RepoList(props: {
 
       {data && pages > 1 && (
         <nav className="pager" aria-label="Pagination">
-          <button className="btn pager-btn prev" disabled={s.page <= 1} onClick={() => onChange({ page: s.page - 1 }, false)}>
-            <IconChevronLeft size={14} />
+          <button
+            type="button"
+            className="btn pager-btn prev"
+            disabled={props.loading || s.page <= 1}
+            onClick={() => {
+              setPendingPage("prev");
+              onChange({ page: s.page - 1 }, false);
+            }}
+          >
+            {delayedLoading && pendingPage === "prev" ? <IconLoader size={14} /> : <IconChevronLeft size={14} />}
             <span>Previous</span>
           </button>
           <span className="pager-info">Page {s.page} of {pages}</span>
-          <button className="btn pager-btn next" disabled={s.page >= pages} onClick={() => onChange({ page: s.page + 1 }, false)}>
+          <button
+            type="button"
+            className="btn pager-btn next"
+            disabled={props.loading || s.page >= pages}
+            onClick={() => {
+              setPendingPage("next");
+              onChange({ page: s.page + 1 }, false);
+            }}
+          >
             <span>Next</span>
-            <IconChevronRight size={14} />
+            {delayedLoading && pendingPage === "next" ? <IconLoader size={14} /> : <IconChevronRight size={14} />}
           </button>
         </nav>
       )}

@@ -1,7 +1,16 @@
 
 import pytest
 from ossdex_server import repo_query as rq
-from ossdex_server.search import fts_query, query_terms, readme_sections, search, similar
+from ossdex_server.search import (
+    fts_query,
+    query_terms,
+    readme_sections,
+    search,
+    search_names,
+    search_names_page,
+    search_page,
+    similar,
+)
 
 
 def names(hits):
@@ -80,3 +89,326 @@ def test_hostile_query_text_never_breaks_fts(db, q):
     search(db, q)  # must not raise a malformed MATCH error
     match = fts_query(q)
     assert match is None or all(t.startswith('"') for t in match.split(" OR "))
+
+
+def test_search_names_matches_title_only_and_ranks_exact_first(db):
+    hits = search_names(db, "langchain")
+    assert names(hits) == ["acme/langchain-agent"]  # NOT acme/rag-kit (README-only)
+    assert hits[0]["why"] == ["name"] and hits[0]["snippet"] is None
+
+    acme = search_names(db, "acme")
+    assert set(names(acme)) == {"acme/langchain-agent", "acme/golang-api", "acme/rust-db", "acme/rag-kit"}
+    assert [h["stars"] for h in acme] == sorted((h["stars"] for h in acme), reverse=True)
+
+    # Exact repo name ranks above prefix / word-start / substring
+    exact = search_names(db, "rust-db")
+    assert names(exact) == ["acme/rust-db"]
+    # Hyphens and slashes stay inside terms
+    assert names(search_names(db, "acme/rag-kit")) == ["acme/rag-kit"]
+    assert names(search_names(db, "vector-search")) == ["foo/vector-search"]
+
+
+def test_search_names_honours_filters_and_hides_non_ok_repos(db):
+    assert search_names(db, "deleted") == []
+    assert search_names(db, "below-threshold") == []
+    assert search_names(db, "fork-py") == []
+    hits = search_names(db, "acme", rq.RepoFilters(languages=["rust"]))
+    assert names(hits) == ["acme/rust-db"]
+
+
+def test_search_names_candidate_query_uses_covering_index(db):
+    plan = " ".join(
+        r[3] for r in db.query(
+            "EXPLAIN QUERY PLAN SELECT ghr_id, lower(full_name) AS name FROM repos "
+            "WHERE instr(lower(full_name), ?) > 0",
+            ("langchain",),
+        )
+    )
+    assert "COVERING INDEX" in plan
+
+
+def test_search_names_page_sorts_and_paginates(db):
+    items, total = search_names_page(db, "acme", sort="stars", page=1, page_size=2)
+    assert total == 4 and len(items) == 2
+    assert names(items) == ["acme/langchain-agent", "acme/golang-api"]
+    items2, total2 = search_names_page(db, "acme", sort="oldest", page=1, page_size=2)
+    assert total2 == 4 and names(items2)[0] == "acme/rust-db"
+
+
+def test_search_names_page_gain_sort_orders_desc_with_nulls_last(db, monkeypatch):
+    import ossdex_server.search as search_mod
+
+    # Cold cache + small candidate set -> chunked SQL path
+    items, total = search_names_page(db, "acme", sort="gain_7d", page=1, page_size=10)
+    assert total == 4
+    assert names(items)[:2] == ["acme/langchain-agent", "acme/golang-api"]
+    assert set(names(items)[2:]) == {"acme/rust-db", "acme/rag-kit"}
+    assert [i["gain_7d"] for i in items[:2]] == [300, 120]
+    assert [i["gain_7d"] for i in items[2:]] == [None, None]
+
+    # Force GainSnapshot path (warm cache / large candidate set) -> identical order
+    monkeypatch.setattr(search_mod, "_GAIN_CHUNK_THRESHOLD", 0)
+    items_snap, total_snap = search_names_page(db, "acme", sort="gain_7d", page=1, page_size=10)
+    assert total_snap == total and names(items_snap) == names(items)
+    items_1d, total_1d = search_names_page(db, "acme", sort="gain_1d", page=1, page_size=10)
+    assert total_1d == 4 and names(items_1d)[:2] == ["acme/langchain-agent", "acme/golang-api"]
+
+
+def test_filtered_search_keeps_readme_recall_beyond_global_candidates(db_path, monkeypatch):
+    import sqlite3
+
+    import ossdex_server.search as search_mod
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    # 5 Python repos that repeat "quantumflux" heavily in their README so they dominate global bm25
+    for i in range(5):
+        gid = 500 + i
+        c.execute(
+            "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+            "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+            "(?, ?, ?, 'Python', 'python helper', '[\"python\"]', 'MIT', 1000, 10, 'ok', "
+            "'2026-10-25', '2025-01-01', ?)",
+            (gid, f"py/helper-{i}", f"https://github.com/py/helper-{i}", "quantumflux " * 20),
+        )
+        c.execute(
+            "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+            "VALUES (?, 'readme', 0, 'Intro', ?, 'h')",
+            (gid, f"py/helper-{i}\n" + ("quantumflux " * 20)),
+        )
+    # 1 Rust repo whose name, description and topics do NOT mention "quantumflux" — only its README does
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(600, 'rusty/stealth-engine', 'https://github.com/rusty/stealth-engine', 'Rust', "
+        "'Fast storage engine', '[\"storage\"]', 'MIT', 800, 20, 'ok', '2026-10-25', '2025-01-01', "
+        "'# Stealth Engine\\nSupports quantumflux indexing natively.')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (600, 'readme', 0, 'Intro', 'rusty/stealth-engine\\nSupports quantumflux indexing natively.', 'h2')"
+    )
+    c.commit()
+    c.close()
+
+    monkeypatch.setattr(search_mod, "CANDIDATES", 3)
+    rdb = ReadDb(db_path)
+    try:
+        hits = search(rdb, "quantumflux", rq.RepoFilters(languages=["rust"]))
+        assert names(hits) == ["rusty/stealth-engine"]
+        assert "keyword" in hits[0]["why"]
+
+        where, wparams = rq.where_clause(rq.RepoFilters(languages=["rust"]), rdb.latest_day())
+        plan = " ".join(
+            r[3] for r in rdb.query(
+                "EXPLAIN QUERY PLAN SELECT f.rowid AS id, c.ghr_id, c.kind "
+                "FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                f"WHERE chunks_fts MATCH ? AND c.ghr_id IN (SELECT r.ghr_id FROM repos r WHERE {where}) "
+                "ORDER BY bm25(chunks_fts) LIMIT ?",
+                ['"quantumflux"', *wparams, 3],
+            )
+        )
+        assert "LIST SUBQUERY" in plan
+    finally:
+        rdb.close()
+
+
+def test_search_page_readme_off_matches_name_search(db):
+    assert search_page(db, "langchain", readme=False) == search_names_page(db, "langchain")
+    assert search_page(db, "goroutines", readme=False) == ([], 0)
+
+
+def test_search_page_readme_finds_readme_only_and_ranks_name_first(db):
+    # "goroutines" appears only in acme/golang-api's README
+    items, total = search_page(db, "goroutines", readme=True)
+    assert total == 1 and names(items) == ["acme/golang-api"]
+    assert items[0]["why"] == ["readme"]
+    assert items[0]["snippet"] and "goroutines" in items[0]["snippet"].lower()
+
+    # "langchain" matches acme/langchain-agent by name and acme/rag-kit by README only
+    items, total = search_page(db, "langchain", readme=True, sort="relevance")
+    assert total == 2 and names(items) == ["acme/langchain-agent", "acme/rag-kit"]
+    assert items[0]["why"] == ["name"] and items[0]["snippet"] is None
+    assert items[1]["why"] == ["readme"] and items[1]["snippet"]
+    assert "langchain" in items[1]["snippet"].lower()
+
+
+def test_search_page_readme_cross_chunk_all_words_and_card_exclusion(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    # Repo with two words split across two different README chunks
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(701, 'org/split-docs', 'https://github.com/org/split-docs', 'Python', 'Split docs', "
+        "'[\"docs\"]', 'MIT', 600, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 0, 'Part 1', 'org/split-docs › Part 1\nSupports zephyr protocol.', 'h1')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 1, 'Part 2', 'org/split-docs › Part 2\nBuilt for solstice clusters.', 'h2')"
+    )
+    # Repo with only one of the two words
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(702, 'org/one-word', 'https://github.com/org/one-word', 'Python', 'One word', "
+        "'[\"docs\"]', 'MIT', 700, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (702, 'readme', 0, 'Intro', 'org/one-word › Intro\nOnly mentions zephyr here.', 'h3')"
+    )
+    # Repo whose card chunk (NOT readme chunk) mentions "cardonlytoken"
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(703, 'org/card-only', 'https://github.com/org/card-only', 'Rust', 'cardonlytoken desc', "
+        "'[]', 'MIT', 500, 5, 'ok', '2026-10-25', '2025-01-01', NULL)"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (703, 'card', 0, NULL, 'org/card-only — cardonlytoken desc', 'h4')"
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        items, total = search_page(rdb, "zephyr solstice", readme=True)
+        assert total == 1 and names(items) == ["org/split-docs"]
+        assert items[0]["why"] == ["readme"] and items[0]["snippet"]
+
+        # kind='card' chunks must never match README search
+        assert search_page(rdb, "cardonlytoken", readme=True) == ([], 0)
+    finally:
+        rdb.close()
+
+
+def test_search_page_readme_sorts_paginates_and_hydrates_snippets(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    # High-star README-only match + low-star name match to test cross-kind star & gain ordering
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(710, 'small/nebula', 'https://github.com/small/nebula', 'Go', 'Small name match', "
+        "'[]', 'MIT', 200, 10, 'ok', '2026-10-25', '2025-01-01', NULL)"
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(711, 'big/engine', 'https://github.com/big/engine', 'Go', 'Big README match', "
+        "'[]', 'MIT', 20000, 500, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (711, 'readme', 0, 'Overview', 'big/engine › Overview\nRuns on nebula runtime.', 'h11')"
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(712, 'mid/toolkit', 'https://github.com/mid/toolkit', 'Rust', 'Mid README match', "
+        "'[]', 'MIT', 5000, 100, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (712, 'readme', 0, 'Overview', 'mid/toolkit › Overview\nIntegrates with nebula clusters.', 'h12')"
+    )
+    c.executemany(
+        "INSERT INTO repo_stats(ghr_id, day, stars, forks) VALUES (?, ?, ?, ?)",
+        [
+            (710, "2026-10-20", 190, 10), (710, "2026-10-27", 200, 10),
+            (711, "2026-10-20", 19900, 500), (711, "2026-10-27", 20000, 500),
+            (712, "2026-10-20", 4500, 100), (712, "2026-10-27", 5000, 100),
+        ],
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        # Relevance: name match first
+        rel, total = search_page(rdb, "nebula", readme=True, sort="relevance", page_size=10)
+        assert total == 3 and names(rel)[0] == "small/nebula"
+
+        # Stars: whole union ordered by stars; pages joined equal one big page; snippets populated
+        all_stars, total_s = search_page(rdb, "nebula", readme=True, sort="stars", page=1, page_size=10)
+        assert total_s == 3 and names(all_stars) == ["big/engine", "mid/toolkit", "small/nebula"]
+        p1, _ = search_page(rdb, "nebula", readme=True, sort="stars", page=1, page_size=2)
+        p2, _ = search_page(rdb, "nebula", readme=True, sort="stars", page=2, page_size=2)
+        assert names(p1 + p2) == names(all_stars)
+        assert p1[0]["why"] == ["readme"] and p1[0]["snippet"] and "nebula" in p1[0]["snippet"].lower()
+        assert p1[1]["why"] == ["readme"] and p1[1]["snippet"] and "nebula" in p1[1]["snippet"].lower()
+        assert p2[0]["why"] == ["name"] and p2[0]["snippet"] is None
+
+        # Gain sort across union: 712 (+500) > 711 (+100) > 710 (+10)
+        by_gain, total_g = search_page(rdb, "nebula", readme=True, sort="gain_7d", page_size=10)
+        assert total_g == 3 and names(by_gain) == ["mid/toolkit", "big/engine", "small/nebula"]
+        assert by_gain[0]["snippet"] and "nebula" in by_gain[0]["snippet"].lower()
+    finally:
+        rdb.close()
+
+
+def test_search_page_readme_snippet_centering_and_heading_fallback(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    filler = " ".join(["preamble"] * 90)  # > 700 chars before the match
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(720, 'org/deep-match', 'https://github.com/org/deep-match', 'Python', 'Deep README', "
+        "'[]', 'MIT', 400, 5, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (720, 'readme', 0, 'Long', ?, 'h20')",
+        (f"org/deep-match › Long\n{filler} supports hyperion streaming cleanly.",),
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(721, 'org/heading-only', 'https://github.com/org/heading-only', 'Python', 'Heading README', "
+        "'[]', 'MIT', 400, 5, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (721, 'readme', 0, 'Orion Protocol', 'org/heading-only › Orion Protocol\nDetails follow below.', 'h21')"
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        items, _ = search_page(rdb, "hyperion", readme=True)
+        assert names(items) == ["org/deep-match"]
+        snip = items[0]["snippet"]
+        assert snip and "hyperion" in snip.lower() and snip.startswith("…")
+
+        items2, _ = search_page(rdb, "orion", readme=True)
+        assert names(items2) == ["org/heading-only"]
+        snip2 = items2[0]["snippet"]
+        assert snip2 and "orion" in snip2.lower()
+    finally:
+        rdb.close()
+
+
+@pytest.mark.parametrize("q", ['"unbalanced', "a* OR -b", "x AND", "---", "!!!"])
+def test_search_page_readme_filters_and_hostile_queries(db, q):
+    search_page(db, q, readme=True)  # must not raise
+    filtered, total = search_page(db, "langchain", rq.RepoFilters(languages=["rust"]), readme=True)
+    assert filtered == [] and total == 0
+    py_hits, py_total = search_page(db, "langchain", rq.RepoFilters(languages=["python"]), readme=True)
+    assert py_total == 2 and set(names(py_hits)) == {"acme/langchain-agent", "acme/rag-kit"}

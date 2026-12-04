@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -43,6 +44,7 @@ from .brief_tools import (
     get_package_adoption,
     get_runtime_dependencies,
     license_audit,
+    not_found_suggest,
     platform_compat,
     saas_base_eval,
 )
@@ -94,10 +96,18 @@ class ReadmeArgs(BaseModel):
     query: str = Field(max_length=200, description="What to look for inside this repo's README.")
 
 
-class RisingArgs(BaseModel):
-    days: Literal[1, 7] = Field(1, description="Window the star gain is measured over (1 for daily, 7 for weekly).")
-    language: str | None = Field(None, description="Only this programming language.")
+class RisingArgs(_Filters):
+    days: Literal[1, 7, 30] = Field(
+        1, description="Window the star gain is measured over (1 for daily, 7 for weekly, 30 for monthly)."
+    )
+    language: str | None = Field(None, description="Deprecated alias for languages=['...'].")
     limit: int = Field(20, ge=1, le=50)
+
+
+class TrendingArgs(BaseModel):
+    since: Literal["daily", "weekly", "monthly"] = Field("daily", description="Trending window on GitHub: daily, weekly or monthly.")
+    kind: Literal["repos", "developers"] = Field("repos", description="Whether to return trending repositories or trending developers.")
+    limit: int = Field(25, ge=1, le=50)
 
 
 class NichesArgs(_Filters):
@@ -117,20 +127,33 @@ class OpportunityArgs(BaseModel):
     limit: int = Field(5, ge=1, le=10, description="How many niches to report.")
 
 
-class NoArgs(BaseModel):
-    pass
+class FacetsArgs(_Filters):
+    kind: Literal["all", "languages", "topics", "licenses", "lists", "money"] = Field(
+        "all", description="Which facet to return, or 'all'."
+    )
+    q: str | None = Field(
+        None, max_length=100,
+        description="Search substring across all topics, Awesome lists, or other facet values.",
+    )
+    limit: int = Field(40, ge=1, le=100, description="Maximum values per facet.")
 
 
 @dataclass
 class Tool:
     name: str
+    title: str
     description: str
     args: type[BaseModel]
     handler: Callable[[Any], dict]
 
     def schema(self) -> dict:
-        return {"name": self.name, "description": self.description,
+        return {"name": self.name, "title": self.title, "description": self.description,
                 "input_schema": self.args.model_json_schema()}
+
+
+_IDEA_HINT_RE = re.compile(
+    r"\b(saas|startup|business|monetiz\w*|commercializ\w*)\b", re.IGNORECASE
+)
 
 
 def llm_repo(dto: dict) -> dict:
@@ -215,116 +238,203 @@ class Toolbox:
     def _build(self) -> list[Tool]:
         return [
             Tool("search_repos",
-                 "Search the open-source repo knowledge base (popular GitHub repos) by "
-                 "keywords (README text, names, topics, descriptions). Use for questions like 'AI projects based on langchain' or "
-                 "'tools for running llms locally'. Results are ranked repos with description, "
-                 "stars, forks, recent star gains and a README snippet. Add language/topics "
-                 "filters to narrow (license_kinds, min_forks...). Use it whenever the user asks to find or "
-                 "recommend open-source projects. Follow up with get_repo for details.",
+                 "Search repositories",
+                 "Ranked open-source repositories matching keywords in README text, names, topics, "
+                 "and descriptions, with stars, forks, recent star gains, and a README snippet. "
+                 "Filters narrow the README search too, so combining a query with languages or "
+                 "topics is precise. Use when the user asks to find or recommend projects for a "
+                 "topic, problem, or idea. Not for exact structured browsing without a query (use "
+                 "list_repos); to judge a repo as a business base, use evaluate_brief.",
                  SearchReposArgs, self._search_repos),
             Tool("list_repos",
-                 "List repos by structured filters and sort, with no text query: 'top Go repos by "
-                 "stars', 'most forked Rust repos', 'oldest Python repos', 'repos pushed this "
-                 "month'. Use search_repos instead when the question is about a topic or concept, "
-                 "and get_rising for fast-growing repos.",
+                 "List repositories",
+                 "Repositories matching structured filters, sorted by stars, forks, star gains, "
+                 "push date, or age. Use when browsing by exact criteria without a text query "
+                 "(e.g. 'top Go repos by stars', 'most forked Rust repos', 'repos pushed this month'). "
+                 "Not for topic or concept search (use search_repos) or fast-growing repos (use get_rising).",
                  ListReposArgs, self._list_repos),
             Tool("get_repo",
-                 "Full record of one repo: description, topics, license, stars, forks, open "
-                 "issues, star history and a README intro.", GetRepoArgs, self._get_repo),
+                 "Get repository details",
+                 "Full record of one repository: description, topics, license and commercial note, "
+                 "stars, forks, open issues, star history, business hints, and a README intro. "
+                 "Use when inspecting one named owner/repo. Not for comparing multiple repos "
+                 "(use compare_repos); to judge a repo as a business base, use evaluate_brief.",
+                 GetRepoArgs, self._get_repo),
             Tool("find_similar",
-                 "Alternatives to a repo: projects whose description and topics match it by keywords. "
-                 "Use it for 'alternatives to X' and 'more like this', optionally with "
-                 "filters (e.g. license_kinds=['permissive'], pushed_after).",
+                 "Find similar repositories",
+                 "Repositories closest to a named owner/repo by description and topics, accepting "
+                 "the same filters as search_repos (e.g. languages, topics, license_kinds, pushed_after). "
+                 "Use when the user asks for alternatives to a project or 'more like X'. "
+                 "Not for side-by-side comparison of known repos (use compare_repos).",
                  SimilarArgs, self._similar),
             Tool("compare_repos",
-                 "Side-by-side comparison of 2-6 repos: stars, forks, recent star gains, license "
-                 "and what it allows, age, last push, open issues, homepage and README intro. Use "
-                 "it to choose between candidates.", CompareArgs, self._compare),
+                 "Compare repositories",
+                 "Side-by-side comparison of 2 to 6 named repositories: stars, forks, recent gains, "
+                 "license and commercial terms, age, push recency, open issues, homepage, and README intro. "
+                 "Use when choosing between specific candidate repos. Not for discovering alternatives "
+                 "(use find_similar).",
+                 CompareArgs, self._compare),
             Tool("count_repos",
-                 "How many repos match the filters, grouped by language, license kind, topic or "
-                 "year, with total and median stars. Use it to size a niche or see what is common "
-                 "(e.g. 'which topics are big among permissive Go projects?').",
+                 "Count repositories",
+                 "Counts of matching repositories grouped by language, license kind, topic, or year, "
+                 "with total and median stars. Use when sizing a niche or asking what is common under "
+                 "a filter (e.g. 'which topics are big among permissive Go projects?'). "
+                 "Not for listing individual repos (use list_repos).",
                  CountArgs, self._count),
             Tool("get_readme_section",
-                 "Best-matching README sections of one repo for a question, for drilling into how "
-                 "a project works or what it depends on.", ReadmeArgs, self._readme),
+                 "Get README sections",
+                 "Best-matching README sections of one repository for a specific question. "
+                 "Use when drilling into how a project works, installs, configures, or what it depends on. "
+                 "Not for repo overview metrics (use get_repo).",
+                 ReadmeArgs, self._readme),
             Tool("get_rising",
-                 "Repos gaining the most stars over the last 1 day (daily) or 7 days (weekly), from the collector's "
-                 "daily snapshots. The history is as long as the collector has been running, so "
-                 "it can be empty at first.", RisingArgs, self._rising),
+                 "Get rising repositories",
+                 "Repositories gaining the most stars over the last 1, 7, or 30 days from daily "
+                 "snapshots, with full filter support. Use when asked what is growing fastest by "
+                 "measured star gain across the index. Not for GitHub's own Trending page (use get_trending).",
+                 RisingArgs, self._rising),
+            Tool("get_trending",
+                 "Get GitHub Trending",
+                 "GitHub Trending repositories or developers (daily, weekly, or monthly) scraped from "
+                 "github.com/trending. Use when asked what is on GitHub Trending today, this week, or "
+                 "this month. Not for measured star growth across the whole index (use get_rising).",
+                 TrendingArgs, self._trending),
             Tool("find_niches",
-                 "Topics ranked by how fast their repos are gaining stars: repos, total stars, "
-                 "stars gained, gain per repo, share still maintained, and the top risers. Use it "
-                 "to pick an ecosystem to specialise in or build for: a topic with fast growth and "
-                 "few repos is room. Narrow with language/topic/license filters.",
+                 "Find growing niches",
+                 "Topics ranked by how fast their repositories are gaining stars, with repo count, "
+                 "total stars, gain per repo, maintained share, and top risers. Use when picking a "
+                 "growing ecosystem or niche to specialise in or build for. Not for individual rising "
+                 "repos (use get_rising).",
                  NichesArgs, self._niches),
             Tool("opportunity_report",
-                 "For someone who wants to earn money from open source (freelancing, plugins, "
-                 "hosting): the fastest-growing niches, and in each the top rising repos with "
-                 "business-model hints (hosted cloud, enterprise, pricing, paid support, sponsors) "
-                 "Use it for 'where can I "
-                 "freelance', 'what should I build'.", OpportunityArgs, self._opportunity),
+                 "Opportunity report",
+                 "Fastest-growing niches paired with their top rising repos and business-model hints "
+                 "(hosted cloud, enterprise, pricing, paid support, sponsors). Use when asked where to "
+                 "earn money from open source, freelance, or find product gaps. Not for evaluating a "
+                 "specific named repo (use evaluate_brief).",
+                 OpportunityArgs, self._opportunity),
             Tool("facets",
-                 "The languages, topics and licenses present in the database with repo counts. "
-                 "Call this to find valid filter values before filtering.", NoArgs, self._facets),
+                 "Get filter facets",
+                 "Valid filter values (languages, topics, licenses, Awesome lists, business signals, "
+                 "and trended count) with repo counts under the given filters. Use when checking valid "
+                 "filter values before filtering, or pass q to search all topics or Awesome lists "
+                 "beyond the top 40. Not for listing repos (use list_repos).",
+                 FacetsArgs, self._facets),
             # ---- Brief Diagnostic & Evaluation Tools (P1-P5) ----
+            # F1, F10
             Tool("classify_artifact",
-                 "Determine what the repository artifact actually is (app, library, sdk, framework, "
-                 "template, cli, plugin, dataset, model, course, awesome_list) and which SaaS shapes "
-                 "are feasible. Prevents category errors (F1, F10).",
+                 "Classify repository artifact",
+                 "Identifies what a repository actually is (app, library, sdk, framework, template, "
+                 "cli, plugin, dataset, model, course, awesome_list) and which SaaS shapes fit. "
+                 "Use when asked whether a repo is a deployable app or just a library/template. "
+                 "Already included in evaluate_brief; call it alone only when the user asks about just this risk.",
                  ClassifyArtifactArgs, self._classify_artifact),
+            # F2
             Tool("get_runtime_dependencies",
-                 "List external services, API credentials, and backends required or optional at runtime. "
-                 "Assesses vendor lock-in risk (F2).",
+                 "Get runtime dependencies",
+                 "External services, API credentials, and backends required or optional at runtime, "
+                 "with a vendor lock-in risk rating. Use when asked about vendor lock-in or required "
+                 "third-party services for a repo. Already included in evaluate_brief; call it alone "
+                 "only when the user asks about just this risk.",
                  RuntimeDepsArgs, self._get_runtime_dependencies),
+            # F3
             Tool("classify_growth",
-                 "Classify the star curve (launch_spike, sustained_growth, flat, declining, revived), "
-                 "calculate peak/median daily gains, half-life, and project 30d stars. Prevents velocity misreads (F3).",
+                 "Classify star growth",
+                 "Classifies a repository's star curve (launch_spike, sustained_growth, flat, "
+                 "declining, revived) with peak/median daily gain, half-life, and 30-day projection. "
+                 "Use when checking whether star growth is sustained or a decaying launch spike. "
+                 "Already included in evaluate_brief; call it alone only when the user asks about just this risk.",
                  ClassifyGrowthArgs, self._classify_growth),
+            # F3, F4
             Tool("get_package_adoption",
-                 "Registry-based adoption for packages (npm, pypi, crates, go, packagist, docker_hub). "
-                 "Extracts package coordinates from README (F3, F4).",
+                 "Get package adoption",
+                 "Package coordinates extracted from a repo's README across npm, PyPI, crates.io, "
+                 "Go, Packagist, and Docker Hub. Use when checking real package distribution or "
+                 "following up after evaluate_brief. Not for overall repo viability (use evaluate_brief).",
                  PackageAdoptionArgs, self._get_package_adoption),
+            # F4
             Tool("analyze_forks",
-                 "Distinguish genuine production customization from template copies and abandoned forks. "
-                 "Prevents fork ratio misreads (F4).",
+                 "Analyze repository forks",
+                 "Interprets fork counts to distinguish production customization from template copies, "
+                 "contribution forks, or abandoned repos. Use when checking whether forks indicate "
+                 "real deployments. Already included in evaluate_brief; call it alone only when the "
+                 "user asks about just this risk.",
                  AnalyzeForksArgs, self._analyze_forks),
+            # SLA / services supply chain risk
             Tool("get_maintainer_health",
-                 "Maintainer health, cadence, bus-factor, push recency, and corporate/org backing. "
-                 "Evaluates supply chain risk and supports SLA/services angles.",
+                 "Get maintainer health",
+                 "Maintainer risk rating, push recency, and org/commercial backing signals for a repo. "
+                 "Use when checking supply-chain risk, whether a project is actively maintained, or "
+                 "evaluating a services/SLA angle. Not for full product-brief vetting (use evaluate_brief).",
                  MaintainerHealthArgs, self._get_maintainer_health),
+            # F5
             Tool("get_commercial_landscape",
-                 "Paid products, managed offerings, and competitor vendors in the same category with "
-                 "pricing models and sources. Prevents missed commercial precedent (F5).",
+                 "Get commercial landscape",
+                 "Known paid offerings, managed services, and related vendors in a repo's category "
+                 "with pricing model hints. Use when asked who already sells or hosts a project, or "
+                 "after evaluate_brief. Not for finding open-source alternatives (use find_similar).",
                  CommercialLandscapeArgs, self._get_commercial_landscape),
+            # F5
             Tool("get_company_events",
-                 "Funding, acquisitions, sponsorships, shutdowns, and relicensing tied to the repo org "
-                 "or core maintainers (F5).",
+                 "Get company events",
+                 "Funding links, archival/shutdown notices, and org events tied to a repository's "
+                 "maintainers. Use when checking commercial backing or org history after evaluate_brief. "
+                 "Not for overall license or technical vetting (use evaluate_brief).",
                  CompanyEventsArgs, self._get_company_events),
+            # F6
             Tool("check_name_collision",
-                 "Similar names across existing repos, products, and trademarks. Prevents name collisions (F6).",
+                 "Check name collision",
+                 "Checks existing popular repositories for exact or close matches to a proposed "
+                 "product name, with collision risk. Use when validating a product or brand name, "
+                 "or after evaluate_brief. Not for searching repos by topic (use search_repos).",
                  NameCollisionArgs, self._check_name_collision),
+            # F7
             Tool("license_audit",
-                 "License compliance posture across own code, dependencies, system binaries (e.g. ffmpeg), "
-                 "model weights, and vendor terms. Outputs hosted SaaS and closed distribution verdicts (F7).",
+                 "Audit repository license",
+                 "Commercial license posture across the repo's own license, copyleft system binaries "
+                 "(e.g. ffmpeg), and upstream vendor terms, with hosted SaaS and closed-distribution "
+                 "verdicts. Use when asked whether a repo can legally be sold or hosted. Already "
+                 "included in evaluate_brief; call it alone only when the user asks about just this risk.",
                  LicenseAuditArgs, self._license_audit),
+            # F8
             Tool("platform_compat",
-                 "Audit hosting platform compatibility across serverless, PaaS, and container hosts. "
-                 "Evaluates GPU, background daemon, and disk requirements (F8).",
+                 "Check platform compatibility",
+                 "Hosting compatibility across serverless, PaaS, and container hosts (Vercel, "
+                 "Cloudflare Workers, AWS Lambda, Fly.io, Render, Railway, Cloud Run, Docker/VPS), "
+                 "flagging GPU, daemon, disk, and binary needs. Use when asked whether a repo will "
+                 "run on a specific host. Already included in evaluate_brief; call it alone only when "
+                 "the user asks about just this risk.",
                  PlatformCompatArgs, self._platform_compat),
+            # Composite SaaS base
             Tool("saas_base",
-                 "Commercial packaging assessment for a repo or idea. Evaluates recommended shape, "
-                 "blockers, moat, COGS drivers, price anchors, and kill tests.",
+                 "Evaluate SaaS base",
+                 "Commercial packaging assessment (recommended shape, blockers, moat, COGS driver, "
+                 "price anchor, and kill tests) anchored on a matching repo. Use when the user has a "
+                 "free-text product idea without a chosen repo, or asks for the best open-source base "
+                 "to start from. Not for judging one named repo or brief (use evaluate_brief).",
                  SaasBaseToolArgs, self._saas_base),
+            # Composite end-to-end brief evaluation
             Tool("evaluate_brief",
-                 "End-to-end evidence-based evaluation of a Product Idea Brief. Fact-checks claims "
-                 "(velocity, forks, license), scores angles, and outputs reject/narrow/pursue verdict.",
+                 "Evaluate product brief",
+                 "Verdict (pursue / narrow / reject) on building a product or business on an "
+                 "open-source repo, with fact-checked brief claims, scored commercial angles, kill "
+                 "tests, and suggested follow-up calls. Use when the user shares a product idea or "
+                 "brief, or asks whether to build, sell, host, or commercialise owner/repo. Runs "
+                 "classify_artifact, get_runtime_dependencies, classify_growth, analyze_forks, "
+                 "license_audit, and platform_compat itself, so call this first and the individual "
+                 "checks only to drill into one risk.",
                  EvaluateBriefArgs, self._evaluate_brief),
         ]
 
     def _search_repos(self, a: SearchReposArgs) -> dict:
         hits = search(self.db, a.query, a.to_filters(), a.limit + a.offset)[a.offset:]
-        return {"query": a.query, "count": len(hits), "repos": [llm_repo(h) for h in hits]}
+        out: dict = {"query": a.query, "count": len(hits), "repos": [llm_repo(h) for h in hits]}
+        if _IDEA_HINT_RE.search(a.query):
+            out["hint"] = (
+                "Evaluating a product idea or business base? Use evaluate_brief for a named "
+                "owner/repo or saas_base for a free-text idea."
+            )
+        return out
 
     def _list_repos(self, a: ListReposArgs) -> dict:
         f = a.to_filters()
@@ -337,7 +447,8 @@ class Toolbox:
     def _get_repo(self, a: GetRepoArgs) -> dict:
         d = rq.repo_detail(self.db, a.full_name)
         if d is None:
-            return {"error": f"{a.full_name} is not in the database"}
+            return {"error": f"{a.full_name} is not in the database",
+                    "suggest": not_found_suggest(a.full_name)}
         out = llm_repo(d) | {
             "homepage": d["homepage"], "github_url": d["github_url"],
             "open_issues": d["open_issues"],
@@ -359,7 +470,8 @@ class Toolbox:
     def _similar(self, a: SimilarArgs) -> dict:
         res = similar(self.db, a.full_name, a.to_filters(), a.limit)
         if res is None:
-            return {"error": f"{a.full_name} is not in the database"}
+            return {"error": f"{a.full_name} is not in the database",
+                    "suggest": not_found_suggest(a.full_name)}
         out = {"to": a.full_name, "count": len(res["repos"]),
                "repos": [llm_repo(d) for d in res["repos"]]}
         if res.get("note"):
@@ -407,18 +519,60 @@ class Toolbox:
     def _readme(self, a: ReadmeArgs) -> dict:
         row = self.db.one("SELECT ghr_id FROM repos WHERE lower(full_name) = lower(?)", (a.full_name,))
         if row is None:
-            return {"error": f"{a.full_name} is not in the database"}
+            return {"error": f"{a.full_name} is not in the database",
+                    "suggest": not_found_suggest(a.full_name)}
         secs = readme_sections(self.db, row["ghr_id"], a.query)
         return {"repo": a.full_name, "sections": secs or [], "note": None if secs else "no README"}
 
     def _rising(self, a: RisingArgs) -> dict:
-        f = rq.RepoFilters(languages=[a.language] if a.language else [], min_gain=1, gain_days=a.days)
+        langs = list(a.languages)
+        if a.language and a.language.lower() not in {x.lower() for x in langs}:
+            langs.append(a.language)
+        f = a.to_filters().model_copy(
+            update={"languages": langs, "min_gain": max(a.min_gain or 1, 1), "gain_days": a.days}
+        )
         res = rq.list_repos(self.db, f, f"gain_{a.days}d", 1, a.limit)
         out = {"window_days": a.days, "history_days": self.db.history_days(),
                "repos": [llm_repo(d) for d in res["items"]]}
         if not res["items"]:
             out["note"] = (f"no {a.days}-day star gains yet: the collector has "
                            f"{out['history_days']} days of history")
+        return out
+
+    def _trending(self, a: TrendingArgs) -> dict:
+        res = rq.trending(self.db, a.since, a.kind, a.limit)
+        if a.kind == "repos":
+            repos = []
+            for item in res["items"]:
+                row = llm_repo(item) | {
+                    "rank": item["rank"],
+                    "stars_gained": item["stars_gained"],
+                    "indexed": item["indexed"],
+                }
+                if item.get("built_by"):
+                    row["built_by"] = item["built_by"]
+                repos.append(row)
+            out: dict = {"day": res["day"], "since": res["since"], "kind": res["kind"], "repos": repos}
+        else:
+            devs = [
+                {
+                    k: v
+                    for k, v in {
+                        "rank": d["rank"],
+                        "login": d["login"],
+                        "name": d["name"],
+                        "url": d["url"],
+                        "popular_repo": d["popular_repo"],
+                        "popular_repo_desc": d["popular_repo_desc"],
+                        "popular_repo_indexed": d["popular_repo_indexed"],
+                    }.items()
+                    if v not in (None, "")
+                }
+                for d in res["items"]
+            ]
+            out = {"day": res["day"], "since": res["since"], "kind": res["kind"], "developers": devs}
+        if not res["items"]:
+            out["note"] = "no GitHub Trending data collected yet"
         return out
 
     def _niches(self, a: NichesArgs) -> dict:
@@ -454,13 +608,33 @@ class Toolbox:
             out["note"] = found["note"]
         return out
 
-    def _facets(self, _: NoArgs) -> dict:
-        f = rq.facets(self.db, rq.RepoFilters(), topic_limit=40)
+    def _facets(self, a: FacetsArgs) -> dict:
+        filters = a.to_filters()
+        q = a.q.strip() if a.q else ""
+        if q and a.kind in ("topics", "lists"):
+            return {a.kind: rq.facet_values(self.db, filters, a.kind, q, limit=a.limit)}
+        f = rq.facets(self.db, filters, topic_limit=a.limit)
+        if q:
+            q_low = q.lower()
+            if a.kind == "all":
+                return {
+                    "languages": [x for x in f["languages"] if q_low in x["value"].lower()][:a.limit],
+                    "topics": rq.facet_values(self.db, filters, "topics", q, limit=a.limit),
+                    "licenses": [x for x in f["licenses"] if q_low in x["value"].lower()][:a.limit],
+                    "lists": rq.facet_values(self.db, filters, "lists", q, limit=a.limit),
+                    "money": [x for x in f.get("money", []) if q_low in x["value"].lower()][:a.limit],
+                    "trended": f.get("trended", 0),
+                }
+            return {a.kind: [x for x in f.get(a.kind, []) if q_low in x["value"].lower()][:a.limit]}
+        if a.kind != "all":
+            return {a.kind: f.get(a.kind, [])[:a.limit]}
         return {
-            "languages": f["languages"][:40],
-            "topics": f["topics"],
-            "licenses": f["licenses"][:15],
-            "lists": f.get("lists", [])[:30],
+            "languages": f["languages"][:a.limit],
+            "topics": f["topics"][:a.limit],
+            "licenses": f["licenses"][:min(a.limit, 40)],
+            "lists": f.get("lists", [])[:a.limit],
+            "money": f.get("money", []),
+            "trended": f.get("trended", 0),
         }
 
     def _classify_artifact(self, a: ClassifyArtifactArgs) -> dict:
@@ -505,7 +679,7 @@ class Toolbox:
 
 def cap(result: dict, max_chars: int = MAX_CHARS) -> dict:
     """Drop trailing list items until the JSON fits (keeps ranking order)."""
-    for key in ("repos", "sections"):
+    for key in ("repos", "developers", "sections"):
         items = result.get(key)
         if not isinstance(items, list):
             continue

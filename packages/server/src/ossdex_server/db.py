@@ -15,7 +15,7 @@ from ossdex_core.store import HIDDEN, SCHEMA_VERSION
 
 BUSY_RETRIES = 5
 MMAP_BYTES = 2_147_418_112  # SQLite's default ceiling; the database is mapped, not read()
-ENRICH_TABLES = r"repo_lists|repo_papers|papers|repo_money"
+ENRICH_TABLES = r"repo_lists|repo_papers|papers|repo_money|trending_repos|trending_devs"
 
 # `gone`, `filtered` and `below` (under the star threshold) repos are hidden everywhere.
 VISIBLE = "COALESCE(enrich_status, '') NOT IN (" + ",".join(f"'{s}'" for s in HIDDEN) + ")"
@@ -74,6 +74,9 @@ class ReadDb:
         self._have: set[str] = set()
         self._ver_conn: sqlite3.Connection | None = None
         self._ver_lock = threading.Lock()
+        self._gain_lock = threading.Lock()
+        self._gain_version: int | None = None
+        self._gain_cache: dict[int, object] = {}
         if check_schema:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version != SCHEMA_VERSION:
@@ -162,6 +165,10 @@ class ReadDb:
     def has_money(self) -> bool:  # funding links and business-model tags
         return self._has("repo_money")
 
+    @property
+    def has_trending(self) -> bool:  # GitHub Trending snapshots
+        return self._has("trending_repos", "trending_devs")
+
     def data_version(self) -> int:
         """Changes whenever another connection (the collector) commits. It is only meaningful on one
         long-lived connection, so this uses its own, not the per-thread ones."""
@@ -170,6 +177,23 @@ class ReadDb:
                 self._ver_conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=10,
                                                  check_same_thread=False)
             return self._ver_conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def get_gain_cache(self, version: int, days: int):
+        """Return the cached gain snapshot for `(version, days)`, clearing stale versions."""
+        with self._gain_lock:
+            if self._gain_version != version:
+                self._gain_cache.clear()
+                self._gain_version = version
+                return None
+            return self._gain_cache.get(days)
+
+    def set_gain_cache(self, version: int, days: int, value: object) -> None:
+        """Store a gain snapshot for `(version, days)`, discarding older versions."""
+        with self._gain_lock:
+            if self._gain_version != version:
+                self._gain_cache.clear()
+                self._gain_version = version
+            self._gain_cache[days] = value
 
     def query(self, sql: str, params: Iterable = ()) -> list[sqlite3.Row]:
         params = tuple(params)
@@ -228,6 +252,9 @@ class ReadDb:
         if self._ver_conn is not None:
             self._ver_conn.close()
             self._ver_conn = None
+        with self._gain_lock:
+            self._gain_cache.clear()
+            self._gain_version = None
 
 
 def open_db(path: Path) -> ReadDb:

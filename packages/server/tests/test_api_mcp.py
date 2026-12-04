@@ -43,18 +43,31 @@ def test_repos_list_mode_with_filters(client):
 
 
 def test_repos_search_mode(client):
-    r = client.get("/api/repos", params={"q": "AI agents based on langchain"}).json()
-    assert r["mode"] == "search" and r["items"][0]["full_name"] == "acme/langchain-agent"
-    assert r["items"][0]["why"] and "keyword_only" not in r
-    by_stars = client.get("/api/repos", params={"q": "langchain", "sort": "stars"}).json()
+    r = client.get("/api/repos", params={"q": "langchain"}).json()
+    assert r["mode"] == "search" and [i["full_name"] for i in r["items"]] == ["acme/langchain-agent"]
+    assert r["items"][0]["why"] == ["name"] and r["total"] == 1
+    by_stars = client.get("/api/repos", params={"q": "acme", "sort": "stars"}).json()
     stars = [i["stars"] for i in by_stars["items"]]
-    assert stars == sorted(stars, reverse=True)
+    assert by_stars["total"] == 4 and stars == sorted(stars, reverse=True)
     assert client.get("/api/repos", params={"sort": "bogus"}).status_code == 422
-    for params in ({"sort": "oldest"}, {"q": "langchain", "sort": "oldest"}):
+    for params in ({"sort": "oldest"}, {"q": "acme", "sort": "oldest"}):
         items = client.get("/api/repos", params=params).json()["items"]
         dated = [i["created_at"] for i in items if i["created_at"]]
         assert dated and dated == sorted(dated)
         assert [i["created_at"] for i in items[len(dated):]] == [None] * (len(items) - len(dated))
+
+    # Opt-in README search
+    off = client.get("/api/repos", params={"q": "goroutines"}).json()
+    assert off["mode"] == "search" and off["total"] == 0 and off["items"] == []
+    on = client.get("/api/repos", params={"q": "goroutines", "readme": "true"}).json()
+    assert on["mode"] == "search" and on["total"] == 1
+    assert [i["full_name"] for i in on["items"]] == ["acme/golang-api"]
+    assert on["items"][0]["why"] == ["readme"] and on["items"][0]["snippet"]
+
+    # readme=true with empty q falls through to the plain list
+    plain = client.get("/api/repos").json()
+    with_flag = client.get("/api/repos", params={"readme": "true"}).json()
+    assert with_flag == plain and with_flag["mode"] == "list"
 
 
 def test_pagination_and_names_filter(client):
@@ -117,7 +130,7 @@ def test_mcp_exposes_tools_prompts_and_a_readme_resource(tb):
 
     tools, prompts, saas, vertical, art_repo, art_stack, learn_repo, learn_stack, res, listed = asyncio.run(run())
     assert {"find_similar", "compare_repos", "count_repos", "search_repos", "list_repos",
-            "get_repo", "get_readme_section", "get_rising", "facets"} <= tools
+            "get_repo", "get_readme_section", "get_rising", "get_trending", "facets"} <= tools
     assert prompts == {
         "saas_base",
         "freelance_niches",
@@ -152,7 +165,8 @@ def test_mcp_exposes_tools_prompts_and_a_readme_resource(tb):
 def test_mcp_inputs_carry_enums_and_descriptions(tb):
     import asyncio
 
-    from ossdex_server.mcp import create_mcp
+    from ossdex_server import repo_query as rq
+    from ossdex_server.mcp import EXCLUDED_MCP_FILTERS, create_mcp
 
     tools = {t.name: t.inputSchema["properties"] for t in asyncio.run(create_mcp(tb).list_tools())}
     kinds = str(tools["list_repos"]["license_kinds"])
@@ -160,12 +174,121 @@ def test_mcp_inputs_carry_enums_and_descriptions(tb):
     assert "created_year" in str(tools["count_repos"]["group_by"])
     assert "fork" in tools["find_similar"]["min_forks"]["description"].lower()
     assert "stars" in str(tools["list_repos"]["sort"])
-    for name in ("search_repos", "list_repos", "find_similar", "count_repos"):
-        assert {"max_forks", "pushed_before"} <= tools[name].keys()
-    for name in ("search_repos", "list_repos"):
-        assert {"in_lists", "mentions_paper", "money"} <= tools[name].keys()
+    expected_filters = set(rq.RepoFilters.model_fields) - EXCLUDED_MCP_FILTERS
+    for name in (
+        "search_repos",
+        "list_repos",
+        "find_similar",
+        "count_repos",
+        "find_niches",
+        "get_rising",
+        "facets",
+    ):
+        missing = expected_filters - set(tools[name].keys())
+        assert not missing, f"{name} missing filters: {sorted(missing)}"
     assert {"find_niches", "opportunity_report"} <= tools.keys()
     assert "gain_1d" in str(tools["list_repos"]["sort"]) and "gain_7d" in str(tools["list_repos"]["sort"])
+    assert "saas" in str(tools["evaluate_brief"]["angles"])
+    claims_desc = tools["evaluate_brief"]["brief_claims"]["description"]
+    for key in ("deployable", "velocity", "fork_ratio", "license"):
+        assert key in claims_desc
+
+
+def test_mcp_guidance_invariants(tb):
+    import asyncio
+    import re
+
+    from ossdex_server.mcp import INSTRUCTIONS, create_mcp
+
+    mcp = create_mcp(tb)
+    mcp_tools = asyncio.run(mcp.list_tools())
+    assert len(INSTRUCTIONS) <= 2000
+    for t in mcp_tools:
+        assert t.name in INSTRUCTIONS, f"{t.name} missing from INSTRUCTIONS"
+        assert "Use when" in (t.description or ""), f"{t.name} description missing 'Use when'"
+        assert not re.search(r"\bF\d+\b", t.description or ""), f"{t.name} leaks failure code in description"
+        assert t.title, f"{t.name} missing title"
+
+    # evaluate_brief suggested_calls reference registered tools with valid arguments
+    brief = tb.call("evaluate_brief", {"full_name": "acme/langchain-agent"})
+    assert brief["suggested_calls"]
+    for call in brief["suggested_calls"]:
+        assert call["tool"] in tb.tools
+        tb.tools[call["tool"]].args.model_validate(call["args"])
+
+    # Unknown repos carry suggest -> search_repos
+    for tool_name in (
+        "get_repo",
+        "find_similar",
+        "classify_artifact",
+        "license_audit",
+        "get_commercial_landscape",
+        "evaluate_brief",
+    ):
+        err = tb.call(tool_name, {"full_name": "nobody/missing-repo"})
+        assert "error" in err
+        assert err["suggest"]["tool"] == "search_repos"
+        assert err["suggest"]["args"]["query"] == "missing-repo"
+
+    # Prompt guidance checks
+    async def get_prompts():
+        return (
+            await mcp.get_prompt("evaluate_product_brief", {"full_name": "acme/rag-kit"}),
+            await mcp.get_prompt("saas_base", {"idea": "CRM"}),
+            await mcp.get_prompt("vertical_saas_idea", {"repo_or_niche": "n8n", "target_industry": "Legal"}),
+            await mcp.get_prompt("articulate_repo_ideas", {"full_name": "acme/rag-kit"}),
+        )
+
+    ev, sb, vs, ar = asyncio.run(get_prompts())
+    ev_text = ev.messages[0].content.text
+    assert ev_text.index("evaluate_brief") < ev_text.index("get_commercial_landscape")
+    for p in (sb, vs, ar):
+        assert p.messages[0].content.text.rstrip().endswith(
+            "Before recommending a repo, run evaluate_brief on it."
+        )
+
+
+def test_mcp_filtered_tools_and_facets(tb, db_path):
+    import asyncio
+    import json
+    import sqlite3
+
+    from ossdex_server.mcp import create_mcp
+
+    c = sqlite3.connect(db_path)
+    # Seed a curated list membership for count_repos(in_lists=...) and 45 topics for long-tail facets
+    c.execute("INSERT INTO repo_lists(ghr_id, list_id, section) VALUES (2, 1, 'Agents')")
+    extra_topics = [f"zz-niche-topic-{i:02d}" for i in range(45)]
+    c.execute(
+        "UPDATE repos SET topics = ? WHERE ghr_id = 4",
+        (json.dumps(["rust", "database", *extra_topics]),),
+    )
+    c.commit()
+    c.close()
+
+    mcp = create_mcp(tb)
+
+    async def run():
+        sim = await mcp.call_tool("find_similar", {"full_name": "acme/langchain-agent", "topics": ["rag"]})
+        cnt = await mcp.call_tool(
+            "count_repos", {"group_by": "language", "in_lists": ["acme/golang-api"]}
+        )
+        rising_multi = await mcp.call_tool("get_rising", {"languages": ["go"], "topics": ["api"]})
+        rising_alias = await mcp.call_tool("get_rising", {"language": "go"})
+        rising_30d = await mcp.call_tool("get_rising", {"days": 30})
+        f_global = await mcp.call_tool("facets", {})
+        f_rust = await mcp.call_tool("facets", {"languages": ["rust"]})
+        f_tail = await mcp.call_tool("facets", {"kind": "topics", "q": "zz-niche-topic-44"})
+        return sim, cnt, rising_multi, rising_alias, rising_30d, f_global, f_rust, f_tail
+
+    sim, cnt, rising_multi, rising_alias, rising_30d, f_global, f_rust, f_tail = asyncio.run(run())
+    assert "acme/rag-kit" in str(sim) and "acme/rust-db" not in str(sim)
+    assert '"total_matching": 1' in str(cnt)
+    assert "acme/golang-api" in str(rising_multi) and "acme/langchain-agent" not in str(rising_multi)
+    assert "acme/golang-api" in str(rising_alias)
+    assert "acme/langchain-agent" in str(rising_30d)
+    assert str(f_rust) != str(f_global)
+    assert "zz-niche-topic-44" in str(f_tail)
 
 
 def test_mcp_get_rising_defaults_to_daily(tb):
@@ -200,3 +323,75 @@ def test_enrichment_filters_over_http(client, db_path):
     assert {"value": "enterprise", "count": 1} in client.get("/api/facets").json()["money"]
     d = client.get("/api/repos/acme/langchain-agent").json()
     assert d["money"]["signals"] == ["enterprise"]
+
+
+def test_trending_api_and_mcp(client, tb, db_path):
+    import asyncio
+    import sqlite3
+
+    from ossdex_server.mcp import create_mcp
+
+    # Empty when no trending snapshot exists yet
+    empty = client.get("/api/trending").json()
+    assert empty == {"day": None, "since": "daily", "kind": "repos", "items": []}
+
+    c = sqlite3.connect(db_path)
+    c.executescript("""
+        INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, description, language, stars, forks, stars_gained, built_by)
+        VALUES
+          ('2026-10-27', 'daily', 1, 'acme/langchain-agent', 2, 'desc', 'Python', 9000, 900, 320, '["alice"]'),
+          ('2026-10-27', 'daily', 2, 'someone/unindexed', 9999, 'not in repos', 'Rust', 42, 3, 19, '["bob"]');
+        INSERT INTO trending_devs(day, since, rank, login, name, avatar_url, popular_repo, popular_repo_desc)
+        VALUES
+          ('2026-10-27', 'daily', 1, 'alice', 'Alice', 'https://avatars.example/1', 'acme/langchain-agent', 'AI agents'),
+          ('2026-10-27', 'daily', 2, 'bob', NULL, NULL, 'other/unindexed', 'Unindexed');
+    """)
+    c.commit()
+    c.close()
+
+    r = client.get("/api/trending", params={"since": "daily", "kind": "repos"}).json()
+    assert r["day"] == "2026-10-27" and len(r["items"]) == 2
+    assert r["items"][0]["indexed"] is True and r["items"][0]["stars_gained"] == 320
+    assert r["items"][0]["gain_7d"] == 300
+    assert r["items"][1]["indexed"] is False and r["items"][1]["full_name"] == "someone/unindexed"
+
+    devs = client.get("/api/trending", params={"since": "daily", "kind": "developers"}).json()
+    assert devs["items"][0]["popular_repo_indexed"] is True
+    assert devs["items"][1]["popular_repo_indexed"] is False
+
+    assert client.get("/api/trending", params={"since": "hourly"}).status_code == 422
+
+    # MCP tool
+    mcp = create_mcp(tb)
+    res_repos = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "repos"}))
+    assert "acme/langchain-agent" in str(res_repos)
+    res_devs = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "developers"}))
+    assert "alice" in str(res_devs)
+
+    # trended filter over HTTP and MCP list_repos
+    tr_http = client.get("/api/repos", params={"trended": "true"}).json()
+    assert [i["full_name"] for i in tr_http["items"]] == ["acme/langchain-agent"]
+    assert client.get("/api/facets").json()["trended"] == 1
+    tr_mcp = asyncio.run(mcp.call_tool("list_repos", {"trended": True}))
+    assert "acme/langchain-agent" in str(tr_mcp) and "acme/rust-db" not in str(tr_mcp)
+
+    # /api/facets/values
+    fv = client.get("/api/facets/values", params={"kind": "topics", "q": "lang"}).json()
+    assert fv == [{"value": "langchain", "count": 1}]
+    assert client.get("/api/facets/values", params={"kind": "topics", "q": ""}).status_code == 422
+
+
+def test_trending_old_db_without_tables(settings, db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    c.executescript("DROP TABLE trending_repos; DROP TABLE trending_devs;")
+    c.close()
+    old_db = ReadDb(db_path)
+    try:
+        client = TestClient(create_app(settings, toolbox=Toolbox(old_db, settings)))
+        assert client.get("/api/trending").json() == {"day": None, "since": "daily", "kind": "repos", "items": []}
+    finally:
+        old_db.close()

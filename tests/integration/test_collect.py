@@ -382,10 +382,11 @@ def test_readmes_go_biggest_repo_first_and_honor_the_limit(world):
 
 
 def test_cli_dry_run_and_update(world, monkeypatch):
-    from ossdex_collector import cli
+    from ossdex_collector import cli, trending
     from typer.testing import CliRunner
 
     monkeypatch.setattr(cli, "_github", lambda settings, budget: world.gh)
+    monkeypatch.setattr(trending, "collect_trending", lambda *a, **k: trending.TrendingReport())
     monkeypatch.setenv("OSSDEX_DB", str(world.path))
     monkeypatch.setenv("OSSDEX_MIN_STARS", "1000")
     monkeypatch.setenv("OSSDEX_EXCLUDE_TOPICS", "awesome")
@@ -425,13 +426,14 @@ def test_cli_stops_cleanly_on_a_rate_limit_and_resumes(world, monkeypatch):
 
 
 def test_cli_update_skips_refresh_while_discover_is_incomplete(tmp_path, monkeypatch):
-    from ossdex_collector import cli
+    from ossdex_collector import cli, trending
     from typer.testing import CliRunner
 
     repos = [make_repo(i, stars=1000 + i) for i in range(1, 251)]
     w = start(repos, tmp_path)
     try:
         monkeypatch.setattr(cli, "_github", lambda settings, budget: w.gh)
+        monkeypatch.setattr(trending, "collect_trending", lambda *a, **k: trending.TrendingReport())
         monkeypatch.setenv("OSSDEX_DB", str(w.path))
         monkeypatch.setenv("OSSDEX_MIN_STARS", "1000")
         monkeypatch.setenv("OSSDEX_EXCLUDE_TOPICS", "awesome")

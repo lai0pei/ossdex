@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -266,3 +267,148 @@ def test_old_database_without_enrichment_tables(db_path):
     assert facets(db, RepoFilters())["lists"] == []
     assert repo_detail(db, "acme/rag-kit")["papers"] == []
     db.close()
+
+
+def test_trended_filter_respects_30_day_window_and_missing_table(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+        INSERT INTO trending_repos(day, since, rank, full_name, ghr_id)
+        VALUES
+          ('2026-10-27', 'daily', 1, 'acme/langchain-agent', 2),
+          ('2026-10-01', 'weekly', 1, 'acme/rust-db', 4),
+          ('2026-08-01', 'monthly', 1, 'acme/golang-api', 1);
+    """)
+    conn.commit()
+    conn.close()
+
+    db = ReadDb(db_path)
+    try:
+        res = rq.list_repos(db, rq.RepoFilters(trended=True))
+        assert set(names(res)) == {"acme/langchain-agent", "acme/rust-db"}
+        assert res["total"] == 2
+        # Combined with language filter
+        rust = rq.list_repos(db, rq.RepoFilters(trended=True, languages=["rust"]))
+        assert names(rust) == ["acme/rust-db"]
+        # facets()["trended"] respects other filters while ignoring its own toggle
+        assert rq.facets(db, rq.RepoFilters())["trended"] == 2
+        assert rq.facets(db, rq.RepoFilters(languages=["rust"]))["trended"] == 1
+        assert rq.facets(db, rq.RepoFilters(trended=True, languages=["rust"]))["trended"] == 1
+    finally:
+        db.close()
+
+    # Old database without trending_repos returns empty, not an error
+    conn = sqlite3.connect(db_path)
+    conn.executescript("DROP TABLE trending_repos; DROP TABLE trending_devs;")
+    conn.close()
+    old = ReadDb(db_path)
+    try:
+        empty = rq.list_repos(old, rq.RepoFilters(trended=True))
+        assert empty["items"] == [] and empty["total"] == 0
+        assert rq.facets(old, rq.RepoFilters())["trended"] == 0
+    finally:
+        old.close()
+
+
+def test_facets_returns_all_lists_and_languages_and_facet_values_finds_long_tail(db_path):
+    conn = sqlite3.connect(db_path)
+    # Add 55 distinct lists and 55 distinct topics plus a rare topic outside the top 50
+    for i in range(100, 155):
+        conn.execute(
+            "INSERT INTO repos (ghr_id, full_name, language, topics, stars, enrich_status) "
+            "VALUES (?, ?, ?, ?, ?, 'ok')",
+            (i, f"lists/awesome-item-{i}", f"Lang{i}", json.dumps([f"topic-{i}"]), 500 + i),
+        )
+        # Make each repo a list linking to repo 2 (and repo 1 for the first 10)
+        conn.execute("INSERT INTO repo_lists (ghr_id, list_id, section) VALUES (2, ?, 'Main')", (i,))
+    # Repo 1 gets two topics to test exact > prefix > substring ranking
+    conn.execute(
+        "UPDATE repos SET topics = ? WHERE ghr_id = 1",
+        (json.dumps(["go", "api", "zig", "zigzag", "my-zig-tool"]),),
+    )
+    conn.commit()
+    conn.close()
+
+    db = ReadDb(db_path)
+    try:
+        f = rq.facets(db, rq.RepoFilters())
+        assert len(f["lists"]) == 55
+        assert len(f["languages"]) >= 55
+        assert len(f["topics"]) == 50  # default menu capped at 50
+
+        # Topic outside top 50 found via facet_values, ranked exact -> prefix -> substring
+        vals = rq.facet_values(db, rq.RepoFilters(), "topics", "zig")
+        assert [v["value"] for v in vals] == ["zig", "zigzag", "my-zig-tool"]
+        # Respects other filters (only Go repo has zig topics)
+        assert rq.facet_values(db, rq.RepoFilters(languages=["rust"]), "topics", "zig") == []
+        # Lists search works across all lists
+        list_vals = rq.facet_values(db, rq.RepoFilters(), "lists", "awesome-item-154")
+        assert [v["value"] for v in list_vals] == ["lists/awesome-item-154"]
+    finally:
+        db.close()
+
+
+def test_gain_sort_pagination_matches_single_page_order(db):
+    for sort in ("gain_1d", "gain_7d", "gain_30d"):
+        full = rq.list_repos(db, rq.RepoFilters(), sort=sort, page=1, page_size=50)
+        expected = names(full)
+        assert full["total"] == len(expected) == 6
+        paged = []
+        for p in range(1, full["total"] + 1):
+            res = rq.list_repos(db, rq.RepoFilters(), sort=sort, page=p, page_size=1)
+            assert res["total"] == full["total"]
+            assert len(res["items"]) == 1
+            paged.append(res["items"][0]["full_name"])
+        assert paged == expected
+        # Past-the-end page returns empty items with accurate total
+        empty = rq.list_repos(db, rq.RepoFilters(), sort=sort, page=99, page_size=1)
+        assert empty["items"] == [] and empty["total"] == full["total"]
+    # Explicit NULLS LAST tie-break check: acme/rust-db (2500*) > acme/rag-kit (1200*) > bare/unenriched (800*)
+    assert names(rq.list_repos(db, rq.RepoFilters(), sort="gain_7d"))[3:] == [
+        "acme/rust-db", "acme/rag-kit", "bare/unenriched"
+    ]
+
+
+def test_gain_sort_with_filters_and_hidden_exclusion(db):
+    # Filter with covering index (language) must still hide non-visible repos (e.g. old/archived-go)
+    go = rq.list_repos(db, rq.RepoFilters(languages=["go"]), sort="gain_7d")
+    assert names(go) == ["acme/golang-api", "bare/unenriched"]
+    assert go["total"] == 2
+
+    # min_gain with matching and differing gain_days
+    same_win = rq.list_repos(db, rq.RepoFilters(min_gain=130, gain_days=7), sort="gain_7d")
+    assert names(same_win) == ["acme/langchain-agent", "foo/vector-search"]
+    assert same_win["total"] == 2
+
+    diff_win = rq.list_repos(db, rq.RepoFilters(min_gain=130, gain_days=7), sort="gain_1d")
+    assert names(diff_win) == ["acme/langchain-agent", "foo/vector-search"]
+    assert diff_win["total"] == 2
+
+    # Filter that matches nothing
+    none = rq.list_repos(db, rq.RepoFilters(languages=["cobol"]), sort="gain_1d")
+    assert none == {"items": [], "total": 0, "mode": "list"}
+
+
+def test_gain_snapshot_uses_covering_indexes_and_invalidates_on_commit(db_path):
+    db = ReadDb(db_path)
+    try:
+        anchor = db.latest_day()
+        plan = " ".join(
+            r[3] for r in db.query("EXPLAIN QUERY PLAN " + rq._gain_snapshot_sql(1), (anchor,))
+        )
+        assert "COVERING INDEX repos_stars" in plan
+        assert "COVERING INDEX repos_status" in plan
+        assert "SCAN r " not in plan
+
+        # Populate gain cache
+        before = names(rq.list_repos(db, rq.RepoFilters(), sort="gain_1d"))
+        assert before[0] == "acme/langchain-agent"
+
+        # Another connection commits higher stars for acme/golang-api (ghr_id=1): gain_1d becomes 5020 > 50
+        with sqlite3.connect(db_path) as writer:
+            writer.execute("UPDATE repos SET stars = 10000 WHERE ghr_id = 1")
+
+        # Same ReadDb instance immediately sees the updated ranking via data_version()
+        after = names(rq.list_repos(db, rq.RepoFilters(), sort="gain_1d"))
+        assert after[0] == "acme/golang-api"
+    finally:
+        db.close()

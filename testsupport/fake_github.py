@@ -135,7 +135,8 @@ class FakeGitHub:
         elif "search(" in query:
             self.counts += 1
             data["search"] = {"repositoryCount": len(self.search(v["q"]))}
-        else:  # README batch
+        else:  # README batch or repos_by_names batch
+            is_readme = "object(expression:" in query
             for m in re.finditer(r'(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\)', query):
                 alias, owner, name = m.groups()
                 full = f"{owner}/{name}".lower()
@@ -145,6 +146,9 @@ class FakeGitHub:
                     continue
                 if repo["id"] in self.poison:
                     return self._boom({alias: None})
+                if not is_readme:
+                    data[alias] = node(repo)
+                    continue
                 out = {"databaseId": repo["id"]}
                 for j, fname in enumerate(("README.md", "readme.md", "README.rst", "README")):
                     text = repo["readme"].get(fname)

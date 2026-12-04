@@ -1,18 +1,22 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchFacets, fetchRepos, fetchStatus, isTransient } from "./api";
-import Filters from "./Filters";
+import Filters, { ActiveFilters } from "./Filters";
 import {
   IconBookOpen,
+  IconFileText,
+  IconLoader,
   IconLogo,
   IconMoon,
   IconSearch,
   IconSun,
   IconX,
 } from "./icons";
+import { useDelayedFlag } from "./loading";
 import RepoList from "./RepoList";
 import GuideModal from "./GuideModal";
-import { serialize, useListState } from "./state";
+import TrendingView from "./TrendingView";
+import { serialize, useListState, type ListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
@@ -69,7 +73,7 @@ export default function App() {
     if (query === pushed.current) return;
     const t = setTimeout(() => {
       pushed.current = query;
-      update({ q: query });
+      update(query.trim() ? { q: query, view: "list" } : { q: query });
     }, 300);
     return () => clearTimeout(t);
   }, [query, update]);
@@ -113,20 +117,35 @@ export default function App() {
   listParams.set("page_size", String(PAGE_SIZE));
   const facetParams = new URLSearchParams(api);
   facetParams.delete("q");
+  facetParams.delete("readme");
   facetParams.delete("sort");
 
+  const inTrending = state.view === "trending";
+  const listKey = listParams.toString();
   const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000 });
   const repos = useQuery({
-    queryKey: ["repos", listParams.toString()],
+    queryKey: ["repos", listKey],
     queryFn: ({ signal }) => fetchRepos(listParams, signal),
     placeholderData: keepPreviousData,
+    enabled: !inTrending,
   });
   const facets = useQuery({
     queryKey: ["facets", facetParams.toString()],
     queryFn: ({ signal }) => fetchFacets(facetParams, signal),
     placeholderData: keepPreviousData,
+    enabled: !inTrending,
   });
   const openRepo = useCallback((repo: string) => update({ repo }, false), [update]);
+  const searchBusy = useDelayedFlag(!inTrending && repos.isFetching && state.q.trim() !== "", 250);
+  const toggleReadme = () => {
+    const patch: Partial<ListState> = { readme: !state.readme };
+    if (query !== pushed.current) {
+      pushed.current = query;
+      patch.q = query;
+    }
+    if (query.trim()) patch.view = "list";
+    update(patch);
+  };
 
   const st = status.data;
   const hasInspector = Boolean(state.repo);
@@ -145,21 +164,37 @@ export default function App() {
 
           <div className="search-wrap">
             <span className="search-icon">
-              <IconSearch size={15} />
+              {searchBusy ? <IconLoader size={15} /> : <IconSearch size={15} />}
             </span>
             <input
               ref={searchRef}
               className="search"
               type="search"
-              placeholder="Search repositories by meaning or keyword…"
+              placeholder={state.readme ? "Search names and READMEs…" : "Search by name — owner/repo…"}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") searchRef.current?.blur();
               }}
             />
+            <button
+              type="button"
+              className={`search-readme-toggle ${state.readme ? "active" : ""}`}
+              aria-pressed={state.readme}
+              aria-label="Search READMEs"
+              title={
+                state.readme
+                  ? "Searching names and READMEs (click to search names only)"
+                  : "Also match words inside READMEs (slower, whole words)"
+              }
+              onClick={toggleReadme}
+            >
+              <IconFileText size={12} />
+              <span className="search-readme-label">README</span>
+            </button>
             {query ? (
               <button
+                type="button"
                 className="search-clear"
                 onClick={() => { setQuery(""); pushed.current = ""; update({ q: "" }); searchRef.current?.focus(); }}
                 aria-label="Clear search"
@@ -171,21 +206,30 @@ export default function App() {
             )}
           </div>
 
+          <Filters
+            state={state}
+            facets={facets.data}
+            onChange={update}
+            unlicensedKept={st ? !st.require_license : false}
+            savedRepos={savedRepos}
+            resultCount={repos.data?.total}
+          />
+
           <div className="topbar-actions">
-            {(st || repos.data?.total !== undefined) && (
+            {(st || (!inTrending && repos.data?.total !== undefined)) && (
               <div
                 className="status-pill muted small font-mono"
                 title={
-                  repos.data?.total !== undefined && st
+                  !inTrending && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} matching repositories out of ${st.repos.toLocaleString()} total in database.${st.as_of ? ` Fresh as of ${st.as_of}` : ""}`
-                    : `Database has ${st?.repos.toLocaleString() ?? repos.data?.total?.toLocaleString()} repositories.`
+                    : `Database has ${(st?.repos ?? repos.data?.total)?.toLocaleString()} repositories.`
                 }
               >
                 <span className="status-dot online" />
                 <span>
-                  {repos.data?.total !== undefined && st
+                  {!inTrending && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} / ${st.repos.toLocaleString()} repos`
-                    : `${(repos.data?.total ?? st?.repos)?.toLocaleString()} repos`}
+                    : `${(st?.repos ?? repos.data?.total)?.toLocaleString()} repos`}
                 </span>
               </div>
             )}
@@ -214,27 +258,32 @@ export default function App() {
       <div className="workspace">
         <section className="pane-list">
           <main className="main-container">
-            {/* Top Deck Row 2: Streamlined Filters & Lenses Bar */}
-            <Filters
-              state={state}
-              facets={facets.data}
-              onChange={update}
-              unlicensedKept={st ? !st.require_license : false}
-              savedRepos={savedRepos}
-              resultCount={repos.data?.total}
-            />
+            {inTrending ? (
+              <TrendingView
+                state={state}
+                onChange={update}
+                savedRepos={savedRepos}
+                onToggleSaved={toggleSaved}
+              />
+            ) : (
+              <>
+                {/* Top Deck Row 2: Streamlined Filters & Lenses Bar */}
+                <ActiveFilters state={state} onChange={update} savedRepos={savedRepos} />
 
-            <RepoList
-              data={repos.data}
-              loading={repos.isFetching}
-              error={repos.error}
-              retrying={repos.isFetching && repos.failureCount > 0 && isTransient(repos.failureReason)}
-              state={state}
-              pageSize={PAGE_SIZE}
-              onChange={update}
-              savedRepos={savedRepos}
-              onToggleSaved={toggleSaved}
-            />
+                <RepoList
+                  data={repos.data}
+                  loading={repos.isFetching}
+                  queryKey={listKey}
+                  error={repos.error}
+                  retrying={repos.isFetching && repos.failureCount > 0 && isTransient(repos.failureReason)}
+                  state={state}
+                  pageSize={PAGE_SIZE}
+                  onChange={update}
+                  savedRepos={savedRepos}
+                  onToggleSaved={toggleSaved}
+                />
+              </>
+            )}
           </main>
         </section>
       </div>
@@ -255,10 +304,10 @@ export default function App() {
             name={state.repo}
             onClose={() => update({ repo: "" }, false)}
             onOpenRepo={openRepo}
-            onFilterMoney={(m) => update({ money: [...new Set([...state.money, m])] })}
-            onFilterList={(list) => update({ in_lists: [...new Set([...state.in_lists, list])] })}
-            onFilterTopic={(topic) => update({ topics: [...new Set([...state.topics, topic])] })}
-            onFilterLanguage={(lang) => update({ languages: [lang] })}
+            onFilterMoney={(m) => update({ view: "list", money: [...new Set([...state.money, m])] })}
+            onFilterList={(list) => update({ view: "list", in_lists: [...new Set([...state.in_lists, list])] })}
+            onFilterTopic={(topic) => update({ view: "list", topics: [...new Set([...state.topics, topic])] })}
+            onFilterLanguage={(lang) => update({ view: "list", languages: [lang] })}
             isSaved={savedRepos.includes(state.repo)}
             onToggleSaved={toggleSaved}
           />

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Facet } from "./types";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useFacetValues } from "./api";
+import type { Facet, Facets } from "./types";
 import type { ListState } from "./state";
 import { DEFAULTS } from "./state";
 import { langColor } from "./ago";
@@ -8,12 +10,13 @@ import {
   IconBookmark,
   IconChevronDown,
   IconCode,
-  IconFileText,
+  IconHash,
   IconReset,
   IconShieldCheck,
   IconSliders,
   IconSort,
   IconSparkles,
+  IconTrendingUp,
   IconX,
 } from "./icons";
 
@@ -45,63 +48,36 @@ const GAIN_WINDOWS: [string, string, string][] = [
   ["30", "Month", "30d (monthly)"],
 ];
 
-function PopoverFilter(props: {
-  id: string;
-  openId: string | null;
-  setOpenId: (id: string | null) => void;
-  icon: ReactNode;
-  label: string;
-  activeCount?: number;
-  children: ReactNode;
-}) {
-  const isOpen = props.openId === props.id;
-  return (
-    <div className="filter-pop-wrap">
-      <button
-        type="button"
-        className={`filter-pill ${isOpen ? "open" : ""} ${(props.activeCount ?? 0) > 0 ? "active" : ""}`}
-        onClick={() => props.setOpenId(isOpen ? null : props.id)}
-      >
-        {props.icon}
-        <span>{props.label}</span>
-        {(props.activeCount ?? 0) > 0 && <span className="pill-badge">{props.activeCount}</span>}
-        <IconChevronDown size={12} className="chev" />
-      </button>
-      {isOpen && (
-        <>
-          <div className="filter-popover-backdrop" onClick={() => props.setOpenId(null)} />
-          <div className="filter-popover">
-            <div className="popover-mobile-head">
-              <span className="popover-mobile-title">{props.label}</span>
-              <button
-                type="button"
-                className="popover-mobile-close"
-                onClick={() => props.setOpenId(null)}
-                aria-label="Close filter"
-              >
-                <IconX size={15} />
-              </button>
-            </div>
-            {props.children}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 function FacetMenu(props: {
   title: string;
   items: Facet[];
   selected: string[];
   showColorDot?: boolean;
+  kind?: "topics" | "lists";
+  state?: ListState;
+  autoFocus?: boolean;
   onChange: (v: string[]) => void;
 }) {
   const [text, setText] = useState("");
-  const { items, selected, showColorDot } = props;
-  const shown = items
-    .filter((f) => f.value.toLowerCase().includes(text.toLowerCase()))
-    .slice(0, 12);
+  const { items, selected, showColorDot, kind, state } = props;
+  const trimmed = text.trim().toLowerCase();
+  const useRemote = Boolean(kind && state && trimmed.length > 0);
+  const remote = useFacetValues(kind, text, state);
+
+  const source = useRemote
+    ? (remote.data ?? [])
+    : items.filter((f) => !trimmed || f.value.toLowerCase().includes(trimmed));
+
+  const countByVal = new Map<string, number>();
+  for (const f of items) countByVal.set(f.value, f.count);
+  for (const f of source) countByVal.set(f.value, f.count);
+
+  const pinned: Facet[] = selected
+    .filter((v) => !trimmed || v.toLowerCase().includes(trimmed))
+    .map((v) => ({ value: v, count: countByVal.get(v) ?? 0 }));
+  const pinnedSet = new Set(pinned.map((f) => f.value));
+  const shown: Facet[] = [...pinned, ...source.filter((f) => !pinnedSet.has(f.value))];
+
   const toggle = (v: string) =>
     props.onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v]);
 
@@ -112,6 +88,7 @@ function FacetMenu(props: {
         className="filter-search"
         placeholder={`Filter ${props.title.toLowerCase()}…`}
         value={text}
+        autoFocus={props.autoFocus}
         onChange={(e) => setText(e.target.value)}
       />
       <ul className="facet-list">
@@ -133,9 +110,109 @@ function FacetMenu(props: {
             </li>
           );
         })}
-        {shown.length === 0 && <li className="muted small empty-facet">No matches</li>}
+        {useRemote && remote.isFetching && shown.length === 0 && (
+          <li className="muted small empty-facet">Searching…</li>
+        )}
+        {!(useRemote && remote.isFetching) && shown.length === 0 && (
+          <li className="muted small empty-facet">No matches</li>
+        )}
       </ul>
     </div>
+  );
+}
+
+function FacetPill(props: {
+  label: string;
+  title: string;
+  icon: ReactNode;
+  tint?: "topic" | "list";
+  items: Facet[];
+  selected: string[];
+  kind?: "topics" | "lists";
+  showColorDot?: boolean;
+  state: ListState;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onChange: (v: string[]) => void;
+}) {
+  const { label, title, icon, tint, items, selected, kind, showColorDot, state, open, onToggle, onClose, onChange } = props;
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 60, left: 20 });
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = 280;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+      setPos({ top: rect.bottom + 6, left });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
+  const active = selected.length > 0;
+  const dotColor = showColorDot && active ? langColor(selected[0]) : null;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={[
+          "filter-pill",
+          tint && `filter-pill--${tint}`,
+          open && "open",
+          active && "active",
+        ].filter(Boolean).join(" ")}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={title}
+        onClick={onToggle}
+      >
+        {dotColor ? <span className="lang-dot pill-lang-dot" style={{ backgroundColor: dotColor }} /> : icon}
+        <span className="topbar-filter-label">{label}</span>
+        {active && <span className="pill-badge">{selected.length}</span>}
+        <IconChevronDown size={12} className="chev" />
+      </button>
+
+      {open && createPortal(
+        <>
+          <div className="facet-backdrop" onClick={onClose} />
+          <div
+            className="facet-popover"
+            style={{ top: pos.top, left: pos.left }}
+            role="dialog"
+            aria-label={label}
+          >
+            <div className="popover-mobile-head">
+              <span className="popover-mobile-title">{label}</span>
+              <button type="button" className="popover-mobile-close" onClick={onClose} aria-label={`Close ${label.toLowerCase()}`}>
+                <IconX size={15} />
+              </button>
+            </div>
+            <FacetMenu
+              title={label}
+              items={items}
+              selected={selected}
+              showColorDot={showColorDot}
+              kind={kind}
+              state={state}
+              autoFocus={window.matchMedia("(pointer: fine) and (min-width: 721px)").matches}
+              onChange={onChange}
+            />
+          </div>
+        </>,
+        document.body,
+      )}
+    </>
   );
 }
 
@@ -276,7 +353,7 @@ function Toggle(props: { label: string; hint: string; checked: boolean; onChange
 
 function AdvancedPanel(props: {
   state: ListState;
-  facets: { topics: Facet[]; lists?: Facet[]; money?: Facet[] } | undefined;
+  facets: Facets | undefined;
   onChange: Patch;
   unlicensedKept?: boolean;
   activeCount: number;
@@ -284,6 +361,15 @@ function AdvancedPanel(props: {
   onClose: () => void;
 }) {
   const { state: s, facets, onChange } = props;
+  const toggleLicenseKind = (kind: string) =>
+    onChange({
+      license_kinds: s.license_kinds.includes(kind)
+        ? s.license_kinds.filter((k) => k !== kind)
+        : [...s.license_kinds, kind],
+    });
+  const trendedHint = facets?.trended != null
+    ? `On GitHub Trending in the last 30 days (${facets.trended.toLocaleString()} repos)`
+    : "On GitHub Trending in the last 30 days";
   return (
     <>
       <div className="adv-backdrop" onClick={props.onClose} />
@@ -296,6 +382,72 @@ function AdvancedPanel(props: {
         </div>
 
         <div className="adv-grid">
+          <fieldset className="adv-section">
+            <legend>Search</legend>
+            <Toggle
+              label="Search READMEs"
+              hint="Also match words inside READMEs (slower, whole words)"
+              checked={s.readme}
+              onChange={(readme) => onChange({ readme })}
+            />
+          </fieldset>
+
+          <fieldset className="adv-section">
+            <legend>Quality</legend>
+            <Toggle
+              label="Has a README"
+              hint="Skip repos with no documentation"
+              checked={s.with_readme}
+              onChange={(with_readme) => onChange({ with_readme })}
+            />
+            <Toggle
+              label="Cites a research paper"
+              hint="README links to an arXiv paper"
+              checked={s.mentions_paper}
+              onChange={(mentions_paper) => onChange({ mentions_paper })}
+            />
+            {props.unlicensedKept && (
+              <Toggle
+                label="Licensed only"
+                hint="Hide repos with no license"
+                checked={s.licensed_only}
+                onChange={(licensed_only) => onChange({ licensed_only })}
+              />
+            )}
+          </fieldset>
+
+          <fieldset className="adv-section">
+            <legend><IconShieldCheck size={12} /> License</legend>
+            <div className="license-kind-list">
+              {LICENSE_KINDS.map((k) => {
+                const checked = s.license_kinds.includes(k.id);
+                return (
+                  <button
+                    key={k.id}
+                    type="button"
+                    className={`license-kind-btn ${checked ? "active" : ""}`}
+                    aria-pressed={checked}
+                    onClick={() => toggleLicenseKind(k.id)}
+                  >
+                    <div className="kind-header">
+                      <span className="kind-title">{k.label}</span>
+                      {checked && <span className="kind-check">✓</span>}
+                    </div>
+                    <span className="kind-hint">{k.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {facets?.licenses && facets.licenses.length > 0 && (
+              <FacetMenu
+                title="Specific licenses"
+                items={facets.licenses}
+                selected={s.licenses}
+                onChange={(licenses) => onChange({ licenses })}
+              />
+            )}
+          </fieldset>
+
           <fieldset className="adv-section">
             <legend>Popularity</legend>
             <RangeField
@@ -315,6 +467,12 @@ function AdvancedPanel(props: {
 
           <fieldset className="adv-section">
             <legend>Momentum</legend>
+            <Toggle
+              label="Trended on GitHub"
+              hint={trendedHint}
+              checked={s.trended}
+              onChange={(trended) => onChange({ trended })}
+            />
             <div className="adv-field">
               <span className="adv-label">Gained at least</span>
               <div className="adv-range">
@@ -366,54 +524,6 @@ function AdvancedPanel(props: {
             />
           </fieldset>
 
-          <fieldset className="adv-section">
-            <legend>Quality</legend>
-            <Toggle
-              label="Has a README"
-              hint="Skip repos with no documentation"
-              checked={s.with_readme}
-              onChange={(with_readme) => onChange({ with_readme })}
-            />
-            <Toggle
-              label="Cites a research paper"
-              hint="README links to an arXiv paper"
-              checked={s.mentions_paper}
-              onChange={(mentions_paper) => onChange({ mentions_paper })}
-            />
-            {props.unlicensedKept && (
-              <Toggle
-                label="Licensed only"
-                hint="Hide repos with no license"
-                checked={s.licensed_only}
-                onChange={(licensed_only) => onChange({ licensed_only })}
-              />
-            )}
-          </fieldset>
-
-          {facets?.topics && facets.topics.length > 0 && (
-            <fieldset className="adv-section">
-              <legend>Topics</legend>
-              <FacetMenu
-                title="Topics"
-                items={facets.topics}
-                selected={s.topics}
-                onChange={(topics) => onChange({ topics })}
-              />
-            </fieldset>
-          )}
-
-          {facets?.lists && facets.lists.length > 0 && (
-            <fieldset className="adv-section">
-              <legend><IconAward size={12} /> Curated lists</legend>
-              <FacetMenu
-                title="Awesome lists"
-                items={facets.lists}
-                selected={s.in_lists}
-                onChange={(in_lists) => onChange({ in_lists })}
-              />
-            </fieldset>
-          )}
-
           {facets?.money && facets.money.length > 0 && (
             <fieldset className="adv-section">
               <legend><IconSparkles size={12} /> Business signals</legend>
@@ -433,10 +543,10 @@ function AdvancedPanel(props: {
             className="reset-btn"
             disabled={props.activeCount === 0}
             onClick={() => onChange({
-              min_stars: "", max_stars: "", min_forks: "", max_forks: "", min_gain: "",
+              min_stars: "", max_stars: "", min_forks: "", max_forks: "", min_gain: "", trended: false,
               pushed_after: "", pushed_before: "", created_after: "",
-              with_readme: false, mentions_paper: false, licensed_only: false,
-              topics: [], in_lists: [], money: [],
+              readme: false, with_readme: false, mentions_paper: false, licensed_only: false,
+              money: [], licenses: [], license_kinds: [],
             })}
           >
             <IconReset size={12} />
@@ -451,244 +561,143 @@ function AdvancedPanel(props: {
   );
 }
 
+/** How many filters the Advanced panel holds (excludes top-bar Topics, Lists, Language and Saved). */
+function advancedCount(s: ListState): number {
+  return [
+    s.readme && s.q.trim() !== "",
+    s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended, s.pushed_after, s.pushed_before,
+    s.created_after, s.with_readme, s.mentions_paper, s.licensed_only,
+  ].filter(Boolean).length
+    + s.licenses.length + s.license_kinds.length + s.money.length;
+}
+
+function showingSaved(s: ListState, savedRepos: string[]): boolean {
+  return savedRepos.length > 0 && s.names.length === savedRepos.length && savedRepos.every((r) => s.names.includes(r));
+}
+
+type OpenPopover = null | "topics" | "lists" | "language" | "advanced";
+
+/** The filter controls in the top bar: Topics, Lists, Language, Trending, Saved, Advanced and Sort. */
 export default function Filters(props: {
   state: ListState;
-  facets: { languages: Facet[]; topics: Facet[]; licenses: Facet[]; lists?: Facet[]; money?: Facet[] } | undefined;
+  facets: Facets | undefined;
   onChange: Patch;
   unlicensedKept?: boolean;
   savedRepos?: string[];
   resultCount?: number;
 }) {
-  const {
-    state: s,
-    facets,
-    onChange,
-    savedRepos = [],
-  } = props;
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [advOpen, setAdvOpen] = useState(false);
-  const barRef = useRef<HTMLElement>(null);
+  const { state: s, facets, onChange, savedRepos = [] } = props;
+  const [open, setOpen] = useState<OpenPopover>(null);
 
   useEffect(() => {
-    if (!openId) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setOpenId(null);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [openId]);
+    if (s.view === "trending") setOpen(null);
+  }, [s.view]);
 
   useEffect(() => {
-    if (!openId && !advOpen) return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpenId(null);
-        setAdvOpen(false);
-      }
+      if (e.key === "Escape") setOpen(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openId, advOpen]);
+  }, [open]);
 
-  const hasStars = Boolean(s.min_stars || s.max_stars);
-  const hasForks = Boolean(s.min_forks || s.max_forks);
-  const licenseCount = s.licenses.length + s.license_kinds.length;
-  const advancedCount =
-    [hasStars, hasForks, s.min_gain, s.pushed_after, s.pushed_before, s.created_after, s.with_readme, s.mentions_paper, s.licensed_only]
-      .filter(Boolean).length + s.topics.length + s.in_lists.length + s.money.length;
-  const isShowingSaved = savedRepos.length > 0 && s.names.length === savedRepos.length && savedRepos.every((r) => s.names.includes(r));
+  const count = advancedCount(s);
+  const isShowingSaved = showingSaved(s, savedRepos);
+  const inTrending = s.view === "trending";
   const searching = s.q.trim() !== "";
   const currentSort = s.sort || (searching ? "relevance" : "stars");
-  const gainWindow = GAIN_WINDOWS.find(([d]) => d === s.gain_days)?.[2] ?? "1d (daily)";
-
-  const chips: { key: string; label: string; dot?: string; clear: () => void }[] = [
-    ...(s.names.length > 0
-      ? [{
-          key: "names",
-          label: isShowingSaved ? `Saved (${s.names.length})` : `${s.names.length} selected repos`,
-          clear: () => onChange({ names: [] }),
-        }]
-      : []),
-    ...s.languages.map((v) => ({
-      key: `lang-${v}`,
-      label: v,
-      dot: langColor(v),
-      clear: () => onChange({ languages: s.languages.filter((x) => x !== v) }),
-    })),
-    ...s.topics.map((v) => ({
-      key: `topic-${v}`,
-      label: `#${v}`,
-      clear: () => onChange({ topics: s.topics.filter((x) => x !== v) }),
-    })),
-    ...s.license_kinds.map((v) => ({
-      key: `kind-${v}`,
-      label: `License: ${v}`,
-      clear: () => onChange({ license_kinds: s.license_kinds.filter((x) => x !== v) }),
-    })),
-    ...s.licenses.map((v) => ({
-      key: `lic-${v}`,
-      label: v,
-      clear: () => onChange({ licenses: s.licenses.filter((x) => x !== v) }),
-    })),
-    ...(hasStars
-      ? [{ key: "stars", label: `★ ${rangeText(s.min_stars, s.max_stars)}`, clear: () => onChange({ min_stars: "", max_stars: "" }) }]
-      : []),
-    ...(hasForks
-      ? [{ key: "forks", label: `Forks ${rangeText(s.min_forks, s.max_forks)}`, clear: () => onChange({ min_forks: "", max_forks: "" }) }]
-      : []),
-    ...(s.min_gain
-      ? [{ key: "gain", label: `+${Number(s.min_gain).toLocaleString()} ★ / ${gainWindow}`, clear: () => onChange({ min_gain: "" }) }]
-      : []),
-    ...s.in_lists.map((l) => ({
-      key: `list:${l}`,
-      label: `In ${l.split("/").pop()}`,
-      clear: () => onChange({ in_lists: s.in_lists.filter((x) => x !== l) }),
-    })),
-    ...s.money.map((m) => ({
-      key: `money:${m}`,
-      label: `Business: ${m.replace("_", " ")}`,
-      clear: () => onChange({ money: s.money.filter((x) => x !== m) }),
-    })),
-    ...(s.mentions_paper
-      ? [{ key: "paper", label: "Mentions a paper", clear: () => onChange({ mentions_paper: false }) }]
-      : []),
-    ...(s.with_readme
-      ? [{ key: "readme", label: "Has a README", clear: () => onChange({ with_readme: false }) }]
-      : []),
-    ...(s.licensed_only
-      ? [{ key: "licensed", label: "Licensed only", clear: () => onChange({ licensed_only: false }) }]
-      : []),
-    ...(s.pushed_after
-      ? [{ key: "pushed_after", label: `Updated ≥ ${s.pushed_after}`, clear: () => onChange({ pushed_after: "" }) }]
-      : []),
-    ...(s.pushed_before
-      ? [{ key: "pushed_before", label: `Updated < ${s.pushed_before}`, clear: () => onChange({ pushed_before: "" }) }]
-      : []),
-    ...(s.created_after
-      ? [{ key: "created_after", label: `Created ≥ ${s.created_after}`, clear: () => onChange({ created_after: "" }) }]
-      : []),
-  ];
-  const active = chips.length > 0;
-
-  const toggleLicenseKind = (kind: string) => {
-    const next = s.license_kinds.includes(kind)
-      ? s.license_kinds.filter((k) => k !== kind)
-      : [...s.license_kinds, kind];
-    onChange({ license_kinds: next });
-  };
+  const toggleOpen = (id: Exclude<OpenPopover, null>) => setOpen((cur) => (cur === id ? null : id));
 
   return (
-    <section className={`top-filters ${openId || advOpen ? "sheet-open" : ""}`} ref={barRef} aria-label="Filters">
-      <div className="filter-bar-row">
-        {/* Simple filters: horizontally scrollable rail on mobile */}
-        <div className="filter-pills-scroll">
-          <PopoverFilter
-            id="lang"
-            openId={openId}
-            setOpenId={setOpenId}
-            icon={<IconCode size={13} />}
+    <div className="topbar-filters" role="group" aria-label="Filters and sort">
+      {!inTrending && (
+        <>
+          <FacetPill
+            label="Topics"
+            title="Filter by GitHub topics"
+            icon={<IconHash size={13} />}
+            tint="topic"
+            items={facets?.topics ?? []}
+            selected={s.topics}
+            kind="topics"
+            state={s}
+            open={open === "topics"}
+            onToggle={() => toggleOpen("topics")}
+            onClose={() => setOpen(null)}
+            onChange={(topics) => onChange({ topics })}
+          />
+
+          <FacetPill
+            label="Lists"
+            title="Filter by curated Awesome lists"
+            icon={<IconAward size={13} />}
+            tint="list"
+            items={facets?.lists ?? []}
+            selected={s.in_lists}
+            kind="lists"
+            state={s}
+            open={open === "lists"}
+            onToggle={() => toggleOpen("lists")}
+            onClose={() => setOpen(null)}
+            onChange={(in_lists) => onChange({ in_lists })}
+          />
+
+          <FacetPill
             label="Language"
-            activeCount={s.languages.length}
-          >
-            <FacetMenu
-              title="Language"
-              items={facets?.languages ?? []}
-              selected={s.languages}
-              showColorDot
-              onChange={(languages) => onChange({ languages })}
-            />
-          </PopoverFilter>
+            title="Filter by programming language"
+            icon={<IconCode size={13} />}
+            items={facets?.languages ?? []}
+            selected={s.languages}
+            showColorDot
+            state={s}
+            open={open === "language"}
+            onToggle={() => toggleOpen("language")}
+            onClose={() => setOpen(null)}
+            onChange={(languages) => onChange({ languages })}
+          />
+        </>
+      )}
 
-          <PopoverFilter
-            id="license"
-            openId={openId}
-            setOpenId={setOpenId}
-            icon={<IconShieldCheck size={13} />}
-            label="License"
-            activeCount={licenseCount}
-          >
-            <div className="pop-form" style={{ minWidth: 280 }}>
-              <div className="pop-label">License Type</div>
-              <div className="license-kind-list">
-                {LICENSE_KINDS.map((k) => {
-                  const checked = s.license_kinds.includes(k.id);
-                  return (
-                    <button
-                      key={k.id}
-                      type="button"
-                      className={`license-kind-btn ${checked ? "active" : ""}`}
-                      onClick={() => toggleLicenseKind(k.id)}
-                    >
-                      <div className="kind-header">
-                        <span className="kind-title">{k.label}</span>
-                        {checked && <span className="kind-check">✓</span>}
-                      </div>
-                      <span className="kind-hint">{k.hint}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {facets?.licenses && facets.licenses.length > 0 && (
-                <>
-                  <div className="pop-label" style={{ marginTop: 6 }}>Specific Licenses (SPDX)</div>
-                  <FacetMenu
-                    title="License"
-                    items={facets.licenses}
-                    selected={s.licenses}
-                    onChange={(licenses) => onChange({ licenses })}
-                  />
-                </>
-              )}
-            </div>
-          </PopoverFilter>
+      <button
+        type="button"
+        className={`filter-pill filter-pill--trend ${inTrending ? "active" : ""}`}
+        title="GitHub Trending repositories and developers"
+        aria-pressed={inTrending}
+        onClick={() => onChange({ view: inTrending ? "list" : "trending" })}
+      >
+        <IconTrendingUp size={13} />
+        <span className="topbar-filter-label">Trending</span>
+      </button>
 
-          {savedRepos.length > 0 && (
-            <button
-              type="button"
-              className={`filter-pill ${isShowingSaved ? "active" : ""}`}
-              title="Show your bookmarked repositories"
-              onClick={() => onChange({ names: isShowingSaved ? [] : savedRepos })}
-            >
-              <IconBookmark size={13} filled={isShowingSaved} />
-              <span>Saved</span>
-              <span className="pill-badge">{savedRepos.length}</span>
-            </button>
-          )}
+      {savedRepos.length > 0 && (
+        <button
+          type="button"
+          className={`filter-pill ${!inTrending && isShowingSaved ? "active" : ""}`}
+          title="Show your bookmarked repositories"
+          onClick={() => onChange({ view: "list", names: isShowingSaved ? [] : savedRepos })}
+        >
+          <IconBookmark size={13} filled={!inTrending && isShowingSaved} />
+          <span className="topbar-filter-label">Saved</span>
+          <span className="pill-badge">{savedRepos.length}</span>
+        </button>
+      )}
 
-          {/* 1-Click Discovery Lenses */}
-          <div className="inline-lenses">
-            <button
-              type="button"
-              className={`preset-pill ${s.mentions_paper ? "active" : ""}`}
-              onClick={() => onChange({ mentions_paper: !s.mentions_paper })}
-              title="Repositories whose README cites an arXiv research paper"
-            >
-              <IconFileText size={12} />
-              <span>Papers</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Advanced, View & Sort Controls Group: always visible, also on mobile */}
-        <div className="filter-controls-group">
+      {!inTrending && (
+        <>
           <button
             type="button"
-            className={`filter-pill adv-trigger ${advOpen ? "open" : ""} ${advancedCount > 0 ? "active" : ""}`}
-            aria-expanded={advOpen}
-            onClick={() => {
-              setOpenId(null);
-              setAdvOpen((o) => !o);
-            }}
+            className={`filter-pill adv-trigger ${open === "advanced" ? "open" : ""} ${count > 0 ? "active" : ""}`}
+            aria-expanded={open === "advanced"}
+            title="Quality, license, stars, momentum, activity and business signals"
+            onClick={() => toggleOpen("advanced")}
           >
             <IconSliders size={13} />
-            <span>Advanced</span>
-            {advancedCount > 0 && <span className="pill-badge">{advancedCount}</span>}
+            <span className="topbar-filter-label">Advanced</span>
+            {count > 0 && <span className="pill-badge">{count}</span>}
             <IconChevronDown size={12} className="chev" />
           </button>
 
-          {/* Sort Dropdown */}
           <div className="filter-sort-wrap">
             <span className="sort-icon-cue"><IconSort size={12} /></span>
             <select
@@ -698,11 +707,7 @@ export default function Filters(props: {
               onChange={(e) => {
                 const nextSort = e.target.value;
                 const win = /^gain_(1|7|30)d$/.exec(nextSort);
-                if (win) {
-                  onChange({ sort: nextSort, gain_days: win[1] });
-                } else {
-                  onChange({ sort: nextSort });
-                }
+                onChange(win ? { sort: nextSort, gain_days: win[1] } : { sort: nextSort });
               }}
             >
               {SORTS.filter(([v]) => v !== "relevance" || searching).map(([v, label]) => (
@@ -710,43 +715,139 @@ export default function Filters(props: {
               ))}
             </select>
           </div>
+        </>
+      )}
 
-          {active && (
-            <button
-              type="button"
-              className="reset-btn"
-              onClick={() => onChange({ ...DEFAULTS, q: s.q, sort: s.sort, repo: s.repo })}
-            >
-              <IconReset size={12} />
-              <span>Reset</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {advOpen && (
+      {/* in <body>: the top bar's backdrop-filter would otherwise trap the fixed overlay inside it */}
+      {!inTrending && open === "advanced" && createPortal(
         <AdvancedPanel
           state={s}
           facets={facets}
           onChange={onChange}
           unlicensedKept={props.unlicensedKept}
-          activeCount={advancedCount}
+          activeCount={count}
           resultCount={props.resultCount}
-          onClose={() => setAdvOpen(false)}
-        />
+          onClose={() => setOpen(null)}
+        />,
+        document.body,
       )}
+    </div>
+  );
+}
 
-      {active && (
-        <div className="active-chips-row">
-          {chips.map((c) => (
-            <button key={c.key} className="chip on" onClick={c.clear}>
-              {c.dot && <span className="lang-dot" style={{ backgroundColor: c.dot }} />}
-              <span>{c.label}</span>
-              <span className="chip-x">×</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
+type ChipKind = "topic" | "list" | "lang" | "trend" | "other";
+
+/** The filters in effect, each removable, above the results. */
+export function ActiveFilters(props: { state: ListState; onChange: Patch; savedRepos?: string[] }) {
+  const { state: s, onChange, savedRepos = [] } = props;
+  const hasStars = Boolean(s.min_stars || s.max_stars);
+  const hasForks = Boolean(s.min_forks || s.max_forks);
+  const gainWindow = GAIN_WINDOWS.find(([d]) => d === s.gain_days)?.[2] ?? "1d (daily)";
+
+  const chips: { key: string; kind: ChipKind; label: string; dot?: string; clear: () => void }[] = [
+    ...(s.readme && s.q.trim() !== ""
+      ? [{ key: "search-readme", kind: "other" as const, label: "Searching READMEs", clear: () => onChange({ readme: false }) }]
+      : []),
+    ...(s.names.length > 0
+      ? [{
+          key: "names",
+          kind: "other" as const,
+          label: showingSaved(s, savedRepos) ? `Saved (${s.names.length})` : `${s.names.length} selected repos`,
+          clear: () => onChange({ names: [] }),
+        }]
+      : []),
+    ...s.topics.map((v) => ({
+      key: `topic-${v}`,
+      kind: "topic" as const,
+      label: `#${v}`,
+      clear: () => onChange({ topics: s.topics.filter((x) => x !== v) }),
+    })),
+    ...s.in_lists.map((l) => ({
+      key: `list:${l}`,
+      kind: "list" as const,
+      label: `In ${l.split("/").pop()}`,
+      clear: () => onChange({ in_lists: s.in_lists.filter((x) => x !== l) }),
+    })),
+    ...s.languages.map((v) => ({
+      key: `lang-${v}`,
+      kind: "lang" as const,
+      label: v,
+      dot: langColor(v),
+      clear: () => onChange({ languages: s.languages.filter((x) => x !== v) }),
+    })),
+    ...(s.trended
+      ? [{
+          key: "trended",
+          kind: "trend" as const,
+          label: "Trended on GitHub",
+          clear: () => onChange({ trended: false }),
+        }]
+      : []),
+    ...s.license_kinds.map((v) => ({
+      key: `kind-${v}`,
+      kind: "other" as const,
+      label: `License: ${v}`,
+      clear: () => onChange({ license_kinds: s.license_kinds.filter((x) => x !== v) }),
+    })),
+    ...s.licenses.map((v) => ({
+      key: `lic-${v}`,
+      kind: "other" as const,
+      label: v,
+      clear: () => onChange({ licenses: s.licenses.filter((x) => x !== v) }),
+    })),
+    ...(hasStars
+      ? [{ key: "stars", kind: "other" as const, label: `★ ${rangeText(s.min_stars, s.max_stars)}`, clear: () => onChange({ min_stars: "", max_stars: "" }) }]
+      : []),
+    ...(hasForks
+      ? [{ key: "forks", kind: "other" as const, label: `Forks ${rangeText(s.min_forks, s.max_forks)}`, clear: () => onChange({ min_forks: "", max_forks: "" }) }]
+      : []),
+    ...(s.min_gain
+      ? [{ key: "gain", kind: "other" as const, label: `+${Number(s.min_gain).toLocaleString()} ★ / ${gainWindow}`, clear: () => onChange({ min_gain: "" }) }]
+      : []),
+    ...s.money.map((m) => ({
+      key: `money:${m}`,
+      kind: "other" as const,
+      label: `Business: ${m.replace("_", " ")}`,
+      clear: () => onChange({ money: s.money.filter((x) => x !== m) }),
+    })),
+    ...(s.mentions_paper
+      ? [{ key: "paper", kind: "other" as const, label: "Mentions a paper", clear: () => onChange({ mentions_paper: false }) }]
+      : []),
+    ...(s.with_readme
+      ? [{ key: "readme", kind: "other" as const, label: "Has a README", clear: () => onChange({ with_readme: false }) }]
+      : []),
+    ...(s.licensed_only
+      ? [{ key: "licensed", kind: "other" as const, label: "Licensed only", clear: () => onChange({ licensed_only: false }) }]
+      : []),
+    ...(s.pushed_after
+      ? [{ key: "pushed_after", kind: "other" as const, label: `Updated ≥ ${s.pushed_after}`, clear: () => onChange({ pushed_after: "" }) }]
+      : []),
+    ...(s.pushed_before
+      ? [{ key: "pushed_before", kind: "other" as const, label: `Updated < ${s.pushed_before}`, clear: () => onChange({ pushed_before: "" }) }]
+      : []),
+    ...(s.created_after
+      ? [{ key: "created_after", kind: "other" as const, label: `Created ≥ ${s.created_after}`, clear: () => onChange({ created_after: "" }) }]
+      : []),
+  ];
+  if (chips.length === 0) return null;
+
+  return (
+    <div className="active-chips-row" aria-label="Active filters">
+      {chips.map((c) => (
+        <button key={c.key} className={`chip on chip--${c.kind}`} onClick={c.clear}>
+          {c.dot && <span className="lang-dot" style={{ backgroundColor: c.dot }} />}
+          <span>{c.label}</span>
+          <span className="chip-x">×</span>
+        </button>
+      ))}
+      <button
+        type="button"
+        className="reset-btn"
+        onClick={() => onChange({ ...DEFAULTS, q: s.q, sort: s.sort, repo: s.repo })}
+      >
+        <IconReset size={12} />
+        <span>Clear all</span>
+      </button>
+    </div>
   );
 }

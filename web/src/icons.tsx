@@ -102,6 +102,17 @@ export function IconCode({ size = 13, ...p }: IconProps) {
   );
 }
 
+export function IconHash({ size = 13, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <line x1="4" x2="20" y1="9" y2="9" />
+      <line x1="4" x2="20" y1="15" y2="15" />
+      <line x1="10" x2="8" y1="3" y2="21" />
+      <line x1="16" x2="14" y1="3" y2="21" />
+    </svg>
+  );
+}
+
 export function IconStar({ size = 13, filled = false, ...p }: IconProps & { filled?: boolean }) {
   return (
     <svg {...base(size)} fill={filled ? "currentColor" : "none"} {...p}>
@@ -328,9 +339,9 @@ export function IconX({ size = 15, ...p }: IconProps) {
   );
 }
 
-export function IconLoader({ size = 13, ...p }: IconProps) {
+export function IconLoader({ size = 13, className, ...p }: IconProps) {
   return (
-    <svg {...base(size)} className="spin" {...p}>
+    <svg {...base(size)} {...p} className={className ? `spin ${className}` : "spin"}>
       <path d="M21 12a9 9 0 1 1-6.219-8.56" />
     </svg>
   );

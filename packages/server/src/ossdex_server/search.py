@@ -7,7 +7,14 @@ import json
 import re
 
 from .db import VISIBLE, ReadDb
-from .repo_query import RepoFilters, dtos_for_ids, matching_ids
+from .repo_query import (
+    RepoFilters,
+    dtos_for_ids,
+    gain_expr,
+    gain_snapshot,
+    matching_ids,
+    where_clause,
+)
 
 RRF_K = 60
 CANDIDATES = 300
@@ -93,6 +100,8 @@ def search(
 ) -> list[dict]:
     """Ranked repo DTOs (see repo_query.rows_to_dtos) plus `score`, `why` and `snippet`."""
     f = filters or RepoFilters()
+    where, wparams = where_clause(f, db.latest_day())
+    has_filters = where != VISIBLE
     allowed = matching_ids(db, f)
     if not allowed:
         return []
@@ -103,10 +112,19 @@ def search(
     bm25_keys: list[str] = []
     match = fts_query(" ".join(terms))
     if match:
-        rows = db.query(
-            "SELECT f.rowid AS id, c.ghr_id, c.kind FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-            "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?", (match, CANDIDATES),
-        )
+        if has_filters:
+            rows = db.query(
+                "SELECT f.rowid AS id, c.ghr_id, c.kind "
+                "FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                f"WHERE chunks_fts MATCH ? AND c.ghr_id IN (SELECT r.ghr_id FROM repos r WHERE {where}) "
+                "ORDER BY bm25(chunks_fts) LIMIT ?",
+                [match, *wparams, CANDIDATES],
+            )
+        else:
+            rows = db.query(
+                "SELECT f.rowid AS id, c.ghr_id, c.kind FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?", (match, CANDIDATES),
+            )
         for r in rows:
             if r["ghr_id"] in allowed:
                 key = f"c{r['id']}"
@@ -188,4 +206,400 @@ def similar(db: ReadDb, full_name: str, filters: RepoFilters | None = None,
     return {"repos": hits[:limit], "note": "matched by keywords in the description and topics"}
 
 
-__all__ = ["fts_query", "query_terms", "readme_sections", "search", "similar"]
+def _name_match_rows(db: ReadDb, terms: list[str]) -> list:
+    """Candidate `(ghr_id, name)` pairs matching every whitespace-separated term in `lower(full_name)`.
+    Uses the `repos_full_name` covering index so wide README columns are never touched."""
+    if all(t.isascii() for t in terms):
+        conds = " AND ".join("instr(lower(full_name), ?) > 0" for _ in terms)
+        return db.query(f"SELECT ghr_id, lower(full_name) AS name FROM repos WHERE {conds}", terms)
+    rows = db.query("SELECT ghr_id, lower(full_name) AS name FROM repos")
+    return [r for r in rows if all(t in r["name"] for t in terms)]
+
+
+def _name_rank_tier(name: str, q_norm: str, word_pats: list[re.Pattern[str]]) -> int:
+    """Rank tier (lower is better) for a repo's lowercased `owner/repo` name:
+    0 = exact owner/repo or exact repo name
+    1 = repo name starts with query
+    2 = any term starts a word (at start, or after '/', '-', '_' or '.')
+    3 = substring match"""
+    _, _, slug = name.partition("/")
+    if name == q_norm or slug == q_norm:
+        return 0
+    if slug.startswith(q_norm):
+        return 1
+    if any(pat.search(name) for pat in word_pats):
+        return 2
+    return 3
+
+
+def _stars_for_ids(db: ReadDb, ids: list[int]) -> dict[int, int]:
+    """Star counts for `ids`, reading from covering indexes when possible."""
+    if not ids:
+        return {}
+    if len(ids) <= 500:
+        marks = ",".join("?" * len(ids))
+        return {r["ghr_id"]: r["stars"] or 0
+                for r in db.query(f"SELECT ghr_id, stars FROM repos WHERE ghr_id IN ({marks})", ids)}
+    wanted = set(ids)
+    return {r["ghr_id"]: r["stars"] or 0
+            for r in db.query("SELECT ghr_id, stars FROM repos") if r["ghr_id"] in wanted}
+
+
+def _rank_name_ids(
+    db: ReadDb,
+    q: str,
+    filters: RepoFilters | None = None,
+    *,
+    allowed: set[int] | None = None,
+) -> list[int]:
+    """Matching visible `ghr_id`s ordered by name-match tier, then stars descending."""
+    terms = q.strip().lower().split()
+    if not terms:
+        return []
+    f = filters or RepoFilters()
+    if allowed is None:
+        allowed = matching_ids(db, f)
+    if not allowed:
+        return []
+    rows = [r for r in _name_match_rows(db, terms) if r["ghr_id"] in allowed]
+    if not rows:
+        return []
+    q_norm = " ".join(terms)
+    word_pats = [re.compile(rf"(?:^|[/\-_.]){re.escape(t)}") for t in dict.fromkeys(terms)]
+    stars = _stars_for_ids(db, [r["ghr_id"] for r in rows])
+    ranked = sorted(
+        rows,
+        key=lambda r: (_name_rank_tier(r["name"], q_norm, word_pats), -stars.get(r["ghr_id"], 0), r["ghr_id"]),
+    )
+    return [r["ghr_id"] for r in ranked]
+
+
+def search_names(
+    db: ReadDb,
+    q: str,
+    filters: RepoFilters | None = None,
+    limit: int | None = 20,
+) -> list[dict]:
+    """Match repos by `owner/repo` name only, ranked by match closeness then stars."""
+    ranked_ids = _rank_name_ids(db, q, filters)
+    if limit is not None:
+        ranked_ids = ranked_ids[:limit]
+    dtos = dtos_for_ids(db, ranked_ids, filters)
+    return [dto | {"why": ["name"], "snippet": None} for dto in dtos]
+
+
+_GAIN_CHUNK_THRESHOLD = 2000
+
+
+def _sort_ids_covering(db: ReadDb, ids: list[int], sort: str) -> list[int]:
+    """Sort `ids` (already in relevance order) without scanning wide repo rows."""
+    wanted = set(ids)
+    if sort == "stars":
+        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, stars FROM repos") if r[0] in wanted}
+        return sorted(ids, key=lambda gid: -(vals.get(gid) or 0))
+    if sort == "forks":
+        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, forks FROM repos") if r[0] in wanted}
+        return sorted(ids, key=lambda gid: -(vals.get(gid) or 0))
+    if sort == "pushed":
+        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, pushed_at FROM repos") if r[0] in wanted}
+        return sorted(ids, key=lambda gid: (vals.get(gid) is None, tuple(-ord(c) for c in (vals.get(gid) or ""))))
+    if sort == "created":
+        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, created_at FROM repos") if r[0] in wanted}
+        return sorted(ids, key=lambda gid: (vals.get(gid) is None, tuple(-ord(c) for c in (vals.get(gid) or ""))))
+    if sort == "oldest":
+        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, created_at FROM repos") if r[0] in wanted}
+        return sorted(ids, key=lambda gid: (vals.get(gid) is None, vals.get(gid) or ""))
+    # gain_1d / gain_7d / gain_30d
+    days = int(sort.split("_")[1][:-1])
+    snap = gain_snapshot(db, days, cached_only=len(ids) <= _GAIN_CHUNK_THRESHOLD)
+    if snap is not None:
+        gains = snap.gains
+        return sorted(ids, key=lambda gid: (gid not in gains, -gains.get(gid, 0)))
+    anchor = db.latest_day()
+    if not anchor:
+        return ids
+    expr = gain_expr(days)
+    chunk_gains: dict[int, int | None] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        marks = ",".join("?" * len(part))
+        for r in db.query(f"SELECT r.ghr_id, {expr} FROM repos r WHERE r.ghr_id IN ({marks})",
+                          [anchor, *part]):
+            chunk_gains[r[0]] = r[1]
+    return sorted(ids, key=lambda gid: (chunk_gains.get(gid) is None, -(chunk_gains.get(gid) or 0)))
+
+
+def _readme_match(
+    db: ReadDb,
+    terms: list[str],
+    allowed: set[int],
+    *,
+    rank: bool = True,
+) -> tuple[list[int], dict[int, int]]:
+    """Visible repos whose README chunks contain every term (possibly across different chunks).
+    When `rank=True`, returns repos ordered by best BM25 chunk score plus `{ghr_id: best_chunk_id}`.
+    When `rank=False`, skips full-DB BM25 and returns `(sorted_ids, {})`."""
+    terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
+    if not terms or not allowed:
+        return [], {}
+
+    if len(terms) == 1 and rank:
+        match = fts_query(terms[0])
+        if not match:
+            return [], {}
+        best: dict[int, int] = {}
+        ranked: list[int] = []
+        for r in db.query(
+            "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+            "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
+            (match,),
+        ):
+            gid = r[1]
+            if gid in allowed and gid not in best:
+                best[gid] = r[0]
+                ranked.append(gid)
+        return ranked, best
+
+    inter = set(allowed)
+    for t in terms:
+        m = fts_query(t)
+        if not m:
+            return [], {}
+        hits = {
+            r[0]
+            for r in db.query(
+                "SELECT DISTINCT c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                "WHERE chunks_fts MATCH ? AND c.kind = 'readme'",
+                (m,),
+            )
+        }
+        inter &= hits
+        if not inter:
+            return [], {}
+
+    if not rank:
+        return sorted(inter), {}
+
+    match_or = fts_query(" ".join(terms))
+    if not match_or:
+        return sorted(inter), {}
+    best = {}
+    ranked = []
+    for r in db.query(
+        "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+        "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
+        (match_or,),
+    ):
+        gid = r[1]
+        if gid in inter and gid not in best:
+            best[gid] = r[0]
+            ranked.append(gid)
+            if len(ranked) == len(inter):
+                break
+    return ranked, best
+
+
+def _term_patterns(terms: list[str]) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    clean = list(dict.fromkeys(t for t in terms if t))
+    if not clean:
+        return None, None
+    exact = re.compile(
+        r"\b(?:" + "|".join(re.escape(t) for t in sorted(clean, key=len, reverse=True)) + r")",
+        re.IGNORECASE,
+    )
+    stems = [t[: max(3, len(t) - 2)] for t in clean if len(t) >= 4]
+    fuzzy = (
+        re.compile(
+            r"\b(?:" + "|".join(re.escape(s) for s in sorted(set(stems), key=len, reverse=True)) + r")",
+            re.IGNORECASE,
+        )
+        if stems
+        else None
+    )
+    return exact, fuzzy
+
+
+def _center_snippet(
+    text: str,
+    heading: str | None,
+    exact_pat: re.Pattern[str] | None,
+    fuzzy_pat: re.Pattern[str] | None,
+    *,
+    max_len: int = 240,
+) -> str:
+    """Build a compact single-paragraph excerpt centered around the first matching term."""
+    body = text.split("\n", 1)[1] if "\n" in text else text
+    clean_body = re.sub(r"\s+", " ", body).strip()
+    clean_heading = re.sub(r"\s+", " ", heading).strip() if heading else ""
+
+    match = None
+    if clean_body:
+        if exact_pat is not None:
+            match = exact_pat.search(clean_body)
+        if match is None and fuzzy_pat is not None:
+            match = fuzzy_pat.search(clean_body)
+
+    if match is not None:
+        source = clean_body
+        idx = match.start()
+    else:
+        source = f"{clean_heading} — {clean_body}" if (clean_heading and clean_body) else (clean_heading or clean_body)
+        if not source:
+            return ""
+        m_src = (exact_pat.search(source) if exact_pat is not None else None) or (
+            fuzzy_pat.search(source) if fuzzy_pat is not None else None
+        )
+        idx = m_src.start() if m_src is not None else 0
+
+    if len(source) <= max_len:
+        return source
+
+    start = max(0, idx - 60)
+    end = min(len(source), start + max_len)
+    if end == len(source):
+        start = max(0, end - max_len)
+    if start > 0:
+        sp = source.find(" ", start, idx)
+        if sp != -1:
+            start = sp + 1
+    if end < len(source):
+        sp = source.rfind(" ", idx, end)
+        if sp > start + 40:
+            end = sp
+    excerpt = source[start:end].strip()
+    if start > 0:
+        excerpt = f"…{excerpt}"
+    if end < len(source):
+        excerpt = f"{excerpt}…"
+    return excerpt
+
+
+def _readme_snippets(
+    db: ReadDb,
+    readme_page_ids: list[int],
+    best_chunks: dict[int, int],
+    terms: list[str],
+) -> dict[int, str]:
+    """Match-centered README excerpts for the README-only repos on the current page."""
+    if not readme_page_ids:
+        return {}
+    terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
+    exact_pat, fuzzy_pat = _term_patterns(terms)
+    out: dict[int, str] = {}
+
+    known_pairs = [(g, best_chunks[g]) for g in readme_page_ids if g in best_chunks]
+    if known_pairs:
+        cids = [cid for _, cid in known_pairs]
+        marks = ",".join("?" * len(cids))
+        by_id = {
+            r["id"]: r
+            for r in db.query(f"SELECT id, heading, text FROM chunks WHERE id IN ({marks})", cids)
+        }
+        for g, cid in known_pairs:
+            row = by_id.get(cid)
+            if row is not None:
+                snip = _center_snippet(row["text"], row["heading"], exact_pat, fuzzy_pat)
+                if snip:
+                    out[g] = snip
+
+    missing = [g for g in readme_page_ids if g not in best_chunks]
+    if missing:
+        marks = ",".join("?" * len(missing))
+        term_pats = [re.compile(rf"\b{re.escape(t)}", re.IGNORECASE) for t in terms]
+        stem_pats = [
+            re.compile(rf"\b{re.escape(t[: max(3, len(t) - 2)])}", re.IGNORECASE)
+            for t in terms
+            if len(t) >= 4
+        ]
+        by_repo: dict[int, list] = {}
+        for r in db.query(
+            f"SELECT id, ghr_id, heading, text FROM chunks "
+            f"WHERE ghr_id IN ({marks}) AND kind = 'readme' ORDER BY ghr_id, ord",
+            missing,
+        ):
+            by_repo.setdefault(r["ghr_id"], []).append(r)
+        for g in missing:
+            chunks = by_repo.get(g)
+            if not chunks:
+                continue
+
+            def _chunk_score(row) -> tuple[int, int]:
+                body = row["text"].split("\n", 1)[1] if "\n" in row["text"] else row["text"]
+                hay = f"{row['heading'] or ''}\n{body}"
+                exact_hits = sum(1 for p in term_pats if p.search(hay))
+                stem_hits = sum(1 for p in stem_pats if p.search(hay))
+                return (exact_hits, stem_hits)
+
+            chosen = max(chunks, key=_chunk_score)
+            snip = _center_snippet(chosen["text"], chosen["heading"], exact_pat, fuzzy_pat)
+            if snip:
+                out[g] = snip
+
+    return out
+
+
+def search_page(
+    db: ReadDb,
+    q: str,
+    filters: RepoFilters | None = None,
+    *,
+    readme: bool = False,
+    sort: str = "relevance",
+    page: int = 1,
+    page_size: int = 50,
+) -> tuple[list[dict], int]:
+    """Return `(page_dtos, total)` for name search, optionally extended with README matches."""
+    f = filters or RepoFilters()
+    allowed = matching_ids(db, f)
+    if not allowed:
+        return [], 0
+    name_ids = _rank_name_ids(db, q, f, allowed=allowed)
+    name_set = set(name_ids)
+    terms: list[str] = []
+    best_chunks: dict[int, int] = {}
+    if readme:
+        terms = query_terms(q)
+        readme_ids, best_chunks = _readme_match(db, terms, allowed, rank=(sort == "relevance"))
+        ordered = name_ids + [g for g in readme_ids if g not in name_set]
+    else:
+        ordered = name_ids
+    total = len(ordered)
+    if not ordered:
+        return [], 0
+    ordered_ids = ordered if sort == "relevance" else _sort_ids_covering(db, ordered, sort)
+    start = max(page - 1, 0) * page_size
+    page_ids = ordered_ids[start:start + page_size]
+    dtos = dtos_for_ids(db, page_ids, f)
+    readme_page_ids = [g for g in page_ids if g not in name_set]
+    snippets = _readme_snippets(db, readme_page_ids, best_chunks, terms) if readme_page_ids else {}
+    return [
+        dto | {
+            "why": ["name"] if dto["ghr_id"] in name_set else ["readme"],
+            "snippet": snippets.get(dto["ghr_id"]),
+        }
+        for dto in dtos
+    ], total
+
+
+def search_names_page(
+    db: ReadDb,
+    q: str,
+    filters: RepoFilters | None = None,
+    sort: str = "relevance",
+    page: int = 1,
+    page_size: int = 50,
+) -> tuple[list[dict], int]:
+    """Return `(page_dtos, total)` for a name-only search, hydrating only the requested page."""
+    return search_page(db, q, filters, readme=False, sort=sort, page=page, page_size=page_size)
+
+
+__all__ = [
+    "fts_query",
+    "query_terms",
+    "readme_sections",
+    "search",
+    "search_names",
+    "search_names_page",
+    "search_page",
+    "similar",
+]

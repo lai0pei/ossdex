@@ -14,6 +14,7 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 HIDDEN = ("gone", "filtered", "below")
+TRENDING_KEEP_DAYS = 30
 
 SCHEMA = """
 CREATE TABLE repos (
@@ -96,6 +97,18 @@ CREATE TABLE IF NOT EXISTS repo_money (
 );
 DROP TABLE IF EXISTS repo_issues;  -- the removed `demand` feature
 DROP TABLE IF EXISTS repo_demand;
+CREATE TABLE IF NOT EXISTS trending_repos (
+  day TEXT NOT NULL, since TEXT NOT NULL, rank INTEGER NOT NULL,
+  full_name TEXT NOT NULL, ghr_id INTEGER,          -- from record_id; NULL if unparsable
+  description TEXT, language TEXT, stars INTEGER, forks INTEGER,
+  stars_gained INTEGER, built_by TEXT,              -- JSON ["login", ...]
+  PRIMARY KEY (day, since, rank)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS trending_repos_repo ON trending_repos(ghr_id, day);
+CREATE TABLE IF NOT EXISTS trending_devs (
+  day TEXT NOT NULL, since TEXT NOT NULL, rank INTEGER NOT NULL,
+  login TEXT NOT NULL, name TEXT, avatar_url TEXT,
+  popular_repo TEXT, popular_repo_desc TEXT,
+  PRIMARY KEY (day, since, rank)) WITHOUT ROWID;
 """
 
 # GitHub timestamps are `...Z`; ours use the same shape so they compare correctly as text.
@@ -237,12 +250,22 @@ def mark(conn: sqlite3.Connection, ghr_id: int, status: str, now: str) -> None:
 
 
 def apply_threshold(conn: sqlite3.Connection, min_stars: int) -> None:
-    """Visible means: qualifies and has at least `min_stars`. Lowering the threshold brings the
-    hidden `below` repos back with the stars we last saw; raising it hides without deleting."""
-    conn.execute("UPDATE repos SET enrich_status = 'below' "
-                 "WHERE enrich_status = 'ok' AND COALESCE(stars, 0) < ?", (min_stars,))
-    conn.execute("UPDATE repos SET enrich_status = 'ok' "
-                 "WHERE enrich_status = 'below' AND COALESCE(stars, 0) >= ?", (min_stars,))
+    """Visible means: qualifies and has at least `min_stars` (or trended recently). Lowering the
+    threshold brings the hidden `below` repos back with the stars we last saw; raising it hides
+    without deleting."""
+    window = f"-{TRENDING_KEEP_DAYS} days"
+    conn.execute(
+        "UPDATE repos SET enrich_status = 'below' "
+        "WHERE enrich_status = 'ok' AND COALESCE(stars, 0) < ? "
+        "AND NOT EXISTS (SELECT 1 FROM trending_repos t WHERE t.ghr_id = repos.ghr_id AND t.day >= date('now', ?))",
+        (min_stars, window),
+    )
+    conn.execute(
+        "UPDATE repos SET enrich_status = 'ok' "
+        "WHERE enrich_status = 'below' AND (COALESCE(stars, 0) >= ? "
+        "OR EXISTS (SELECT 1 FROM trending_repos t WHERE t.ghr_id = repos.ghr_id AND t.day >= date('now', ?)))",
+        (min_stars, window),
+    )
     set_meta(conn, "min_stars", str(min_stars))
 
 

@@ -146,12 +146,34 @@ def index(full: bool = typer.Option(False, "--full", help="rebuild the search ch
 
 
 @app.command()
+def trending(budget: int = typer.Option(None, "--budget", help="GraphQL points to spend in this run")) -> None:
+    """Collect today's GitHub Trending repos and developers (daily, weekly, monthly)."""
+    from ossdex_core.store import connect
+
+    from .trending import collect_trending
+
+    settings = load_settings()
+    gh = _github(settings, budget)
+    conn = connect(settings.db_path)
+    try:
+        r = _guard(lambda: collect_trending(gh, conn, settings, log=_log))
+        typer.echo(
+            f"trending ({r.day}): {r.repos_stored} repos ({r.repo_pages} pages), "
+            f"{r.devs_stored} developers ({r.dev_pages} pages); "
+            f"{r.repos_upserted} repos upserted"
+            + (f", {r.page_errors} page errors" if r.page_errors else "")
+        )
+    finally:
+        conn.close()
+
+
+@app.command()
 def update(
     min_stars: int = typer.Option(None, "--min-stars"),
     budget: int = typer.Option(None, "--budget", help="GraphQL points to spend in this run"),
 ) -> None:
-    """The daily fetch: discover, refresh, READMEs, then enrich (Awesome lists, arXiv papers) and
-    rebuild the keyword-search chunks. Safe to stop and run again."""
+    """The daily fetch: discover, refresh, trending, READMEs, then enrich (Awesome lists, arXiv
+    papers) and rebuild the keyword-search chunks. Safe to stop and run again."""
     from ossdex_core.store import connect
 
     from .collect import discover as run_discover
@@ -172,6 +194,17 @@ def update(
                        f"qualify" + (f", {r.errors} could not be checked" if r.errors else ""))
         else:  # repos from the failed slices would look "missing": do not judge them yet
             typer.echo("discover is incomplete: skipping refresh until it has finished")
+        try:
+            from .trending import collect_trending
+
+            tr = collect_trending(gh, conn, settings, log=_log)
+            typer.echo(
+                f"trending: {tr.repos_stored} repos, {tr.devs_stored} developers, "
+                f"{tr.repos_upserted} upserted"
+                + (f", {tr.page_errors} page errors" if tr.page_errors else "")
+            )
+        except Exception as e:  # noqa: BLE001 — trending must never abort the daily update
+            typer.echo(f"trending failed (continuing update): {e}", err=True)
         rd = _guard(lambda: fetch_readmes(gh, conn, log=_log))
         typer.echo(f"readmes: {rd.stored} stored, {rd.unchanged} unchanged, {rd.none} without one"
                    + (f", {rd.failed} failed" if rd.failed else ""))
@@ -263,6 +296,12 @@ def status() -> None:
         typer.echo(f"enrichment: {scalar('SELECT COUNT(DISTINCT list_id) FROM repo_lists')} awesome "
                    f"lists, {scalar('SELECT COUNT(DISTINCT ghr_id) FROM repo_lists')} listed repos, "
                    f"{scalar('SELECT COUNT(DISTINCT ghr_id) FROM repo_papers')} repos mentioning papers")
+    if has("trending_repos", "trending_devs"):
+        tday = scalar("SELECT MAX(day) FROM trending_repos") or scalar("SELECT MAX(day) FROM trending_devs")
+        trepos = scalar("SELECT COUNT(*) FROM trending_repos")
+        tdevs = scalar("SELECT COUNT(*) FROM trending_devs")
+        typer.echo(f"trending: {trepos:,} repo rows, {tdevs:,} developer rows"
+                   + (f" (latest {tday})" if tday else " (empty)"))
     if meta("require_license") == "0":
         unlicensed = scalar("SELECT COUNT(*) FROM repos WHERE enrich_status='ok' AND license IS NULL")
         typer.echo(f"unlicensed repos: kept ({unlicensed:,} visible)")

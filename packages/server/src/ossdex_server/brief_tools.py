@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from . import repo_query as rq
 from .db import ReadDb
+from .search import search
 
 # Closed-set Enum Types
 ArtifactKind = Literal[
@@ -83,6 +84,12 @@ def _get_base_detail(db: ReadDb, full_name: str) -> dict | None:
     return rq.repo_detail(db, full_name)
 
 
+def not_found_suggest(name: str) -> dict:
+    """Suggested search_repos call when a named repo is not in the database."""
+    query = name.split("/")[-1].strip() or name.strip()
+    return {"tool": "search_repos", "args": {"query": query[:200]}}
+
+
 # -----------------------------------------------------------------------------
 # Tool 1: classify_artifact [prevents F1, F10]
 # -----------------------------------------------------------------------------
@@ -95,6 +102,7 @@ def classify_artifact(db: ReadDb, full_name: str) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "kind": "unknown",
             "host_ecosystem": None,
@@ -257,6 +265,7 @@ def get_runtime_dependencies(db: ReadDb, full_name: str) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "required_services": [],
             "optional_services": [],
@@ -327,6 +336,7 @@ def classify_growth(db: ReadDb, full_name: str, days: int = 60) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "pattern": "insufficient_history",
             "age_days": 0,
@@ -442,6 +452,7 @@ def get_package_adoption(db: ReadDb, full_name: str) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "packages": [],
             "as_of": db.as_of or _now_iso(),
@@ -491,6 +502,7 @@ def analyze_forks(db: ReadDb, full_name: str, sample_size: int = 500) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "forks": 0,
             "sampled": 0,
@@ -562,6 +574,7 @@ def get_maintainer_health(db: ReadDb, full_name: str, months: int = 6) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "active_committers": None,
             "bus_factor": None,
@@ -631,6 +644,16 @@ def get_commercial_landscape(db: ReadDb, full_name: str | None = None, category:
 
     if full_name:
         repo = _get_base_detail(db, full_name)
+        if repo is None and not category:
+            return {
+                "error": f"{full_name} is not in the database",
+                "suggest": not_found_suggest(full_name),
+                "category": "unknown",
+                "vendors": [],
+                "as_of": db.as_of or _now_iso(),
+                "data_coverage": "missing",
+                "sources": ["ossdex.db"],
+            }
         if repo:
             cat_label = (repo.get("topics") or [cat_label])[0]
             if repo.get("homepage"):
@@ -682,6 +705,7 @@ def get_company_events(db: ReadDb, full_name: str) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "events": [],
             "as_of": db.as_of or _now_iso(),
@@ -788,6 +812,7 @@ def license_audit(db: ReadDb, full_name: str) -> dict:
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "own_license": "unknown",
             "dependencies": [],
@@ -882,6 +907,7 @@ def platform_compat(db: ReadDb, full_name: str, platforms: list[str] | None = No
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "requirements": {"system_binaries": [], "gpu": False, "long_running": False, "min_memory_mb": None, "persistent_disk": False},
             "platforms": [],
@@ -964,18 +990,18 @@ def saas_base_eval(db: ReadDb, idea: str, language: str | None = None) -> dict:
     repo = _get_base_detail(db, idea)
     target_repo = idea if repo else None
 
-    # If free text, search top match
+    # If free text, search top match (respecting optional language preference)
     if not target_repo:
-        rows = db.query(
-            "SELECT full_name FROM repos WHERE enrich_status = 'ok' AND lower(full_name) LIKE ? LIMIT 1",
-            (f"%{idea.strip().lower()}%",)
-        )
-        if rows:
-            target_repo = rows[0]["full_name"]
+        filters = rq.RepoFilters(languages=[language] if language else [])
+        hits = search(db, idea, filters, limit=1)
+        if hits:
+            target_repo = hits[0]["full_name"]
             repo = _get_base_detail(db, target_repo)
 
     if not repo:
         return {
+            "error": f"no matching repository found for {idea!r}",
+            "suggest": not_found_suggest(idea),
             "idea": idea,
             "recommended_shape": "none",
             "blockers": ["No matching repository found in the database to anchor commercialization."],
@@ -1031,6 +1057,7 @@ def saas_base_eval(db: ReadDb, idea: str, language: str | None = None) -> dict:
 
     return {
         "idea": idea,
+        "repo": full_name,
         "recommended_shape": recommended_shape,
         "blockers": blockers,
         "moat": moat,
@@ -1050,10 +1077,23 @@ def saas_base_eval(db: ReadDb, idea: str, language: str | None = None) -> dict:
 class EvaluateBriefArgs(BaseModel):
     full_name: str = Field(max_length=100, description="owner/repo to evaluate")
     angles: list[Literal["saas", "services", "vertical", "plugin", "api", "support"]] | None = Field(
-        None, description="Proposed commercial angles to evaluate"
+        None,
+        description=(
+            "Proposed commercial angles to score: "
+            "saas (managed hosted app), services (setup/consulting/custom implementation), "
+            "vertical (industry-tailored edition), plugin (extension/add-on marketplace), "
+            "api (hosted API/inference endpoint), support (paid SLA/enterprise support)."
+        ),
     )
     brief_claims: dict[str, Any] | None = Field(
-        None, description="Claims from the brief to verify, e.g. {'velocity': 'breakout', 'license': 'permissive'}"
+        None,
+        description=(
+            "Claims from the brief to fact-check. Checked keys: "
+            "'deployable' or 'kind' (claims it is a standalone deployable app), "
+            "'velocity' (e.g. 'breakout' or 'stable'), "
+            "'fork_ratio' or 'forks' (claims forks show production adoption), "
+            "'license' (e.g. 'permissive'). Other keys are ignored."
+        ),
     )
 
 
@@ -1067,6 +1107,7 @@ def evaluate_brief(
     if repo is None:
         return {
             "error": f"{full_name} is not in the database",
+            "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "verdict": "reject",
             "corrected_signals": [],
@@ -1075,6 +1116,7 @@ def evaluate_brief(
             "recommended_wedge": None,
             "kill_tests": [],
             "next_checks": [],
+            "suggested_calls": [],
             "calls_made": [],
             "as_of": db.as_of or _now_iso(),
             "data_coverage": "missing",
@@ -1091,6 +1133,7 @@ def evaluate_brief(
     growth = classify_growth(db, full_name)
     forks = analyze_forks(db, full_name)
     lic = license_audit(db, full_name)
+    compat = platform_compat(db, full_name)
 
     corrected_signals: list[dict] = []
 
@@ -1186,6 +1229,39 @@ def evaluate_brief(
         "Conduct competitive pricing check on alternative managed vendors.",
     ]
 
+    repo_slug = full_name.split("/")[-1]
+    suggested_calls: list[dict] = []
+    if deps["lock_in_risk"] == "high":
+        suggested_calls.append({
+            "tool": "get_runtime_dependencies",
+            "args": {"full_name": full_name},
+            "why": "High vendor lock-in detected; inspect required upstream services and self-hostability.",
+        })
+    reqs = compat["requirements"]
+    if reqs["gpu"] or reqs["long_running"] or reqs["system_binaries"]:
+        suggested_calls.append({
+            "tool": "platform_compat",
+            "args": {"full_name": full_name},
+            "why": "Runtime needs GPU, background daemon, or system binaries; inspect per-host compatibility.",
+        })
+    suggested_calls.append({
+        "tool": "get_commercial_landscape",
+        "args": {"full_name": full_name},
+        "why": "Map existing managed offerings, competing vendors, and pricing models.",
+    })
+    suggested_calls.append({
+        "tool": "check_name_collision",
+        "args": {"name": repo_slug},
+        "why": "Check existing repos and naming overlap before choosing a product name.",
+    })
+    readme_text = repo.get("readme") or ""
+    if any(rx.search(readme_text) for _, rx in _REGISTRY_PATTERNS):
+        suggested_calls.append({
+            "tool": "get_package_adoption",
+            "args": {"full_name": full_name},
+            "why": "Package install commands found in README; inspect registry coordinates.",
+        })
+
     return {
         "repo": full_name,
         "verdict": verdict,
@@ -1195,6 +1271,7 @@ def evaluate_brief(
         "recommended_wedge": recommended_wedge,
         "kill_tests": kill_tests,
         "next_checks": next_checks,
+        "suggested_calls": suggested_calls,
         "calls_made": calls_made,
         "as_of": db.as_of or _now_iso(),
         "data_coverage": "complete" if repo.get("readme") else "partial",

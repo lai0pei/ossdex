@@ -25,6 +25,7 @@ RETRIES = 3
 SEARCH_PAGE = 100
 MIN_SEARCH_PAGE = 25  # GitHub timing out on big pages: halve down to this, then give up
 README_BATCH = 20
+REPO_LOOKUP_BATCH = 20
 README_FILES = ("README.md", "readme.md", "README.rst", "README")
 
 
@@ -226,6 +227,20 @@ class GitHub:
     def nodes_by_ids(self, node_ids: list[str]) -> list[dict | None]:
         """Repos by GraphQL node id, in order; None where the repo no longer exists."""
         return self.graphql(NODES, {"ids": node_ids})["nodes"]
+
+    def repos_by_names(self, names: list[str]) -> list[dict | None]:
+        """Repos by `'owner/repo'` full name, in order; None where missing."""
+        if not names:
+            return []
+        parts = []
+        for i, full_name in enumerate(names):
+            owner, name = full_name.split("/", 1)
+            parts.append(
+                f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+                f"{{ {REPO_FIELDS} }}"
+            )
+        data = self.graphql("query { " + RATE + " " + " ".join(parts) + " }")
+        return [data.get(f"r{i}") for i in range(len(names))]
 
     def readmes(self, repos: list[tuple[int, str]]) -> dict[int, tuple[str, str] | None]:
         """{ghr_id: (text, sha)} for each (ghr_id, full_name); None when the repo has no README

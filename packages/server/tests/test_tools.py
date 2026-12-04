@@ -13,9 +13,9 @@ def test_schemas_cover_all_tools(tb):
     schemas = {s["name"]: s for s in tb.schemas()}
     expected = {
         "search_repos", "list_repos", "get_repo", "get_readme_section",
-        "get_rising", "facets", "find_similar", "compare_repos", "count_repos",
+        "get_rising", "get_trending", "facets", "find_similar", "compare_repos", "count_repos",
         "find_niches", "opportunity_report",
-        # 14 new tools
+        # 13 diagnostic/evaluation tools
         "classify_artifact", "get_runtime_dependencies", "classify_growth",
         "get_package_adoption", "analyze_forks", "get_maintainer_health",
         "get_commercial_landscape", "get_company_events",
@@ -23,7 +23,7 @@ def test_schemas_cover_all_tools(tb):
         "saas_base", "evaluate_brief",
     }
     assert set(schemas) == expected
-    assert len(schemas) == 24
+    assert len(schemas) == 25
     assert "query" in schemas["search_repos"]["input_schema"]["properties"]
     assert all(s["description"] for s in schemas.values())
 
@@ -32,8 +32,11 @@ def test_search_repos_tool(tb):
     res = tb.call("search_repos", {"query": "langchain agents", "limit": 3})
     assert res["repos"][0]["repo"] == "acme/langchain-agent"
     assert res["as_of"] == "2026-10-27T06:13:21Z"
+    assert "hint" not in res
     top = res["repos"][0]
     assert top["stars_gained_1d"] == 50 and top["stars_gained_7d"] == 300 and top["stars_gained_30d"] == 800 and top["forks"] == 900
+    idea_res = tb.call("search_repos", {"query": "langchain saas business", "limit": 3})
+    assert "evaluate_brief" in idea_res["hint"] and "saas_base" in idea_res["hint"]
 
 
 def test_list_repos_tool_and_sort(tb):

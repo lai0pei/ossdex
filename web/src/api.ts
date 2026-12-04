@@ -1,9 +1,18 @@
+import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { serialize, type ListState } from "./state";
 import type {
+  Facet,
   Facets,
   Repo,
   RepoDetail,
   RepoPage,
   Status,
+  TrendingDev,
+  TrendingKind,
+  TrendingRepo,
+  TrendingResponse,
+  TrendingSince,
 } from "./types";
 
 /** A non-2xx reply. `retryAfter` is the server's Retry-After in seconds, when it sent one. */
@@ -64,3 +73,62 @@ export const fetchFacets = (params: URLSearchParams, signal?: AbortSignal) =>
 export const fetchRepo = (fullName: string) => getJson<RepoDetail>(`/api/repos/${fullName}`);
 export const fetchSimilar = (fullName: string) =>
   getJson<{ repos: Repo[]; note?: string }>(`/api/repos/${fullName}/similar`);
+export const fetchTrending = <K extends TrendingKind>(
+  since: TrendingSince,
+  kind: K,
+  signal?: AbortSignal,
+) =>
+  getJson<TrendingResponse<K extends "repos" ? TrendingRepo : TrendingDev>>(
+    `/api/trending?since=${since}&kind=${kind}`,
+    signal,
+  );
+
+export function fetchFacetValues(
+  kind: "topics" | "lists",
+  q: string,
+  state: ListState,
+  signal?: AbortSignal,
+) {
+  const params = serialize(state, false);
+  params.delete("q");
+  params.delete("readme");
+  params.delete("sort");
+  params.set("kind", kind);
+  params.set("q", q);
+  return getJson<Facet[]>(`/api/facets/values?${params}`, signal);
+}
+
+export function useFacetValues(
+  kind: "topics" | "lists" | undefined,
+  q: string,
+  state: ListState | undefined,
+) {
+  const trimmed = q.trim();
+  const [debounced, setDebounced] = useState(trimmed);
+
+  useEffect(() => {
+    if (!trimmed) {
+      setDebounced("");
+      return;
+    }
+    const t = setTimeout(() => setDebounced(trimmed), 200);
+    return () => clearTimeout(t);
+  }, [trimmed]);
+
+  const filterKey = state
+    ? (() => {
+        const p = serialize(state, false);
+        p.delete("q");
+        p.delete("readme");
+        p.delete("sort");
+        return p.toString();
+      })()
+    : "";
+
+  return useQuery({
+    queryKey: ["facet-values", kind, debounced, filterKey],
+    queryFn: ({ signal }) => fetchFacetValues(kind!, debounced, state!, signal),
+    enabled: Boolean(kind && state && debounced.length > 0),
+    placeholderData: keepPreviousData,
+  });
+}

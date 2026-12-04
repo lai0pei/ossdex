@@ -320,9 +320,15 @@ def test_platform_compat_f8_platform_blindspot(custom_db):
 def test_saas_base_composite(custom_db):
     res = bt.saas_base_eval(custom_db, "enterprise/flow-app")
     assert res["recommended_shape"] == "hosted_app"
+    assert res["repo"] == "enterprise/flow-app"
     assert len(res["moat"]) > 0
     assert len(res["kill_tests"]) > 0
     assert 0.0 <= res["confidence"] <= 1.0
+
+    # Free-text product idea with language filter finds a real repo instead of missing
+    free = bt.saas_base_eval(custom_db, "workflow automation web app", language="typescript")
+    assert free["repo"] == "enterprise/flow-app"
+    assert free["data_coverage"] == "complete"
 
 
 # -----------------------------------------------------------------------------
@@ -343,10 +349,19 @@ def test_evaluate_brief_end_to_end(custom_db):
     assert len(res["corrected_signals"]) >= 2
     assert len(res["kill_tests"]) >= 1
     assert len(res["next_checks"]) >= 1
+    suggested_names = {c["tool"] for c in res["suggested_calls"]}
+    assert {"get_commercial_landscape", "check_name_collision"} <= suggested_names
     # Check signal correction
     sig_map = {s["claim"]: s["status"] for s in res["corrected_signals"]}
     assert any("velocity" in k for k in sig_map)
     assert any("license" in k for k in sig_map)
+
+    # Repo with GPU + daemon + ffmpeg triggers platform_compat suggestion
+    media = bt.evaluate_brief(custom_db, "media/transcode-srv")
+    assert "platform_compat" in {c["tool"] for c in media["suggested_calls"]}
+    # Repo with pip install in README triggers get_package_adoption suggestion
+    py_sdk = bt.evaluate_brief(custom_db, "dev/py-client")
+    assert "get_package_adoption" in {c["tool"] for c in py_sdk["suggested_calls"]}
 
 
 # -----------------------------------------------------------------------------

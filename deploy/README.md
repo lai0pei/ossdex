@@ -2,6 +2,7 @@
 
 One machine runs both halves: the collector (daily cron) writes `data/ossdex.db`, the server reads it.
 Placeholders: `ossdex.example.com` is your hostname.
+For architecture, commands and settings see [TECHNICAL.md](TECHNICAL.md).
 
 ## 1. Install
 ```sh
