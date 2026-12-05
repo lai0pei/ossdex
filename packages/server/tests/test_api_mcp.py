@@ -380,6 +380,9 @@ def test_enrichment_filters_over_http(client, db_path):
     assert {"value": "enterprise", "count": 1} in client.get("/api/facets").json()["money"]
     d = client.get("/api/repos/acme/langchain-agent").json()
     assert d["money"]["signals"] == ["enterprise"]
+    assert d["repo_type"]["id"] in {"library", "app_service", "ai_dev_tool", "general"}
+    assert {"id", "label", "confidence", "evidence"} <= set(d["repo_type"].keys())
+    assert isinstance(d["repo_type"]["evidence"], list)
 
 
 def test_trending_api_and_mcp(client, tb, db_path):

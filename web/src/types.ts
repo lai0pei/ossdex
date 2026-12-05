@@ -54,6 +54,26 @@ export interface StarPoint {
   forks: number | null;
 }
 
+export type RepoTypeId =
+  | "learning"
+  | "knowledge"
+  | "library"
+  | "app_service"
+  | "end_user_app"
+  | "ai_dev_tool"
+  | "research"
+  | "dataset"
+  | "game"
+  | "browser_extension"
+  | "general";
+
+export interface RepoTypeInfo {
+  id: RepoTypeId;
+  label: string;
+  confidence: number;
+  evidence: string[];
+}
+
 export interface RepoDetail extends Repo {
   homepage: string | null;
   open_issues: number | null;
@@ -65,6 +85,7 @@ export interface RepoDetail extends Repo {
   lists?: { list: string; section: string | null; url: string | null }[];
   papers?: { arxiv_id: string; title: string | null; url: string }[];
   money?: { signals: string[]; funding: { platform: string | null; url: string | null }[] } | null;
+  repo_type?: RepoTypeInfo;
 }
 
 export interface Status {

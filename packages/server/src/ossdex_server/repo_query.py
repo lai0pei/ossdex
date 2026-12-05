@@ -19,6 +19,7 @@ from ossdex_core.store import TRENDING_KEEP_DAYS
 from pydantic import BaseModel, Field
 
 from .db import ENRICHED, VISIBLE, ReadDb
+from .repo_types import classify_repo_type
 
 Sort = Literal["relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest"]
 SORTS = ("relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest")
@@ -560,6 +561,7 @@ def public_detail(d: dict) -> dict:
     out = {k: v for k, v in d.items() if k != "readme"}
     out["readme_excerpt"], out["readme_truncated"] = readme_excerpt(d.get("readme"))
     out["readme_url"] = f"{d['github_url']}#readme"
+    out["repo_type"] = classify_repo_type(d)
     return out
 
 

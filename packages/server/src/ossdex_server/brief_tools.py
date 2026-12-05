@@ -32,12 +32,15 @@ from pydantic import BaseModel, Field
 
 from . import repo_query as rq
 from .db import ReadDb
+from .repo_types import classify_repo_type, is_template_repo
 from .search import search
 
 # Closed-set Enum Types
 ArtifactKind = Literal[
     "app", "library", "sdk", "framework", "template", "cli",
-    "plugin", "dataset", "model", "course", "awesome_list", "unknown"
+    "plugin", "dataset", "model", "course", "awesome_list",
+    "desktop_app", "game", "browser_extension", "agent_tool",
+    "research_code", "cheatsheet", "unknown"
 ]
 
 FeasibleSaaSShape = Literal[
@@ -97,6 +100,11 @@ class ClassifyArtifactArgs(BaseModel):
     full_name: str = Field(max_length=100, description="owner/repo, e.g. 'n8n-io/n8n' or 'psf/requests'")
 
 
+_NON_SAAS_KINDS = frozenset({
+    "awesome_list", "course", "cheatsheet", "game", "desktop_app", "browser_extension", "dataset",
+})
+
+
 def classify_artifact(db: ReadDb, full_name: str) -> dict:
     repo = _get_base_detail(db, full_name)
     if repo is None:
@@ -105,6 +113,12 @@ def classify_artifact(db: ReadDb, full_name: str) -> dict:
             "suggest": not_found_suggest(full_name),
             "repo": full_name,
             "kind": "unknown",
+            "repo_type": {
+                "id": "general",
+                "label": "General",
+                "confidence": 0.0,
+                "evidence": [],
+            },
             "host_ecosystem": None,
             "deployable": False,
             "feasible_saas_shapes": ["none"],
@@ -117,114 +131,89 @@ def classify_artifact(db: ReadDb, full_name: str) -> dict:
 
     topics = [t.lower() for t in (repo.get("topics") or [])]
     desc = (repo.get("description") or "").lower()
-    readme = (repo.get("readme") or "").lower()
     lang = (repo.get("language") or "").lower()
     name_lower = full_name.lower()
-    repo_part = name_lower.split("/", 1)[-1]  # "awesome-x" in "owner/awesome-x"
+    repo_part = name_lower.split("/", 1)[-1]
 
-    evidence: list[str] = []
-    kind: ArtifactKind = "unknown"
+    repo_type = classify_repo_type(repo)
+    type_id = repo_type["id"]
+    evidence: list[str] = list(repo_type["evidence"])
+    host_ecosystem: str | None = lang or None
+    confidence: float = float(repo_type["confidence"])
     deployable = False
     feasible_shapes: list[FeasibleSaaSShape] = []
-    host_ecosystem: str | None = lang or None
-    confidence = 0.8
 
-    # 1. Awesome list detection
-    if any(t in ("awesome", "awesome-list", "awesome-lists") for t in topics) or \
-       repo_part.startswith("awesome-") or repo_part.endswith("-awesome") or repo_part == "awesome" or \
-       "curated list of" in desc or "curated list of" in readme[:500]:
-        kind = "awesome_list"
+    if type_id == "learning":
+        kind: ArtifactKind = "course"
+        feasible_shapes = ["support_services", "none"]
+    elif type_id == "knowledge":
+        is_cheat = any(t in ("cheatsheet", "cheat-sheet") for t in topics) or "cheatsheet" in repo_part or "cheat sheet" in desc
+        kind = "cheatsheet" if is_cheat else "awesome_list"
+        feasible_shapes = ["none"]
+    elif type_id == "dataset":
+        kind = "dataset"
+        feasible_shapes = ["managed_api", "support_services"]
+    elif type_id == "research":
+        is_model = any(t in ("model-weights", "llm-weights", "pretrained-models") for t in topics) or any(
+            w in desc for w in ("pre-trained weights", "model weights", "checkpoints")
+        )
+        kind = "model" if is_model else "research_code"
+        feasible_shapes = ["managed_api", "support_services"]
+    elif type_id == "game":
+        kind = "game"
+        feasible_shapes = ["none"]
+    elif type_id == "browser_extension":
+        kind = "browser_extension"
+        feasible_shapes = ["marketplace_plugin", "none"]
+    elif type_id == "end_user_app":
+        kind = "desktop_app"
+        feasible_shapes = ["support_services", "none"]
+    elif type_id == "ai_dev_tool":
+        if any(t in ("plugin", "extension", "addon", "neovim-plugin", "vscode-extension", "driver", "integration") for t in topics) or any(
+            w in repo_part for w in ("-plugin", "-extension", "-driver", "-adapter")
+        ):
+            kind = "plugin"
+            feasible_shapes = ["marketplace_plugin", "remote_execution_driver", "support_services"]
+        elif any(t in ("claude-code", "mcp-server", "mcp", "coding-agent", "coding-assistant", "ai-agent", "ai-agents", "cursor", "codex") for t in topics) or (
+            "mcp" in repo_part or "mcp server" in desc or "coding agent" in desc
+        ):
+            kind = "agent_tool"
+            feasible_shapes = ["marketplace_plugin", "remote_execution_driver", "support_services"]
+        else:
+            kind = "cli"
+            feasible_shapes = ["managed_api", "support_services"]
+    elif type_id == "app_service":
+        if is_template_repo(repo):
+            kind = "template"
+            deployable = False
+            feasible_shapes = ["hosted_app", "support_services"]
+        else:
+            kind = "app"
+            deployable = True
+            feasible_shapes = ["hosted_app", "managed_api", "vertical_edition", "support_services"]
+    elif type_id == "library":
+        if any(t in ("framework", "web-framework") for t in topics) or "framework" in desc:
+            kind = "framework"
+        elif any(t in ("sdk", "client", "api-client") for t in topics) or (
+            any(w in repo_part for w in ("-sdk", "-client", "-python", "-js", "-go"))
+            and any(w in desc for w in ("client library", "official sdk", "api client", "bindings for", "sdk"))
+        ):
+            kind = "sdk"
+        else:
+            kind = "library"
+        feasible_shapes = ["managed_api", "support_services"]
+    else:
+        kind = "unknown"
         deployable = False
         feasible_shapes = ["none"]
-        evidence.append("awesome list topics/description detected")
-        confidence = 0.95
-
-    # 2. Course / Educational / Tutorial
-    elif any(t in ("course", "tutorial", "learn-to-code", "education") for t in topics) or \
-         any(w in desc for w in ("course", "tutorial", "learn python", "roadmap", "cheatsheet")):
-        kind = "course"
-        deployable = False
-        feasible_shapes = ["support_services", "none"]
-        evidence.append("tutorial / educational course markers in topics or description")
-        confidence = 0.9
-
-    # 3. Dataset / Model weights
-    elif any(t in ("dataset", "datasets", "model-weights", "llm-weights", "pretrained-models") for t in topics) or \
-         any(w in desc for w in ("dataset", "pre-trained weights", "model weights", "checkpoints")):
-        kind = "dataset" if "dataset" in desc or "dataset" in topics else "model"
-        deployable = False
-        feasible_shapes = ["managed_api", "support_services"]
-        evidence.append("dataset or model weights keywords detected")
-        confidence = 0.85
-
-    # 4. Template / Starter / Boilerplate
-    elif any(t in ("template", "starter", "boilerplate", "skeleton") for t in topics) or \
-         any(w in name_lower for w in ("-starter", "-template", "-boilerplate")) or \
-         any(w in desc for w in ("starter kit", "boilerplate", "project template")):
-        kind = "template"
-        deployable = False
-        feasible_shapes = ["hosted_app", "support_services"]
-        evidence.append("starter template / boilerplate detected")
-        confidence = 0.85
-
-    # 5. Plugin / Driver / Extension
-    elif any(t in ("plugin", "extension", "addon", "driver", "integration") for t in topics) or \
-         any(w in name_lower for w in ("-plugin", "-extension", "-driver", "-adapter")) or \
-         any(w in desc for w in ("plugin for", "extension for", "adapter for", "driver for")):
-        kind = "plugin"
-        deployable = False
-        feasible_shapes = ["marketplace_plugin", "remote_execution_driver", "support_services"]
-        evidence.append("plugin/driver keywords detected in name or topics")
-        confidence = 0.9
-
-    # 6. CLI
-    elif any(t in ("cli", "command-line", "terminal", "terminal-app") for t in topics) or \
-         any(w in desc for w in ("command line tool", "cli tool", "terminal utility")):
-        kind = "cli"
-        deployable = False
-        feasible_shapes = ["managed_api", "support_services"]
-        evidence.append("CLI / terminal keywords detected in topics or description")
-        confidence = 0.85
-
-    # 7. SDK
-    elif any(t in ("sdk", "client", "api-client") for t in topics) or \
-         any(w in name_lower for w in ("-sdk", "-client", "-python", "-js", "-go")) and \
-         any(w in desc for w in ("client library", "official sdk", "api client", "bindings for")):
-        kind = "sdk"
-        deployable = False
-        feasible_shapes = ["managed_api", "support_services"]
-        evidence.append("SDK / client bindings indicators in name and description")
-        confidence = 0.85
-
-    # 8. Deployable App (Servers, Daemons, Web Apps, Turnkey platforms)
-    elif any(t in ("self-hosted", "web-app", "dashboard", "server", "daemon", "service") for t in topics) or \
-         any(w in desc for w in ("self-hosted", "open source alternative to", "web interface", "server", "dashboard")) or \
-         any(w in readme[:3000] for w in ("docker run", "docker-compose", "helm install", "localhost:8", "localhost:3")):
-        kind = "app"
-        deployable = True
-        feasible_shapes = ["hosted_app", "managed_api", "vertical_edition", "support_services"]
-        evidence.append("deployable server / docker / self-hosted app indicators in README/topics")
-        confidence = 0.88
-
-    # 9. Framework
-    elif any(t in ("framework", "web-framework") for t in topics) or "framework" in desc:
-        kind = "framework"
-        deployable = False
-        feasible_shapes = ["hosted_app", "managed_api", "support_services"]
-        evidence.append("framework marker in topics/description")
-        confidence = 0.8
-
-    # 10. Library (Default for code modules with package install commands)
-    else:
-        kind = "library"
-        deployable = False
-        feasible_shapes = ["managed_api", "support_services"]
-        evidence.append("standard library / package consumption patterns")
-        confidence = 0.75
+        if not evidence:
+            evidence = ["insufficient repository type signals"]
+        confidence = 0.3
 
     return {
         "repo": full_name,
         "kind": kind,
+        "repo_type": repo_type,
         "host_ecosystem": host_ecosystem,
         "deployable": deployable,
         "feasible_saas_shapes": feasible_shapes,
@@ -527,7 +516,7 @@ def analyze_forks(db: ReadDb, full_name: str, sample_size: int = 500) -> dict:
     interpretation: ForkInterpretation = "mixed"
     confidence = 0.7
 
-    if kind in ("template", "course", "awesome_list"):
+    if kind in ("template", "course", "awesome_list", "cheatsheet"):
         interpretation = "template_copies"
         confidence = 0.9
     elif kind == "app" and fork_ratio >= 0.12:
@@ -1027,7 +1016,7 @@ def saas_base_eval(db: ReadDb, idea: str, language: str | None = None) -> dict:
     # Artifact shape guidance
     recommended_shape: FeasibleSaaSShape = artifact["feasible_saas_shapes"][0] if artifact["feasible_saas_shapes"] else "none"
 
-    if artifact["kind"] in ("awesome_list", "course"):
+    if artifact["kind"] in _NON_SAAS_KINDS:
         blockers.append(f"Category Error (F1): Repository is a {artifact['kind']}, not a deployable application.")
         recommended_shape = "none"
 
@@ -1190,7 +1179,7 @@ def evaluate_brief(
     verdict: BriefVerdict = "pursue"
     blockers: list[str] = []
 
-    if artifact["kind"] in ("awesome_list", "course") or not artifact["deployable"] and "saas" in (angles or []):
+    if artifact["kind"] in _NON_SAAS_KINDS or not artifact["deployable"] and "saas" in (angles or []):
         verdict = "narrow"
         blockers.append(f"Cannot package {artifact['kind']} directly as hosted SaaS; require driver, plugin, or managed API angle.")
 
@@ -1211,7 +1200,7 @@ def evaluate_brief(
         ang_blockers = []
         if ang == "saas" and not artifact["deployable"]:
             score = 3.0
-            why = "Artifact is a library/driver; requires custom frontend application."
+            why = f"Artifact is a {artifact['kind']}; not a standalone deployable SaaS app."
             ang_blockers.append("Not a standalone deployable app")
         elif ang == "plugin" and artifact["kind"] == "plugin":
             score = 9.5

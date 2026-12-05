@@ -1,4 +1,4 @@
-import type { RepoDetail } from "./types";
+import type { RepoDetail, RepoTypeId } from "./types";
 
 export interface LicensePosture {
   level: "safe" | "caution" | "restrictive";
@@ -79,43 +79,79 @@ export function getLicensePosture(kind: string | null | undefined): LicensePostu
   }
 }
 
-export function analyzeSingleRepo(r: RepoDetail): SingleRepoAnalysis {
+function fallbackRepoType(r: RepoDetail): RepoTypeId {
+  const fn = (r.full_name || "").toLowerCase();
+  const desc = (r.description || "").toLowerCase();
+  const topics = (r.topics || []).map((t) => t.toLowerCase());
+  if (
+    fn.includes("awesome") ||
+    topics.includes("awesome") ||
+    topics.includes("awesome-list") ||
+    desc.includes("curated list") ||
+    desc.includes("awesome list")
+  ) {
+    return "knowledge";
+  }
+  if (
+    topics.includes("course") ||
+    topics.includes("tutorial") ||
+    topics.includes("book") ||
+    desc.includes("course") ||
+    desc.includes("tutorial")
+  ) {
+    return "learning";
+  }
+  if (topics.includes("template") || topics.includes("boilerplate") || topics.includes("starter")) {
+    return "app_service";
+  }
+  return "general";
+}
+
+export function analyzeSingleRepo(r: RepoDetail, overrideType?: RepoTypeId): SingleRepoAnalysis {
   const licensePosture = getLicensePosture(r.license_kind);
   const stars = r.stars || 0;
   const forks = r.forks || 0;
   const forkRatioPct = stars > 0 ? parseFloat(((forks / stars) * 100).toFixed(1)) : null;
 
-  const fn = (r.full_name || "").toLowerCase();
-  const desc = (r.description || "").toLowerCase();
+  const repoType: RepoTypeId = overrideType ?? r.repo_type?.id ?? fallbackRepoType(r);
   const topics = (r.topics || []).map((t) => t.toLowerCase());
-  const isAwesomeOrList =
-    fn.includes("awesome") ||
-    topics.includes("awesome") ||
-    topics.includes("awesome-list") ||
-    desc.includes("curated list") ||
-    desc.includes("awesome list");
-  const isCourseOrBook =
-    topics.includes("course") ||
-    topics.includes("tutorial") ||
-    topics.includes("book") ||
-    desc.includes("course") ||
-    desc.includes("tutorial");
-  const isTemplate = topics.includes("template") || topics.includes("boilerplate") || topics.includes("starter");
+  const desc = (r.description || "").toLowerCase();
+  const isTemplate = topics.includes("template") || topics.includes("boilerplate") || topics.includes("starter") || desc.includes("starter kit");
+  const isNonSaaSContent = repoType === "learning" || repoType === "knowledge";
+  const isNonSaaSProduct =
+    repoType === "game" ||
+    repoType === "end_user_app" ||
+    repoType === "browser_extension" ||
+    repoType === "dataset";
 
-  let deploymentSignal = "Standard open-source library";
-  if (isAwesomeOrList) {
-    deploymentSignal = "Curated list / reference repository (not a deployable runtime service) [F1]";
-  } else if (isCourseOrBook) {
-    deploymentSignal = "Educational tutorial / guide (not a deployable service) [F1]";
-  } else if (isTemplate) {
-    deploymentSignal = "Starter template / boilerplate (developer scaffolding, not deployable SaaS) [F1]";
+  let deploymentSignal = "Standard open-source software component";
+  if (repoType === "knowledge") {
+    deploymentSignal = "Curated list / reference knowledge base (not a deployable runtime service) [F1]";
+  } else if (repoType === "learning") {
+    deploymentSignal = "Educational course, book, or guide (not a deployable runtime service) [F1]";
+  } else if (repoType === "dataset") {
+    deploymentSignal = "Dataset / benchmark collection (focus on licensing, evaluation & pipelines) [F1]";
+  } else if (repoType === "game") {
+    deploymentSignal = "Interactive game / game engine (focus on gameplay, assets & modding)";
+  } else if (repoType === "browser_extension") {
+    deploymentSignal = "Browser extension / userscript (runs locally inside the user's browser)";
+  } else if (repoType === "end_user_app") {
+    deploymentSignal = "Desktop or mobile application installed directly by end users";
+  } else if (repoType === "ai_dev_tool") {
+    deploymentSignal = "Developer CLI, editor plugin, or AI agent tool (runs in local/CI workflows)";
+  } else if (repoType === "research") {
+    deploymentSignal = "Research paper implementation / model weights (check compute & reproduction needs)";
+  } else if (repoType === "app_service" && isTemplate) {
+    deploymentSignal = "Starter template / boilerplate (developer scaffolding rather than turnkey service) [F1]";
+  } else if (repoType === "app_service") {
+    deploymentSignal = "Self-hosted web app or backend service (candidate for managed hosting)";
   } else if (forkRatioPct !== null) {
     if (forkRatioPct >= 18) {
-      deploymentSignal = `Very high fork ratio (${forkRatioPct}%): signals active enterprise self-hosting, customization, and deployment workflows.`;
+      deploymentSignal = `Very high fork ratio (${forkRatioPct}%): signals active customization, deployment, or community forks.`;
     } else if (forkRatioPct >= 10) {
-      deploymentSignal = `Healthy fork ratio (${forkRatioPct}%): users frequently clone and adapt this project for production.`;
+      deploymentSignal = `Healthy fork ratio (${forkRatioPct}%): users frequently clone and adapt this project.`;
     } else {
-      deploymentSignal = `Consumer/library fork ratio (${forkRatioPct}%): predominantly imported or consumed as a reference dependency.`;
+      deploymentSignal = `Library/dependency fork ratio (${forkRatioPct}%): predominantly imported or consumed via packages.`;
     }
   }
 
@@ -136,49 +172,96 @@ export function analyzeSingleRepo(r: RepoDetail): SingleRepoAnalysis {
     businessPrecedents.push("external web product");
   }
 
-  // Derive actionable product playbooks
+  // Derive actionable product playbooks tailored to repo type
+  const slug = r.full_name.split("/")[1] || r.full_name;
   const playbooks: ProductPlaybook[] = [];
 
-  if (licensePosture.saasAllowed) {
-    if (isAwesomeOrList || isCourseOrBook) {
+  if (isNonSaaSContent) {
+    playbooks.push({
+      title: "Interactive Directory, Search & Pro Community",
+      type: "vertical",
+      description: `Turn ${slug} into a curated directory, interactive learning companion, or verified resource hub.`,
+      rationale: "Reference and learning repos cannot be hosted as compute SaaS; value comes from curation, UX, and interactivity.",
+    });
+  } else if (repoType === "dataset") {
+    if (licensePosture.saasAllowed) {
       playbooks.push({
-        title: "Productized Directory & Industry Resource Hub",
-        type: "vertical",
-        description: `Turn this curated collection into an interactive directory with verified listings, submission tiers, and sponsor placements.`,
-        rationale: "Reference lists cannot be hosted as compute software; monetize via distribution, sponsorship, and search.",
-      });
-    } else {
-      playbooks.push({
-        title: "Managed Cloud & Multi-Tenant SaaS",
+        title: "Clean Hosted Query API / Vertical Search",
         type: "saas",
-        description: `Package ${r.full_name.split("/")[1]} as a turnkey cloud service with managed auth, automated backups, and team collaboration.`,
-        rationale: `${licensePosture.badge} allows proprietary hosted services. Relieves teams from managing self-hosted infrastructure.`,
+        description: `Clean, index, and expose ${slug} via a fast query API, Explorer UI, or compliance-ready vertical dataset.`,
+        rationale: "Raw datasets are hard to clean and host; buyers pay for normalized schemas, freshness, and fast APIs.",
       });
     }
+  } else if (repoType === "research") {
+    if (licensePosture.saasAllowed) {
+      playbooks.push({
+        title: "Turnkey Inference API & SDK",
+        type: "saas",
+        description: `Wrap ${slug} behind a clean REST/Python SDK that abstracts GPU setup, weights, and batching.`,
+        rationale: "Research repos often require complex CUDA setups; developers pay for zero-setup APIs.",
+      });
+    }
+  } else if (repoType === "browser_extension" || repoType === "end_user_app") {
+    playbooks.push({
+      title: "Pro Sync, Cloud Backup & Team Add-on",
+      type: "extension",
+      description: `Keep the client local-first and monetize cross-device sync, cloud backup, or team sharing around ${slug}.`,
+      rationale: "End-user apps and browser extensions succeed with freemium cloud sync rather than pure server hosting.",
+    });
+  } else if (repoType === "ai_dev_tool") {
+    playbooks.push({
+      title: "Team Governance, Hosted Runner or Marketplace Tool",
+      type: "extension",
+      description: `Package ${slug} with team policy controls, CI/cloud execution, or prebuilt workspace connectors.`,
+      rationale: "Local dev/agent tools expand into team revenue via shared policies, audit trails, and hosted runners.",
+    });
+  } else if (repoType === "game") {
+    playbooks.push({
+      title: "Managed Multiplayer Hosting, Asset Packs & Tooling",
+      type: "services",
+      description: `Offer one-click dedicated server hosting, modding portals, or custom server plugins for ${slug}.`,
+      rationale: "Open-source games monetize around community servers, tooling, and ecosystem services while respecting the license.",
+    });
+  } else if (licensePosture.saasAllowed) {
+    playbooks.push({
+      title: "Managed Cloud & Multi-Tenant SaaS",
+      type: "saas",
+      description: `Package ${slug} as a turnkey cloud service with managed auth, automated backups, and team collaboration.`,
+      rationale: `${licensePosture.badge} allows proprietary hosted services. Relieves teams from managing self-hosted infrastructure.`,
+    });
   }
 
-
-  if (forkRatioPct && forkRatioPct >= 12 && !isAwesomeOrList && !isCourseOrBook) {
+  if (
+    licensePosture.saasAllowed &&
+    forkRatioPct &&
+    forkRatioPct >= 12 &&
+    !isNonSaaSContent &&
+    !isNonSaaSProduct
+  ) {
     playbooks.push({
       title: "Verticalized Turnkey Edition",
       type: "vertical",
-      description: `Tailor ${r.full_name.split("/")[1]} for a specific high-value industry (e.g. Healthcare, Legal, FinTech, DevSecOps) with prebuilt templates and compliance.`,
-      rationale: `High fork volume (${forkRatioPct}%) confirms companies are currently spending engineering hours customizing this themselves.`,
+      description: `Tailor ${slug} for a specific high-value industry (e.g. Healthcare, Legal, FinTech, DevSecOps) with prebuilt templates and compliance.`,
+      rationale: `High fork volume (${forkRatioPct}%) confirms teams spend engineering hours customizing this themselves.`,
     });
   }
 
   if (playbooks.length < 2) {
     playbooks.push({
-      title: "Self-Hosted Implementation & Support SLA",
+      title: isNonSaaSProduct ? "Custom Adaptation & Ecosystem Services" : "Implementation & Support SLA",
       type: "services",
-      description: `Offer enterprise onboarding, bespoke customization, and guaranteed SLA support around ${r.full_name}.`,
-      rationale: "Low-overhead business model requiring no separate proprietary codebase to generate early revenue.",
+      description: `Offer onboarding, bespoke customization, or guaranteed SLA support around ${r.full_name}.`,
+      rationale: "Low-overhead service model requiring no separate proprietary codebase to generate early revenue.",
     });
   }
 
   const risks: string[] = [];
-  if (isAwesomeOrList || isCourseOrBook) {
-    risks.push("Category warning (F1): Repository is reference content/documentation; cannot be deployed directly as standalone SaaS.");
+  if (isNonSaaSContent) {
+    risks.push("Category warning (F1): Repository is educational/reference content; cannot be deployed directly as standalone SaaS.");
+  } else if (repoType === "game" || repoType === "end_user_app" || repoType === "browser_extension") {
+    risks.push(`Distribution posture: ${repoType.replace("_", " ")} software runs on user devices rather than as a pure multi-tenant SaaS backend.`);
+  } else if (repoType === "dataset") {
+    risks.push("Data rights & attribution: Verify dataset licensing separately from code license before commercial use.");
   }
   const readmeLower = (r.readme_excerpt || "").toLowerCase();
   if (

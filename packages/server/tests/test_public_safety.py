@@ -45,9 +45,30 @@ def test_readme_excerpt_cuts_at_a_paragraph_and_links_to_github():
     assert rq.readme_excerpt("x" * 5000)[0] == "x" * rq.README_EXCERPT_CHARS
 
 
-def test_api_serves_an_excerpt_not_the_full_readme(client, db):
+def test_api_serves_an_excerpt_not_the_full_readme(client, db, db_path):
+    import sqlite3
+
+    body_canary = "CANARY_BODY_SECRET_998877"
+    heading_canary = "CANARY_HEADING_SECRET_445566"
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "UPDATE repos SET readme = ? WHERE full_name = 'acme/langchain-agent'",
+        (
+            "# LangChain Agent\nQuick summary.\n\n"
+            + ("filler paragraph text " * 120)
+            + f"\n\n## {heading_canary} API Reference\n{body_canary}\npip install langchain-agent\n",
+        ),
+    )
+    c.commit()
+    c.close()
+
     d = client.get("/api/repos/acme/langchain-agent").json()
     assert "readme" not in d and d["readme_excerpt"] and "readme_truncated" in d
+    assert "repo_type" in d and d["repo_type"]["id"] == "library"
+    serialized = str(d)
+    assert body_canary not in serialized
+    assert heading_canary not in serialized
+    assert all(body_canary not in ev and heading_canary not in ev for ev in d["repo_type"]["evidence"])
     assert rq.repo_detail(db, "acme/langchain-agent")["readme"]  # internal analysis keeps the full text
 
 

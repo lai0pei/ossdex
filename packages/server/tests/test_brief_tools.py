@@ -393,3 +393,125 @@ def test_toolbox_envelope_invariants(custom_db, settings):
         assert out["data_coverage"] in ("complete", "partial", "missing"), f"{name} invalid data_coverage: {out['data_coverage']}"
         assert "sources" in out, f"{name} missing sources"
         assert isinstance(out["sources"], list), f"{name} sources must be a list"
+
+
+@pytest.mark.parametrize(
+    "case,expected_type,expected_kind",
+    [
+        # Research code
+        ({"full_name": "TencentARC/BrushNet", "topics": ["diffusion", "eccv"], "description": '[ECCV 2024] The official implementation of paper "BrushNet"'}, "research", "research_code"),
+        ({"full_name": "lab/gen-weights", "topics": ["pretrained-models"], "description": "Pre-trained weights and NeurIPS 2025 official implementation"}, "research", "model"),
+        ({"full_name": "org/arxiv-impl", "topics": [], "description": "A PyTorch implementation of http://arxiv.org/abs/2401.00001"}, "research", "research_code"),
+        # Datasets
+        ({"full_name": "metmuseum/openaccess", "topics": [], "description": "The Metropolitan Museum of Art's Open Access Initiative", "readme": "Contains CSV files under CC0 public domain."}, "dataset", "dataset"),
+        ({"full_name": "org/eval-bench", "topics": ["benchmark", "dataset"], "description": "Multilingual evaluation dataset"}, "dataset", "dataset"),
+        ({"full_name": "cn/corpus", "topics": [], "description": "开源中文大模型训练语料库与评测数据集"}, "dataset", "dataset"),
+        # Games
+        ({"full_name": "veloren/veloren", "topics": ["voxel", "game", "rpg"], "description": "An open world, open source multiplayer voxel RPG"}, "game", "game"),
+        ({"full_name": "emu/gb-emu", "topics": ["emulator"], "description": "Cycle-accurate Game Boy emulator"}, "game", "game"),
+        ({"full_name": "jp/game-cn", "topics": [], "description": "用 Rust 编写的开源像素风冒险游戏"}, "game", "game"),
+        # Browser extensions
+        ({"full_name": "igrigorik/videospeed", "topics": [], "description": "HTML5 video speed controller (for Google Chrome)"}, "browser_extension", "browser_extension"),
+        ({"full_name": "dev/adguard-script", "topics": ["userscript"], "description": "Clean reader userscript", "readme": "Install from https://addons.mozilla.org/en-US/firefox/addon/x"}, "browser_extension", "browser_extension"),
+        ({"full_name": "cn/tamper-helper", "topics": [], "description": "好用的油猴脚本与浏览器扩展"}, "browser_extension", "browser_extension"),
+        # Learning
+        ({"full_name": "fengdu78/deeplearning_ai_books", "topics": ["deeplearning-ai"], "description": "deeplearning.ai（吴恩达老师的深度学习课程笔记及资源）", "papers": [{"arxiv_id": "1"}]}, "learning", "course"),
+        ({"full_name": "golang-design/under-the-hood", "topics": ["golang", "source-code-study"], "description": "Go: Under The Hood | Go 语言原本"}, "learning", "course"),
+        ({"full_name": "kr/study-kr", "topics": [], "description": "백엔드 개발자 면접 질문 정리 및 튜토리얼 강의"}, "learning", "course"),
+        ({"full_name": "jp/study-jp", "topics": [], "description": "初心者向けのRustプログラミング入門チュートリアル"}, "learning", "course"),
+        # Knowledge & lists
+        ({"full_name": "CombineCommunity/rxswift-to-combine-cheatsheet", "topics": ["rxswift", "combine"], "description": "RxSwift to Apple’s Combine Cheat Sheet"}, "knowledge", "cheatsheet"),
+        ({"full_name": "org/awesome-llm-papers", "topics": ["awesome"], "description": "Curated list of LLM papers", "papers": [{"arxiv_id": str(i)} for i in range(6)]}, "knowledge", "awesome_list"),
+        ({"full_name": "cn/awesome-tools", "topics": [], "description": "开源效率工具导航与实用资料合集"}, "knowledge", "awesome_list"),
+        # AI agents & dev tools
+        ({"full_name": "org/obsidian-mcp-server", "topics": ["mcp-server", "claude-code"], "description": "MCP server for Obsidian notes"}, "ai_dev_tool", "agent_tool"),
+        ({"full_name": "kisielk/errcheck", "topics": ["go", "linter"], "description": "errcheck checks that you checked errors."}, "ai_dev_tool", "cli"),
+        ({"full_name": "org/nvim-telescope", "topics": ["neovim-plugin"], "description": "Fuzzy finder plugin for Neovim"}, "ai_dev_tool", "plugin"),
+        # End-user apps
+        ({"full_name": "signalapp/Signal-iOS", "topics": [], "language": "Swift", "description": "A private messenger for iOS.", "readme": "Download on https://apps.apple.com/us/app/signal-private-messenger/id874139669"}, "end_user_app", "desktop_app"),
+        ({"full_name": "dev/notes-desktop", "topics": ["tauri", "desktop-app"], "description": "Fast local-first desktop app for notes", "readme": "Install with `brew install --cask notes`"}, "end_user_app", "desktop_app"),
+        # Self-hosted apps & templates
+        ({"full_name": "org/open-billing", "topics": ["self-hosted"], "description": "Self-hosted billing platform", "readme": "Run with `docker compose up` at http://localhost:8080"}, "app_service", "app"),
+        ({"full_name": "org/next-saas-starter", "topics": ["starter", "template"], "description": "Production SaaS starter kit and boilerplate"}, "app_service", "template"),
+        # Libraries (positive evidence required!)
+        ({"full_name": "kirevdokimov/Unity-UI-Rounded-Corners", "topics": ["unity", "ui", "shader", "shaderlab"], "description": "These components and shaders allow you to add rounded corners to UI elements."}, "library", "library"),
+        ({"full_name": "pytube/pytube", "topics": ["python", "cli"], "description": "Lightweight, dependency-free Python library and CLI for downloading YouTube videos", "readme": "```bash\npip install pytube\n```"}, "library", "library"),
+        ({"full_name": "olekukonko/tablewriter", "topics": [], "language": "Go", "description": "ASCII table in golang", "readme": "```bash\ngo get github.com/olekukonko/tablewriter\n```"}, "library", "library"),
+        ({"full_name": "acme/cool-framework", "topics": ["web-framework"], "description": "Async web framework for Rust", "readme": "```toml\n[dependencies]\ncool = \"1.0\"\n```"}, "library", "framework"),
+        # Must-not-match / disambiguation traps -> general or specific non-false-positive
+        ({"full_name": "cn/ssl-cert-tool", "topics": [], "description": "自动化申请与续期免费 SSL 证书的工具"}, "general", "unknown"),
+        ({"full_name": "cn/feishu-sdk", "topics": ["sdk"], "description": "飞书开放平台非官方 Go SDK 与小红书签名辅助", "readme": "```bash\ngo get github.com/cn/feishu-sdk\n```"}, "library", "sdk"),
+        ({"full_name": "infra/docker-only-runner", "topics": [], "description": "Batch job runner", "readme": "```bash\ndocker pull infra/docker-only-runner\ndocker run infra/docker-only-runner\n```"}, "general", "unknown"),
+        ({"full_name": "misc/empty-repo", "topics": [], "description": "Miscellaneous utilities"}, "general", "unknown"),
+    ],
+)
+def test_repo_type_classifier_matrix_and_traps(case, expected_type, expected_kind, db_path):
+    import sqlite3
+
+    from ossdex_server.repo_types import classify_repo_type
+
+    got = classify_repo_type(case)
+    assert got["id"] == expected_type, f"{case['full_name']} -> {got}"
+    if expected_type == "general":
+        assert got["confidence"] == 0.3 and got["evidence"] == []
+    else:
+        assert got["confidence"] >= 0.7 and len(got["evidence"]) >= 1
+
+    # Verify classify_artifact stays consistent with classify_repo_type
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "INSERT OR REPLACE INTO repos(ghr_id, full_name, url, language, description, topics, "
+        "license, stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(9001, ?, ?, ?, ?, ?, 'MIT', 500, 20, 'ok', '2026-10-25', '2025-01-01', ?)",
+        (
+            case["full_name"],
+            f"https://github.com/{case['full_name']}",
+            case.get("language"),
+            case.get("description"),
+            json.dumps(case.get("topics") or []),
+            case.get("readme"),
+        ),
+    )
+    if case.get("papers"):
+        for p in case["papers"]:
+            c.execute("INSERT OR IGNORE INTO papers(arxiv_id, title) VALUES (?, ?)", (p["arxiv_id"], "Title"))
+            c.execute("INSERT OR IGNORE INTO repo_papers(ghr_id, arxiv_id) VALUES (9001, ?)", (p["arxiv_id"],))
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        art = bt.classify_artifact(rdb, case["full_name"])
+        assert art["repo_type"]["id"] == expected_type
+        assert art["kind"] == expected_kind
+        assert art["deployable"] is (expected_type == "app_service" and expected_kind == "app")
+    finally:
+        rdb.close()
+
+
+def test_non_saas_kinds_propagate_to_forks_saas_base_and_evaluate_brief(db_path):
+    import sqlite3
+
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(9100, 'indie/voxel-game', 'https://github.com/indie/voxel-game', 'Rust', "
+        "'Open source voxel RPG game', '[\"game\", \"voxel\"]', 'MIT', 4000, 400, 'ok', "
+        "'2026-10-25', '2024-01-01', '# Voxel Game\nA fun open source RPG.')"
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        sb = bt.saas_base_eval(rdb, "indie/voxel-game")
+        assert sb["recommended_shape"] == "none"
+        assert any("game" in b for b in sb["blockers"])
+
+        ev = bt.evaluate_brief(rdb, "indie/voxel-game", angles=["saas"])
+        assert ev["verdict"] == "narrow"
+        assert ev["angles"][0]["score"] == 3.0
+        assert "game" in ev["angles"][0]["why"]
+    finally:
+        rdb.close()

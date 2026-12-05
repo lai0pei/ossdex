@@ -4530,6 +4530,7 @@ mark {
    MCP Prompt Library & Interactive Selector
    ============================================================ */
 
+.prompt-library-box,
 .prompt-library-section {
   display: flex;
   flex-direction: column;
@@ -4539,6 +4540,229 @@ mark {
   background: var(--panel-subtle);
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+.prompt-library-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prompt-library-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.repo-type-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.repo-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.repo-type-chip strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.repo-type-chip:hover {
+  border-color: var(--accent);
+}
+
+.repo-type-chip.overridden {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.repo-type-chip.overridden strong {
+  color: var(--accent);
+}
+
+.repo-type-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
+.repo-type-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 61;
+  width: 245px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.repo-type-menu-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.repo-type-evidence {
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.repo-type-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.repo-type-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.repo-type-option:hover {
+  background: var(--panel-subtle);
+}
+
+.repo-type-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.repo-type-reset {
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 8px 4px;
+  text-align: left;
+}
+
+.repo-type-reset:hover {
+  text-decoration: underline;
+}
+
+.prompt-chip-sep {
+  width: 1px;
+  height: 18px;
+  align-self: center;
+  background: var(--line-strong);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.prompt-chip--general {
+  border-style: dashed;
+}
+
+.more-prompts-fold {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.more-prompts-fold > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.more-prompts-fold > summary:hover {
+  color: var(--text);
+}
+
+.more-prompts-groups {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.more-prompts-group {
+  display: grid;
+  gap: 4px;
+}
+
+.more-prompts-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.more-prompts-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.brief-collapse-wrap {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-subtle);
+}
+
+.brief-collapse-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.brief-collapse-summary:hover {
+  color: var(--text);
+}
+
+.brief-collapse-wrap[open] > .product-brief-box {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 10px 10px;
 }
 
 .prompt-library-title {
