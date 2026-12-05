@@ -16,7 +16,7 @@ import { useDelayedFlag } from "./loading";
 import RepoList from "./RepoList";
 import GuideModal from "./GuideModal";
 import TrendingView from "./TrendingView";
-import { serialize, useListState, type ListState } from "./state";
+import { MAX_WITHIN, MAX_WITHIN_LEN, serialize, useListState, type ListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
@@ -117,6 +117,7 @@ export default function App() {
   listParams.set("page_size", String(PAGE_SIZE));
   const facetParams = new URLSearchParams(api);
   facetParams.delete("q");
+  facetParams.delete("within");
   facetParams.delete("readme");
   facetParams.delete("sort");
 
@@ -136,7 +137,10 @@ export default function App() {
     enabled: !inTrending,
   });
   const openRepo = useCallback((repo: string) => update({ repo }, false), [update]);
-  const searchBusy = useDelayedFlag(!inTrending && repos.isFetching && state.q.trim() !== "", 250);
+  const searchBusy = useDelayedFlag(
+    !inTrending && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
+    250,
+  );
   const toggleReadme = () => {
     const patch: Partial<ListState> = { readme: !state.readme };
     if (query !== pushed.current) {
@@ -170,11 +174,43 @@ export default function App() {
               ref={searchRef}
               className="search"
               type="search"
-              placeholder={state.readme ? "Search names and READMEs…" : "Search by name — owner/repo…"}
+              placeholder={
+                state.within.length > 0
+                  ? "Search within these results…"
+                  : state.readme
+                    ? "Search names and READMEs — Enter to keep a keyword"
+                    : "Search by name — Enter to keep a keyword"
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") searchRef.current?.blur();
+                if (e.key === "Escape") {
+                  searchRef.current?.blur();
+                  return;
+                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  const text = query.trim();
+                  if (!text) return;
+                  e.preventDefault();
+                  const dup = state.within.some((k) => k.toLowerCase() === text.toLowerCase());
+                  if (dup) {
+                    pushed.current = "";
+                    setQuery("");
+                    update({ q: "", view: "list" });
+                  } else if (state.within.length < MAX_WITHIN && text.length <= MAX_WITHIN_LEN) {
+                    pushed.current = "";
+                    setQuery("");
+                    update({ within: [...state.within, text], q: "", view: "list" });
+                  } else {
+                    pushed.current = query;
+                    update({ q: query, view: "list" });
+                  }
+                  return;
+                }
+                if (e.key === "Backspace" && !e.repeat && query === "" && state.within.length > 0) {
+                  e.preventDefault();
+                  update({ within: state.within.slice(0, -1) });
+                }
               }}
             />
             <button
@@ -192,12 +228,22 @@ export default function App() {
               <IconFileText size={12} />
               <span className="search-readme-label">README</span>
             </button>
-            {query ? (
+            {query || state.within.length > 0 ? (
               <button
                 type="button"
                 className="search-clear"
-                onClick={() => { setQuery(""); pushed.current = ""; update({ q: "" }); searchRef.current?.focus(); }}
-                aria-label="Clear search"
+                onClick={() => {
+                  if (query) {
+                    setQuery("");
+                    pushed.current = "";
+                    update({ q: "" });
+                  } else {
+                    update({ within: [] });
+                  }
+                  searchRef.current?.focus();
+                }}
+                aria-label={query ? "Clear search" : "Clear refined keywords"}
+                title={query ? "Clear search text" : "Clear all search keywords"}
               >
                 <IconX size={13} />
               </button>

@@ -42,6 +42,8 @@ export const SORTS: [string, string][] = [
   ["forks", "Most forks"],
 ];
 
+const GAIN_PRESETS = [10, 50, 100, 500];
+
 const GAIN_WINDOWS: [string, string, string][] = [
   ["1", "Day", "1d (daily)"],
   ["7", "Week", "7d (weekly)"],
@@ -269,13 +271,21 @@ function RangeField(props: {
   onChange: (min: string, max: string) => void;
 }) {
   const { label, min, max } = props;
+  const hasValue = Boolean(min || max);
   const commit = (lo: string, hi: string) => {
     if (lo && hi && Number(lo) > Number(hi)) [lo, hi] = [hi, lo];
     props.onChange(lo, hi);
   };
   return (
     <div className="adv-field">
-      <span className="adv-label">{label}</span>
+      <div className="adv-field-head">
+        <span className="adv-label">{label}</span>
+        {hasValue && (
+          <button type="button" className="adv-field-clear" onClick={() => props.onChange("", "")}>
+            Clear
+          </button>
+        )}
+      </div>
       <div className="adv-range">
         <CountInput value={min} placeholder="Min" label={`Minimum ${label.toLowerCase()}`} onCommit={(v) => commit(v, max)} />
         <span className="adv-dash" aria-hidden="true">–</span>
@@ -305,7 +315,14 @@ function RangeField(props: {
 function DateField(props: { label: string; value: string; onChange: (v: string) => void; quick: [string, number][] }) {
   return (
     <div className="adv-field">
-      <span className="adv-label">{props.label}</span>
+      <div className="adv-field-head">
+        <span className="adv-label">{props.label}</span>
+        {props.value && (
+          <button type="button" className="adv-field-clear" onClick={() => props.onChange("")}>
+            Clear
+          </button>
+        )}
+      </div>
       <input
         type="date"
         className="adv-input"
@@ -382,156 +399,196 @@ function AdvancedPanel(props: {
           </button>
         </div>
 
-        <div className="adv-grid">
-          <div className="adv-col">
-            <fieldset className="adv-section">
-              <legend>Quality</legend>
-              <Toggle
-                label="Has a README"
-                hint="Skip repos with no documentation"
-                checked={s.with_readme}
-                onChange={(with_readme) => onChange({ with_readme })}
-              />
-              <Toggle
-                label="Cites a research paper"
-                hint="README links to an arXiv paper"
-                checked={s.mentions_paper}
-                onChange={(mentions_paper) => onChange({ mentions_paper })}
-              />
-              {props.unlicensedKept && (
+        <div className="adv-body">
+          <div className="adv-grid">
+            <div className="adv-col">
+              <section className="adv-section" aria-label="Quality">
+                <h3 className="adv-legend">Quality</h3>
                 <Toggle
-                  label="Licensed only"
-                  hint="Hide repos with no license"
-                  checked={s.licensed_only}
-                  onChange={(licensed_only) => onChange({ licensed_only })}
+                  label="Has a README"
+                  hint="Skip repos with no documentation"
+                  checked={s.with_readme}
+                  onChange={(with_readme) => onChange({ with_readme })}
                 />
-              )}
-            </fieldset>
-
-            <fieldset className="adv-section">
-              <legend><IconShieldCheck size={12} /> License</legend>
-              <div className="license-kind-list">
-                {LICENSE_KINDS.map((k) => {
-                  const checked = s.license_kinds.includes(k.id);
-                  return (
-                    <button
-                      key={k.id}
-                      type="button"
-                      title={k.hint}
-                      className={`license-kind-btn ${checked ? "active" : ""}`}
-                      aria-pressed={checked}
-                      onClick={() => toggleLicenseKind(k.id)}
-                    >
-                      <div className="kind-header">
-                        <span className="kind-title">{k.label}</span>
-                        {checked && <span className="kind-check">✓</span>}
-                      </div>
-                      <span className="kind-hint">{k.hint}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {facets?.licenses && facets.licenses.length > 0 && (
-                <FacetMenu
-                  title="Specific licenses"
-                  items={facets.licenses}
-                  selected={s.licenses}
-                  onChange={(licenses) => onChange({ licenses })}
+                <Toggle
+                  label="Cites a research paper"
+                  hint="README links to an arXiv paper"
+                  checked={s.mentions_paper}
+                  onChange={(mentions_paper) => onChange({ mentions_paper })}
                 />
-              )}
-            </fieldset>
-          </div>
-
-          <div className="adv-col adv-col--narrow-label">
-            <fieldset className="adv-section">
-              <legend>Popularity</legend>
-              <RangeField
-                label="Stars"
-                min={s.min_stars}
-                max={s.max_stars}
-                presets={[100, 1000, 10000, 50000]}
-                onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
-              />
-              <RangeField
-                label="Forks"
-                min={s.min_forks}
-                max={s.max_forks}
-                onChange={(min_forks, max_forks) => onChange({ min_forks, max_forks })}
-              />
-            </fieldset>
-
-            <fieldset className="adv-section">
-              <legend>Momentum</legend>
-              <Toggle
-                label="Trended on GitHub"
-                hint={trendedHint}
-                checked={s.trended}
-                onChange={(trended) => onChange({ trended })}
-              />
-              <div className="adv-field">
-                <span className="adv-label">Gained</span>
-                <div className="adv-gain-row">
-                  <CountInput
-                    value={s.min_gain}
-                    placeholder="50"
-                    label="Minimum stars gained"
-                    onCommit={(min_gain) => onChange({ min_gain })}
+                {props.unlicensedKept && (
+                  <Toggle
+                    label="Licensed only"
+                    hint="Hide repos with no license"
+                    checked={s.licensed_only}
+                    onChange={(licensed_only) => onChange({ licensed_only })}
                   />
-                  <span className="adv-unit">stars in</span>
-                  <div className="segmented" role="radiogroup" aria-label="Gain window">
-                    {GAIN_WINDOWS.map(([days, label]) => (
+                )}
+              </section>
+
+              <section className="adv-section" aria-label="License">
+                <h3 className="adv-legend"><IconShieldCheck size={12} /> License</h3>
+                <div className="license-kind-list">
+                  {LICENSE_KINDS.map((k) => {
+                    const checked = s.license_kinds.includes(k.id);
+                    return (
                       <button
-                        key={days}
+                        key={k.id}
                         type="button"
-                        role="radio"
-                        aria-checked={s.gain_days === days}
-                        className={`seg-btn ${s.gain_days === days ? "active" : ""}`}
-                        onClick={() => onChange({ gain_days: days })}
+                        title={k.hint}
+                        className={`license-kind-btn ${checked ? "active" : ""}`}
+                        aria-pressed={checked}
+                        onClick={() => toggleLicenseKind(k.id)}
                       >
-                        {label}
+                        <div className="kind-header">
+                          <span className="kind-title">{k.label}</span>
+                          {checked && <span className="kind-check">✓</span>}
+                        </div>
+                        <span className="kind-hint">{k.hint}</span>
                       </button>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
-                <span className="adv-hint">Rising repos. Needs a few days of star history.</span>
-              </div>
-            </fieldset>
-          </div>
+                {facets?.licenses && facets.licenses.length > 0 && (
+                  <FacetMenu
+                    title="Specific licenses"
+                    items={facets.licenses}
+                    selected={s.licenses}
+                    onChange={(licenses) => onChange({ licenses })}
+                  />
+                )}
+              </section>
+            </div>
 
-          <div className="adv-col">
-            <fieldset className="adv-section">
-              <legend>Activity</legend>
-              <DateField
-                label="Updated after"
-                value={s.pushed_after}
-                quick={[["30 days", 30], ["6 months", 182], ["1 year", 365]]}
-                onChange={(pushed_after) => onChange({ pushed_after })}
-              />
-              <DateField
-                label="Created after"
-                value={s.created_after}
-                quick={[["90 days", 90], ["1 year", 365], ["3 years", 1095]]}
-                onChange={(created_after) => onChange({ created_after })}
-              />
-              <DateField
-                label="Not updated since"
-                value={s.pushed_before}
-                quick={[["1 year", 365], ["2 years", 730]]}
-                onChange={(pushed_before) => onChange({ pushed_before })}
-              />
-            </fieldset>
-
-            {facets?.money && facets.money.length > 0 && (
-              <fieldset className="adv-section">
-                <legend><IconSparkles size={12} /> Business signals</legend>
-                <FacetMenu
-                  title="Business signals"
-                  items={facets.money}
-                  selected={s.money}
-                  onChange={(money) => onChange({ money })}
+            <div className="adv-col">
+              <section className="adv-section" aria-label="Popularity">
+                <h3 className="adv-legend">Popularity</h3>
+                <RangeField
+                  label="Stars"
+                  min={s.min_stars}
+                  max={s.max_stars}
+                  presets={[100, 1000, 10000, 50000]}
+                  onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
                 />
-              </fieldset>
-            )}
+                <RangeField
+                  label="Forks"
+                  min={s.min_forks}
+                  max={s.max_forks}
+                  onChange={(min_forks, max_forks) => onChange({ min_forks, max_forks })}
+                />
+              </section>
+
+              <section className="adv-section" aria-label="Momentum">
+                <h3 className="adv-legend">Momentum</h3>
+                <Toggle
+                  label="Trended on GitHub"
+                  hint={trendedHint}
+                  checked={s.trended}
+                  onChange={(trended) => onChange({ trended })}
+                />
+                <div className="adv-field">
+                  <div className="adv-field-head">
+                    <span className="adv-label">Star gain</span>
+                    {s.min_gain && (
+                      <button type="button" className="adv-field-clear" onClick={() => onChange({ min_gain: "" })}>
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="adv-gain-row">
+                    <CountInput
+                      value={s.min_gain}
+                      placeholder="Min"
+                      label="Minimum stars gained"
+                      onCommit={(min_gain) => onChange({ min_gain })}
+                    />
+                    <span className="adv-unit">stars in</span>
+                    <div
+                      className={`segmented ${s.min_gain ? "" : "segmented--muted"}`}
+                      role="radiogroup"
+                      aria-label="Gain window"
+                    >
+                      {GAIN_WINDOWS.map(([days, label]) => (
+                        <button
+                          key={days}
+                          type="button"
+                          role="radio"
+                          aria-checked={s.gain_days === days}
+                          className={`seg-btn ${s.gain_days === days ? "active" : ""}`}
+                          onClick={() => onChange({ gain_days: days })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="preset-grid">
+                    {GAIN_PRESETS.map((p) => {
+                      const on = s.min_gain === String(p);
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`preset-btn ${on ? "active" : ""}`}
+                          onClick={() => onChange({ min_gain: on ? "" : String(p) })}
+                        >
+                          +{p}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="adv-hint">Rising repos — needs a few days of star history.</span>
+                </div>
+              </section>
+            </div>
+
+            <div className="adv-col">
+              <section className="adv-section" aria-label="Activity">
+                <h3 className="adv-legend">Activity</h3>
+                <DateField
+                  label="Updated after"
+                  value={s.pushed_after}
+                  quick={[["Last 30d", 30], ["Last 6m", 182], ["Last 1y", 365]]}
+                  onChange={(pushed_after) =>
+                    onChange(
+                      pushed_after && s.pushed_before && pushed_after >= s.pushed_before
+                        ? { pushed_after, pushed_before: "" }
+                        : { pushed_after },
+                    )
+                  }
+                />
+                <DateField
+                  label="Created after"
+                  value={s.created_after}
+                  quick={[["Last 90d", 90], ["Last 1y", 365], ["Last 3y", 1095]]}
+                  onChange={(created_after) => onChange({ created_after })}
+                />
+                <DateField
+                  label="Not updated since"
+                  value={s.pushed_before}
+                  quick={[["1y+ ago", 365], ["2y+ ago", 730]]}
+                  onChange={(pushed_before) =>
+                    onChange(
+                      pushed_before && s.pushed_after && pushed_before <= s.pushed_after
+                        ? { pushed_before, pushed_after: "" }
+                        : { pushed_before },
+                    )
+                  }
+                />
+              </section>
+
+              {facets?.money && facets.money.length > 0 && (
+                <section className="adv-section" aria-label="Business signals">
+                  <h3 className="adv-legend"><IconSparkles size={12} /> Business signals</h3>
+                  <FacetMenu
+                    title="Business signals"
+                    items={facets.money}
+                    selected={s.money}
+                    onChange={(money) => onChange({ money })}
+                  />
+                </section>
+              )}
+            </div>
           </div>
         </div>
 
@@ -542,6 +599,7 @@ function AdvancedPanel(props: {
             disabled={props.activeCount === 0}
             onClick={() => onChange({
               min_stars: "", max_stars: "", min_forks: "", max_forks: "", min_gain: "", trended: false,
+              ...(s.sort.startsWith("gain_") ? {} : { gain_days: DEFAULTS.gain_days }),
               pushed_after: "", pushed_before: "", created_after: "",
               with_readme: false, mentions_paper: false, licensed_only: false,
               money: [], licenses: [], license_kinds: [],
@@ -602,8 +660,8 @@ export default function Filters(props: {
   const count = advancedCount(s);
   const isShowingSaved = showingSaved(s, savedRepos);
   const inTrending = s.view === "trending";
-  const searching = s.q.trim() !== "";
-  const currentSort = s.sort || (searching ? "relevance" : "stars");
+  const searching = s.q.trim() !== "" || s.within.length > 0;
+  const currentSort = (s.sort === "relevance" && !searching ? "" : s.sort) || (searching ? "relevance" : "stars");
   const toggleOpen = (id: Exclude<OpenPopover, null>) => setOpen((cur) => (cur === id ? null : id));
 
   return (
@@ -741,7 +799,14 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
   const hasForks = Boolean(s.min_forks || s.max_forks);
   const gainWindow = GAIN_WINDOWS.find(([d]) => d === s.gain_days)?.[2] ?? "1d (daily)";
 
-  const chips: { key: string; kind: ChipKind; label: string; dot?: string; clear: () => void }[] = [
+  const chips: { key: string; kind: ChipKind; label: string; title?: string; dot?: string; clear: () => void }[] = [
+    ...s.within.map((kw, idx) => ({
+      key: `within-${idx}-${kw}`,
+      kind: "other" as const,
+      label: `"${kw}" ›`,
+      title: `Narrowed by "${kw}" (name or README) — click to remove`,
+      clear: () => onChange({ within: s.within.filter((_, i) => i !== idx) }),
+    })),
     ...(s.readme && s.q.trim() !== ""
       ? [{ key: "search-readme", kind: "other" as const, label: "Searching READMEs", clear: () => onChange({ readme: false }) }]
       : []),
@@ -831,7 +896,7 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
   return (
     <div className="active-chips-row" aria-label="Active filters">
       {chips.map((c) => (
-        <button key={c.key} className={`chip on chip--${c.kind}`} onClick={c.clear}>
+        <button key={c.key} className={`chip on chip--${c.kind}`} title={c.title} onClick={c.clear}>
           {c.dot && <span className="lang-dot" style={{ backgroundColor: c.dot }} />}
           <span>{c.label}</span>
           <span className="chip-x">×</span>
@@ -840,7 +905,14 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
       <button
         type="button"
         className="reset-btn"
-        onClick={() => onChange({ ...DEFAULTS, q: s.q, sort: s.sort, repo: s.repo })}
+        onClick={() =>
+          onChange({
+            ...DEFAULTS,
+            q: s.q,
+            sort: !s.q.trim() && s.sort === "relevance" ? "" : s.sort,
+            repo: s.repo,
+          })
+        }
       >
         <IconReset size={12} />
         <span>Clear all</span>

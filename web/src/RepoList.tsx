@@ -58,7 +58,7 @@ function highlightSnippetRange(text: string, q: string): [number, number][] {
   const words = q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
   if (words.length === 0) return [];
   const filtered = words.filter((w) => w.length > 1 && !SNIPPET_STOPWORDS.has(w));
-  const terms = [...new Set(filtered.length > 0 ? filtered : words)].slice(0, 8);
+  const terms = [...new Set(filtered.length > 0 ? filtered : words)].slice(0, 16);
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const exact = terms.slice().sort((a, b) => b.length - a.length).map(esc);
   const ranges = mergeRanges(text, new RegExp(`\\b(?:${exact.join("|")})\\w*`, "gi"));
@@ -184,7 +184,7 @@ export function RepoRow(props: {
   const { r, s, win, onChange, onToggleSaved } = props;
   const indexed = props.indexed ?? true;
   const blocked = props.loading ?? props.stale;
-  const hq = props.highlightQuery ?? s.q;
+  const hq = props.highlightQuery ?? [s.q, ...s.within].filter((x) => x.trim()).join(" ");
   const ref = useRef<HTMLLIElement>(null);
   const owner = r.full_name.includes("/") ? r.full_name.split("/", 2)[0] : "";
   const gain = props.gainOverride !== undefined ? props.gainOverride : gainOf(r, win);
@@ -411,9 +411,10 @@ export default function RepoList(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [data?.items, focusIdx, onChange, props.loading, s.repo]);
 
-  const searching = s.q.trim() !== "";
+  const hasQuery = s.q.trim() !== "";
+  const searching = hasQuery || s.within.length > 0;
   const pages = data ? Math.max(1, Math.ceil(data.total / props.pageSize)) : 1;
-  const currentSort = s.sort || (searching ? "relevance" : "stars");
+  const currentSort = (s.sort === "relevance" && !searching ? "" : s.sort) || (searching ? "relevance" : "stars");
   const win = gainWindow(s);
   const showHead = !(data && data.items.length === 0);
 
@@ -421,7 +422,7 @@ export default function RepoList(props: {
     !props.retrying && props.loading && elapsed >= 1.5
       ? elapsed >= 6
         ? "Still working — taking longer than usual…"
-        : s.readme && searching
+        : (s.readme && hasQuery) || s.within.length > 0
           ? "Searching READMEs…"
           : currentSort.startsWith("gain_") || Boolean(s.min_gain)
             ? "Ranking by star gain…"
@@ -536,7 +537,7 @@ export default function RepoList(props: {
                 <IconSearch size={24} />
               </div>
               <div>No repositories match your filters{searching ? " or search query" : ""}.</div>
-              {searching && !s.readme && (
+              {hasQuery && !s.readme && (
                 <button
                   type="button"
                   className="btn empty-readme-btn"

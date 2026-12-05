@@ -116,14 +116,27 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
         }
 
     @get("/api/repos")
-    def repos(f: Filters, q: Annotated[str, Query(max_length=200)] = "", readme: bool = False, sort: str = "",
-              page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)) -> dict:
-        sort = sort or ("relevance" if q.strip() else "stars")
+    def repos(
+        f: Filters,
+        q: Annotated[str, Query(max_length=200)] = "",
+        within: Annotated[list[str], Query(max_length=8)] = [],  # noqa: B006 (FastAPI copies defaults)
+        readme: bool = False,
+        sort: str = "",
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+    ) -> dict:
+        if any(len(w) > 100 for w in within):
+            raise HTTPException(422, "each within keyword must be at most 100 characters")
+        within_clean = [w.strip() for w in within if w.strip()]
+        has_query = bool(q.strip() or within_clean)
+        sort = sort or ("relevance" if has_query else "stars")
         if sort not in rq.SORTS:
             raise HTTPException(422, f"sort must be one of {rq.SORTS}")
-        if not q.strip():
+        if not has_query:
             return rq.list_repos(db, f, "stars" if sort == "relevance" else sort, page, page_size)
-        hits, total = search_page(db, q, f, readme=readme, sort=sort, page=page, page_size=page_size)
+        hits, total = search_page(
+            db, q, f, within=within_clean, readme=readme, sort=sort, page=page, page_size=page_size,
+        )
         page_items = rq.enrich_dtos(db, hits)
         return {"items": page_items, "total": total, "mode": "search"}
 

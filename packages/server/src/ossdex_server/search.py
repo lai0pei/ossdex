@@ -38,6 +38,7 @@ def query_terms(q: str) -> list[str]:
 
 
 MAX_LEXICAL_TERMS = 8  # a long query (find_similar sends a repo's whole description + topics)
+MAX_WITHIN = 8  # maximum chained refine-search keywords
 
 
 def _lexical(db: ReadDb, terms: list[str], allowed: set[int] | None) -> list[tuple[int, float, str]]:
@@ -474,17 +475,75 @@ def _center_snippet(
     return excerpt
 
 
+def _refine_within(
+    db: ReadDb,
+    within: list[str],
+    allowed: set[int],
+) -> tuple[set[int], set[int], list[tuple[set[int], list[str]]]]:
+    """Narrow `allowed` sequentially by each locked keyword (name substring OR README whole words).
+    Returns `(matched_ids, used_readme_ids, readme_steps)` without mutating `allowed`."""
+    keywords = [k.strip() for k in within if k and k.strip()][:MAX_WITHIN]
+    current = set(allowed)
+    used_readme: set[int] = set()
+    readme_steps: list[tuple[set[int], list[str]]] = []
+    for kw in keywords:
+        if not current:
+            break
+        name_terms = kw.lower().split()
+        name_hits = {r["ghr_id"] for r in _name_match_rows(db, name_terms) if r["ghr_id"] in current}
+        remaining = current - name_hits
+        readme_terms = query_terms(kw)
+        if remaining and readme_terms:
+            readme_only = set(_readme_match(db, readme_terms, remaining, rank=False)[0])
+        else:
+            readme_only = set()
+        current = name_hits | readme_only
+        if readme_only:
+            used_readme |= readme_only
+            readme_steps.append((readme_only, readme_terms))
+    used_readme &= current
+    return current, used_readme, readme_steps
+
+
+def refine_ids(db: ReadDb, within: list[str], allowed: set[int]) -> set[int]:
+    """Narrow `allowed` sequentially by each locked keyword (matching repo name or README)."""
+    return _refine_within(db, within, allowed)[0]
+
+
 def _readme_snippets(
     db: ReadDb,
     readme_page_ids: list[int],
     best_chunks: dict[int, int],
     terms: list[str],
+    *,
+    per_repo_terms: dict[int, list[str]] | None = None,
 ) -> dict[int, str]:
-    """Match-centered README excerpts for the README-only repos on the current page."""
+    """Match-centered README excerpts for README-matched repos on the current page."""
     if not readme_page_ids:
         return {}
-    terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
-    exact_pat, fuzzy_pat = _term_patterns(terms)
+    default_terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
+    pat_cache: dict[
+        tuple[str, ...],
+        tuple[re.Pattern[str] | None, re.Pattern[str] | None, list[re.Pattern[str]], list[re.Pattern[str]]],
+    ] = {}
+
+    def _patterns_for(gid: int):
+        raw = per_repo_terms.get(gid) if per_repo_terms is not None else None
+        clean = list(dict.fromkeys(raw))[:MAX_LEXICAL_TERMS] if raw else default_terms
+        key = tuple(clean)
+        cached = pat_cache.get(key)
+        if cached is None:
+            exact_pat, fuzzy_pat = _term_patterns(clean)
+            term_pats = [re.compile(rf"\b{re.escape(t)}", re.IGNORECASE) for t in clean]
+            stem_pats = [
+                re.compile(rf"\b{re.escape(t[: max(3, len(t) - 2)])}", re.IGNORECASE)
+                for t in clean
+                if len(t) >= 4
+            ]
+            cached = (exact_pat, fuzzy_pat, term_pats, stem_pats)
+            pat_cache[key] = cached
+        return cached
+
     out: dict[int, str] = {}
 
     known_pairs = [(g, best_chunks[g]) for g in readme_page_ids if g in best_chunks]
@@ -498,6 +557,7 @@ def _readme_snippets(
         for g, cid in known_pairs:
             row = by_id.get(cid)
             if row is not None:
+                exact_pat, fuzzy_pat, _, _ = _patterns_for(g)
                 snip = _center_snippet(row["text"], row["heading"], exact_pat, fuzzy_pat)
                 if snip:
                     out[g] = snip
@@ -505,12 +565,6 @@ def _readme_snippets(
     missing = [g for g in readme_page_ids if g not in best_chunks]
     if missing:
         marks = ",".join("?" * len(missing))
-        term_pats = [re.compile(rf"\b{re.escape(t)}", re.IGNORECASE) for t in terms]
-        stem_pats = [
-            re.compile(rf"\b{re.escape(t[: max(3, len(t) - 2)])}", re.IGNORECASE)
-            for t in terms
-            if len(t) >= 4
-        ]
         by_repo: dict[int, list] = {}
         for r in db.query(
             f"SELECT id, ghr_id, heading, text FROM chunks "
@@ -522,12 +576,13 @@ def _readme_snippets(
             chunks = by_repo.get(g)
             if not chunks:
                 continue
+            exact_pat, fuzzy_pat, term_pats, stem_pats = _patterns_for(g)
 
-            def _chunk_score(row) -> tuple[int, int]:
+            def _chunk_score(row, _tp=term_pats, _sp=stem_pats) -> tuple[int, int]:
                 body = row["text"].split("\n", 1)[1] if "\n" in row["text"] else row["text"]
                 hay = f"{row['heading'] or ''}\n{body}"
-                exact_hits = sum(1 for p in term_pats if p.search(hay))
-                stem_hits = sum(1 for p in stem_pats if p.search(hay))
+                exact_hits = sum(1 for p in _tp if p.search(hay))
+                stem_hits = sum(1 for p in _sp if p.search(hay))
                 return (exact_hits, stem_hits)
 
             chosen = max(chunks, key=_chunk_score)
@@ -543,16 +598,58 @@ def search_page(
     q: str,
     filters: RepoFilters | None = None,
     *,
+    within: list[str] | None = None,
     readme: bool = False,
     sort: str = "relevance",
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[dict], int]:
-    """Return `(page_dtos, total)` for name search, optionally extended with README matches."""
+    """Return `(page_dtos, total)` for name search, optionally narrowed by `within` and/or READMEs."""
     f = filters or RepoFilters()
     allowed = matching_ids(db, f)
     if not allowed:
         return [], 0
+
+    chips = [k.strip() for k in (within or []) if k and k.strip()][:MAX_WITHIN]
+    used_readme: set[int] = set()
+    readme_steps: list[tuple[set[int], list[str]]] = []
+    if chips:
+        allowed, used_readme, readme_steps = _refine_within(db, chips, allowed)
+        if not allowed:
+            return [], 0
+
+    def _chip_terms_for(gid: int) -> list[str]:
+        found: list[str] = []
+        for step_ids, step_terms in readme_steps:
+            if gid in step_ids:
+                found.extend(step_terms)
+        return list(dict.fromkeys(found))[:MAX_LEXICAL_TERMS]
+
+    q_clean = q.strip()
+    if not q_clean:
+        if not chips:
+            return [], 0
+        total = len(allowed)
+        base_ids = sorted(allowed)
+        if sort == "relevance":
+            by_stars = _sort_ids_covering(db, base_ids, "stars")
+            ordered_ids = [g for g in by_stars if g not in used_readme] + [g for g in by_stars if g in used_readme]
+        else:
+            ordered_ids = _sort_ids_covering(db, base_ids, sort)
+        start = max(page - 1, 0) * page_size
+        page_ids = ordered_ids[start:start + page_size]
+        dtos = dtos_for_ids(db, page_ids, f)
+        readme_page_ids = [g for g in page_ids if g in used_readme]
+        per_repo = {g: _chip_terms_for(g) for g in readme_page_ids}
+        snippets = _readme_snippets(db, readme_page_ids, {}, [], per_repo_terms=per_repo) if readme_page_ids else {}
+        return [
+            dto | {
+                "why": ["readme"] if dto["ghr_id"] in used_readme else ["name"],
+                "snippet": snippets.get(dto["ghr_id"]),
+            }
+            for dto in dtos
+        ], total
+
     name_ids = _rank_name_ids(db, q, f, allowed=allowed)
     name_set = set(name_ids)
     terms: list[str] = []
@@ -570,11 +667,29 @@ def search_page(
     start = max(page - 1, 0) * page_size
     page_ids = ordered_ids[start:start + page_size]
     dtos = dtos_for_ids(db, page_ids, f)
-    readme_page_ids = [g for g in page_ids if g not in name_set]
-    snippets = _readme_snippets(db, readme_page_ids, best_chunks, terms) if readme_page_ids else {}
+    readme_page_ids = [g for g in page_ids if g not in name_set or g in used_readme]
+    if readme_page_ids:
+        if used_readme:
+            per_repo = {
+                g: (list(dict.fromkeys(terms + _chip_terms_for(g)))[:MAX_LEXICAL_TERMS]
+                    if g not in name_set else _chip_terms_for(g))
+                for g in readme_page_ids
+            }
+            q_best = {g: cid for g, cid in best_chunks.items() if g not in name_set}
+            snippets = _readme_snippets(db, readme_page_ids, q_best, terms, per_repo_terms=per_repo)
+        else:
+            snippets = _readme_snippets(db, readme_page_ids, best_chunks, terms)
+    else:
+        snippets = {}
+
+    def _row_why(gid: int) -> list[str]:
+        if gid in name_set:
+            return ["name", "readme"] if gid in used_readme else ["name"]
+        return ["readme"]
+
     return [
         dto | {
-            "why": ["name"] if dto["ghr_id"] in name_set else ["readme"],
+            "why": _row_why(dto["ghr_id"]),
             "snippet": snippets.get(dto["ghr_id"]),
         }
         for dto in dtos
@@ -597,6 +712,7 @@ __all__ = [
     "fts_query",
     "query_terms",
     "readme_sections",
+    "refine_ids",
     "search",
     "search_names",
     "search_names_page",

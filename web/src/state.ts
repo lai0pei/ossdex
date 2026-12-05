@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import type { TrendingKind, TrendingSince } from "./types";
 
+export const MAX_WITHIN = 8;
+export const MAX_WITHIN_LEN = 100;
+
 /** All list filters live in the URL so a view can be bookmarked. */
 export interface ListState {
   view: "list" | "trending";
   tsince: TrendingSince;
   tkind: TrendingKind;
   q: string;
+  within: string[]; // locked search keywords narrowed sequentially (name or README)
   readme: boolean; // also match keywords inside READMEs (opt-in)
   sort: string;
   page: number;
@@ -38,6 +42,7 @@ export const DEFAULTS: ListState = {
   tsince: "daily",
   tkind: "repos",
   q: "",
+  within: [],
   readme: false,
   sort: "",
   page: 1,
@@ -64,14 +69,16 @@ export const DEFAULTS: ListState = {
   repo: "",
 };
 
-const LISTS = ["languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money"] as const;
+const LISTS = ["within", "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money"] as const;
 const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended"] as const;
 
 export function parse(search: string): ListState {
   const p = new URLSearchParams(search);
   const s: ListState = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
-    if ((LISTS as readonly string[]).includes(k)) {
+    if (k === "within") {
+      s.within = p.getAll("within").map((x) => x.trim()).filter(Boolean).slice(0, MAX_WITHIN);
+    } else if ((LISTS as readonly string[]).includes(k)) {
       (s as unknown as Record<string, string[]>)[k] = p.getAll(k);
     } else if ((BOOLS as readonly string[]).includes(k)) {
       if (p.has(k)) (s as unknown as Record<string, boolean>)[k] = p.get(k) === "1";

@@ -91,6 +91,7 @@ export function fetchFacetValues(
 ) {
   const params = serialize(state, false);
   params.delete("q");
+  params.delete("within");
   params.delete("readme");
   params.delete("sort");
   params.set("kind", kind);
@@ -119,6 +120,7 @@ export function useFacetValues(
     ? (() => {
         const p = serialize(state, false);
         p.delete("q");
+        p.delete("within");
         p.delete("readme");
         p.delete("sort");
         return p.toString();

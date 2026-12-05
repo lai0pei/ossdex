@@ -70,6 +70,63 @@ def test_repos_search_mode(client):
     assert with_flag == plain and with_flag["mode"] == "list"
 
 
+def test_repos_within_refine_search_and_validation(client, db_path):
+    import sqlite3
+
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(701, 'org/split-docs', 'https://github.com/org/split-docs', 'Python', 'Split docs', "
+        "'[\"docs\"]', 'MIT', 600, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 0, 'Part 1', 'org/split-docs › Part 1\nSupports zephyr protocol.', 'h1')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 1, 'Part 2', 'org/split-docs › Part 2\nBuilt for solstice clusters.', 'h2')"
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(702, 'org/one-word', 'https://github.com/org/one-word', 'Python', 'One word', "
+        "'[\"docs\"]', 'MIT', 700, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (702, 'readme', 0, 'Intro', 'org/one-word › Intro\nOnly mentions zephyr here.', 'h3')"
+    )
+    c.commit()
+    c.close()
+
+    r1 = client.get("/api/repos", params={"within": ["zephyr"]}).json()
+    assert r1["mode"] == "search" and r1["total"] == 2
+
+    r2 = client.get("/api/repos", params={"within": ["zephyr", "solstice"]}).json()
+    assert r2["mode"] == "search" and r2["total"] == 1
+    assert [i["full_name"] for i in r2["items"]] == ["org/split-docs"]
+
+    r3 = client.get("/api/repos", params={"within": ["zephyr"], "q": "solstice", "readme": "true"}).json()
+    assert r3["mode"] == "search" and r3["total"] == 1
+    assert [i["full_name"] for i in r3["items"]] == ["org/split-docs"]
+
+    # Name + README across chips
+    mixed = client.get("/api/repos", params={"within": ["acme", "goroutines"]}).json()
+    assert mixed["mode"] == "search" and mixed["total"] == 1
+    assert [i["full_name"] for i in mixed["items"]] == ["acme/golang-api"]
+    assert mixed["items"][0]["why"] == ["readme"] and "goroutines" in mixed["items"][0]["snippet"].lower()
+
+    # Blank within with empty q falls through to list mode
+    blank = client.get("/api/repos", params={"within": ["   "]}).json()
+    assert blank["mode"] == "list"
+
+    # Validation limits: max 8 keywords, each <= 100 chars
+    assert client.get("/api/repos", params={"within": [f"k{i}" for i in range(9)]}).status_code == 422
+    assert client.get("/api/repos", params={"within": ["a" * 101]}).status_code == 422
+
+
 def test_pagination_and_names_filter(client):
     r = client.get("/api/repos", params={"page_size": 2, "page": 2}).json()
     assert len(r["items"]) == 2 and r["total"] == 6

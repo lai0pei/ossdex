@@ -5,6 +5,7 @@ from ossdex_server.search import (
     fts_query,
     query_terms,
     readme_sections,
+    refine_ids,
     search,
     search_names,
     search_names_page,
@@ -412,3 +413,134 @@ def test_search_page_readme_filters_and_hostile_queries(db, q):
     assert filtered == [] and total == 0
     py_hits, py_total = search_page(db, "langchain", rq.RepoFilters(languages=["python"]), readme=True)
     assert py_total == 2 and set(names(py_hits)) == {"acme/langchain-agent", "acme/rag-kit"}
+
+
+def test_refine_search_chains_keywords_across_readme_and_name(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(701, 'org/split-docs', 'https://github.com/org/split-docs', 'Python', 'Split docs', "
+        "'[\"docs\"]', 'MIT', 600, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 0, 'Part 1', 'org/split-docs › Part 1\nSupports zephyr protocol.', 'h1')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (701, 'readme', 1, 'Part 2', 'org/split-docs › Part 2\nBuilt for solstice clusters.', 'h2')"
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(702, 'org/one-word', 'https://github.com/org/one-word', 'Python', 'One word', "
+        "'[\"docs\"]', 'MIT', 700, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (702, 'readme', 0, 'Intro', 'org/one-word › Intro\nOnly mentions zephyr here.', 'h3')"
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        items1, total1 = search_page(rdb, "", within=["zephyr"])
+        assert total1 == 2 and {i["ghr_id"] for i in items1} == {701, 702}
+        assert all(i["why"] == ["readme"] and i["snippet"] for i in items1)
+
+        items2, total2 = search_page(rdb, "", within=["zephyr", "solstice"])
+        assert total2 == 1 and [i["ghr_id"] for i in items2] == [701]
+        assert items2[0]["why"] == ["readme"] and items2[0]["snippet"]
+
+        # Live q + within with readme=True vs readme=False
+        items3, total3 = search_page(rdb, "solstice", within=["zephyr"], readme=True)
+        assert total3 == 1 and [i["ghr_id"] for i in items3] == [701]
+        assert items3[0]["why"] == ["readme"] and "solstice" in items3[0]["snippet"].lower()
+        assert search_page(rdb, "solstice", within=["zephyr"], readme=False) == ([], 0)
+
+        # Repo whose name matches k1 and whose README matches k2
+        mixed, mixed_total = search_page(rdb, "", within=["split-docs", "solstice"])
+        assert mixed_total == 1 and [i["ghr_id"] for i in mixed] == [701]
+        assert mixed[0]["why"] == ["readme"] and "solstice" in mixed[0]["snippet"].lower()
+
+        acme_go, acme_total = search_page(rdb, "", within=["acme", "goroutines"])
+        assert acme_total == 1 and names(acme_go) == ["acme/golang-api"]
+        assert acme_go[0]["why"] == ["readme"] and "goroutines" in acme_go[0]["snippet"].lower()
+
+        # Live name query inside a README-matched chip keeps README snippet and reports both why tags
+        live_name, live_total = search_page(rdb, "acme", within=["goroutines"], readme=False)
+        assert live_total == 1 and names(live_name) == ["acme/golang-api"]
+        assert live_name[0]["why"] == ["name", "readme"]
+        assert live_name[0]["snippet"] and "goroutines" in live_name[0]["snippet"].lower()
+
+        # Unknown word yields empty
+        assert search_page(rdb, "", within=["zephyr", "nonexistentxyz"]) == ([], 0)
+    finally:
+        rdb.close()
+
+
+def test_refine_search_relevance_ranks_name_before_readme_and_honours_explicit_sort(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(730, 'small/nebula', 'https://github.com/small/nebula', 'Go', 'Small name match', "
+        "'[]', 'MIT', 200, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (730, 'readme', 0, 'Intro', 'small/nebula › Intro\nUnrelated readme text.', 'h730')"
+    )
+    c.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(731, 'big/engine', 'https://github.com/big/engine', 'Go', 'Big README match', "
+        "'[]', 'MIT', 20000, 500, 'ok', '2026-10-25', '2025-01-01', 'stub')"
+    )
+    c.execute(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) "
+        "VALUES (731, 'readme', 0, 'Overview', 'big/engine › Overview\nRuns on nebula runtime.', 'h731')"
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        rel, total = search_page(rdb, "", within=["nebula"], sort="relevance")
+        assert total == 2 and names(rel) == ["small/nebula", "big/engine"]
+        # Pure name match has no misleading README badge or unrelated README snippet
+        assert rel[0]["why"] == ["name"] and rel[0]["snippet"] is None
+        assert rel[1]["why"] == ["readme"] and rel[1]["snippet"] and "nebula" in rel[1]["snippet"].lower()
+
+        by_stars, total_s = search_page(rdb, "", within=["nebula"], sort="stars")
+        assert total_s == 2 and names(by_stars) == ["big/engine", "small/nebula"]
+    finally:
+        rdb.close()
+
+
+def test_refine_ids_edge_cases_and_immutability(db):
+    allowed = rq.matching_ids(db, rq.RepoFilters())
+    snapshot = set(allowed)
+    assert refine_ids(db, ["---"], allowed) == set()
+    assert refine_ids(db, ["!!!"], allowed) == set()
+    assert refine_ids(db, ["   "], allowed) == snapshot
+    assert allowed == snapshot  # caller's set was not mutated
+
+    # Punctuation-only and blank within in search_page never raise
+    assert search_page(db, "", within=["---"]) == ([], 0)
+    assert search_page(db, "", within=["   "]) == ([], 0)
+
+    # Slashes and hyphens stay intact for name matching
+    items, total = search_page(db, "", within=["acme/rag-kit"])
+    assert total == 1 and names(items) == ["acme/rag-kit"]
+    assert items[0]["why"] == ["name"] and items[0]["snippet"] is None
