@@ -39,6 +39,9 @@ export default function App() {
     }
   });
   const [showGuide, setShowGuide] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const composingRef = useRef(false);
+  const justComposedAtRef = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -70,13 +73,13 @@ export default function App() {
     }
   }, [state.q]);
   useEffect(() => {
-    if (query === pushed.current) return;
+    if (composing || query === pushed.current) return;
     const t = setTimeout(() => {
       pushed.current = query;
       update(query.trim() ? { q: query, view: "list" } : { q: query });
     }, 300);
     return () => clearTimeout(t);
-  }, [query, update]);
+  }, [query, composing, update]);
 
   // Global keyboard shortcut: '/' or Cmd/Ctrl+K focuses search, Esc closes inspector if open
   useEffect(() => {
@@ -183,16 +186,32 @@ export default function App() {
               }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+                setComposing(true);
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                justComposedAtRef.current = Date.now();
+                setComposing(false);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   searchRef.current?.blur();
                   return;
                 }
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (
+                  e.key === "Enter" &&
+                  !e.nativeEvent.isComposing &&
+                  !composingRef.current &&
+                  e.nativeEvent.keyCode !== 229 &&
+                  Date.now() - justComposedAtRef.current > 80
+                ) {
                   const text = query.trim();
                   if (!text) return;
                   e.preventDefault();
-                  const dup = state.within.some((k) => k.toLowerCase() === text.toLowerCase());
+                  const normText = text.normalize("NFKC").toLowerCase();
+                  const dup = state.within.some((k) => k.normalize("NFKC").toLowerCase() === normText);
                   if (dup) {
                     pushed.current = "";
                     setQuery("");
@@ -207,7 +226,14 @@ export default function App() {
                   }
                   return;
                 }
-                if (e.key === "Backspace" && !e.repeat && query === "" && state.within.length > 0) {
+                if (
+                  e.key === "Backspace" &&
+                  !e.repeat &&
+                  !e.nativeEvent.isComposing &&
+                  !composingRef.current &&
+                  query === "" &&
+                  state.within.length > 0
+                ) {
                   e.preventDefault();
                   update({ within: state.within.slice(0, -1) });
                 }
@@ -220,8 +246,8 @@ export default function App() {
               aria-label="Search READMEs"
               title={
                 state.readme
-                  ? "Searching names and READMEs (click to search names only)"
-                  : "Also match words inside READMEs (slower, whole words)"
+                  ? "Searching names and READMEs (click to turn off README search)"
+                  : "Also match keywords inside READMEs"
               }
               onClick={toggleReadme}
             >

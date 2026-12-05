@@ -30,6 +30,41 @@ const SNIPPET_STOPWORDS = new Set([
   "repositories",
 ]);
 
+const UNSPACED_CHAR_RE =
+  /[\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{2fa1f}\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]/u;
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const ASCII_ONLY_RE = /^[\x00-\x7f]+$/;
+
+function escRegex(t: string): string {
+  return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function foldDiacritics(s: string): string {
+  return s.normalize("NFKC").normalize("NFD").replace(/\p{Mn}+/gu, "").toLowerCase();
+}
+
+/** Split query text into script-aware tokens (e.g. "AI工具" -> ["ai", "工具"], keeping 1-char CJK). */
+function tokenizeHighlightTerms(q: string): string[] {
+  const runs = q.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_\p{Mn}\p{Mc}]+/gu) ?? [];
+  const out: string[] = [];
+  for (const run of runs) {
+    let cur = "";
+    let curUnspaced: boolean | null = null;
+    for (const ch of run) {
+      const isUnspaced = UNSPACED_CHAR_RE.test(ch);
+      if (curUnspaced !== null && isUnspaced !== curUnspaced) {
+        if (cur) out.push(cur);
+        cur = ch;
+      } else {
+        cur += ch;
+      }
+      curUnspaced = isUnspaced;
+    }
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
 function mergeRanges(text: string, re: RegExp): [number, number][] {
   const ranges: [number, number][] = [];
   for (const m of text.matchAll(re)) {
@@ -45,27 +80,85 @@ function mergeRanges(text: string, re: RegExp): [number, number][] {
   return ranges;
 }
 
+/** Diacritic-insensitive highlight fallback, mapping folded offsets back to original UTF-16 indices. */
+function foldedRanges(text: string, terms: string[], wordStart: boolean): [number, number][] {
+  const foldedTerms = [...new Set(terms.map(foldDiacritics).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (foldedTerms.length === 0) return [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let folded = "";
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!;
+    const chLen = cp > 0xffff ? 2 : 1;
+    const ch = text.slice(i, i + chLen);
+    const f = foldDiacritics(ch);
+    for (let j = 0; j < f.length; j++) {
+      folded += f[j];
+      starts.push(i);
+      ends.push(i + chLen);
+    }
+    i += chLen;
+  }
+  if (!folded) return [];
+  const pattern = wordStart
+    ? `(?<![\\p{L}\\p{N}_])(?:${foldedTerms.map(escRegex).join("|")})[\\p{L}\\p{N}_]*`
+    : `(?:${foldedTerms.map(escRegex).join("|")})`;
+  const out: [number, number][] = [];
+  for (const m of folded.matchAll(new RegExp(pattern, "giu"))) {
+    if (m.index == null || m[0].length === 0) continue;
+    const s = starts[m.index];
+    let e = ends[m.index + m[0].length - 1];
+    while (e < text.length && /\p{Mn}/u.test(text[e])) e++;
+    if (out.length && s <= out[out.length - 1][1]) {
+      out[out.length - 1][1] = Math.max(out[out.length - 1][1], e);
+    } else {
+      out.push([s, e]);
+    }
+  }
+  return out;
+}
+
 function highlightRange(text: string, q: string): [number, number][] {
-  const terms = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const norm = q.normalize("NFKC").trim().toLowerCase();
+  const terms = norm.split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
-  const escaped = [...new Set(terms)]
-    .sort((a, b) => b.length - a.length)
-    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return mergeRanges(text, new RegExp(escaped.join("|"), "gi"));
+  const escaped = [...new Set(terms)].sort((a, b) => b.length - a.length).map(escRegex);
+  const direct = mergeRanges(text, new RegExp(escaped.join("|"), "giu"));
+  if (direct.length > 0 || !NON_ASCII_RE.test(norm)) return direct;
+  return foldedRanges(text, terms, false);
 }
 
 function highlightSnippetRange(text: string, q: string): [number, number][] {
-  const words = q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const words = tokenizeHighlightTerms(q);
   if (words.length === 0) return [];
-  const filtered = words.filter((w) => w.length > 1 && !SNIPPET_STOPWORDS.has(w));
+  const filtered = words.filter((w) => !SNIPPET_STOPWORDS.has(w) && (w.length > 1 || UNSPACED_CHAR_RE.test(w)));
   const terms = [...new Set(filtered.length > 0 ? filtered : words)].slice(0, 16);
-  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const exact = terms.slice().sort((a, b) => b.length - a.length).map(esc);
-  const ranges = mergeRanges(text, new RegExp(`\\b(?:${exact.join("|")})\\w*`, "gi"));
+  const unspaced = terms.filter((t) => UNSPACED_CHAR_RE.test(t)).sort((a, b) => b.length - a.length);
+  const spaced = terms.filter((t) => !UNSPACED_CHAR_RE.test(t)).sort((a, b) => b.length - a.length);
+
+  const parts: string[] = [];
+  if (unspaced.length > 0) parts.push(`(?:${unspaced.map(escRegex).join("|")})`);
+  if (spaced.length > 0) {
+    parts.push(`(?<![\\p{L}\\p{N}_])(?:${spaced.map(escRegex).join("|")})[\\p{L}\\p{N}_\\p{Mn}\\p{Mc}]*`);
+  }
+  const ranges = parts.length > 0 ? mergeRanges(text, new RegExp(parts.join("|"), "giu")) : [];
   if (ranges.length > 0) return ranges;
-  const stems = [...new Set(terms.filter((t) => t.length >= 4).map((t) => t.slice(0, Math.max(3, t.length - 2))))];
+
+  if (spaced.length > 0) {
+    const folded = foldedRanges(text, spaced, true);
+    if (folded.length > 0) return folded;
+  }
+
+  const stems = [
+    ...new Set(
+      spaced
+        .filter((t) => ASCII_ONLY_RE.test(t) && t.length >= 4)
+        .map((t) => t.slice(0, Math.max(3, t.length - 2))),
+    ),
+  ];
   if (stems.length === 0) return [];
-  const stemEsc = stems.sort((a, b) => b.length - a.length).map(esc);
+  const stemEsc = stems.sort((a, b) => b.length - a.length).map(escRegex);
   return mergeRanges(text, new RegExp(`\\b(?:${stemEsc.join("|")})\\w*`, "gi"));
 }
 
@@ -191,6 +284,8 @@ export function RepoRow(props: {
   const ghUrl = r.url || `https://github.com/${r.full_name}`;
   const isReadme = Boolean(r.why?.includes("readme"));
   const desc = isReadme && r.snippet ? r.description : (r.description || r.snippet);
+  const highlightDesc = Boolean(desc && hq.trim() && (r.why?.includes("description") || NON_ASCII_RE.test(hq)));
+  const descRanges = highlightDesc && desc ? highlightSnippetRange(desc, hq) : [];
   const snippetRanges = isReadme && r.snippet && hq.trim() ? highlightSnippetRange(r.snippet, hq) : [];
   const open = () => {
     if (indexed && !blocked) onChange({ repo: r.full_name }, false);
@@ -251,7 +346,11 @@ export function RepoRow(props: {
               </span>
             )}
           </div>
-          {desc && <p className="rt-desc" title={desc}>{desc}</p>}
+          {desc && (
+            <p className="rt-desc" title={desc}>
+              {descRanges.length > 0 ? renderSlice(desc, descRanges, 0, desc.length) : desc}
+            </p>
+          )}
           {isReadme && r.snippet && (
             <p className="rt-snippet" title={r.snippet}>
               {renderSlice(r.snippet, snippetRanges, 0, r.snippet.length)}

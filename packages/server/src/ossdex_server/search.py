@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
 from .db import VISIBLE, ReadDb
 from .repo_query import (
@@ -25,15 +26,59 @@ STOPWORDS = frozenset(
 )
 
 
+# Scripts without word spaces (plus Hangul for agglutinative particle suffixes):
+# CJK Unified Ideographs, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar.
+_UNSPACED_CLASS = (
+    r"\u3040-\u30ff\u31f0-\u31ff"
+    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    r"\U00020000-\U0002fa1f"
+    r"\uac00-\ud7af\u1100-\u11ff\u3130-\u318f"
+    r"\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f"
+)
+_UNSPACED_RE = re.compile(f"[{_UNSPACED_CLASS}]")
+# Keep unspaced script runs separate from spaced-script word runs (preserving Indic vowel signs).
+_TOKEN_RE = re.compile(
+    rf"[{_UNSPACED_CLASS}]+|(?:[^\W{_UNSPACED_CLASS}]|[\u0300-\u036f\u0900-\u0d7f])+"
+)
+# Split mixed non-ASCII name/description queries on whitespace and script boundaries while keeping
+# hyphens/slashes/dots inside ASCII runs (e.g. "AI工具" -> ["ai", "工具"], "acme/rag-kit" intact).
+_MIXED_NAME_RE = re.compile(rf"[{_UNSPACED_CLASS}]+|[^{_UNSPACED_CLASS}\s]+")
+_CJK_PUNCT_BREAK = frozenset("。！？，、；：")
+
+
+def _has_unspaced(text: str) -> bool:
+    return bool(_UNSPACED_RE.search(text))
+
+
+def _normalize_query(q: str) -> str:
+    return unicodedata.normalize("NFKC", q)
+
+
+def _fold_diacritics(text: str) -> str:
+    nfd = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn").casefold()
+
+
+def _tokenize_query(q: str) -> list[str]:
+    norm = _normalize_query(q).lower()
+    return _TOKEN_RE.findall(norm)
+
+
+def _single_term_pattern(term: str) -> re.Pattern[str]:
+    if _has_unspaced(term):
+        return re.compile(re.escape(term), re.IGNORECASE)
+    return re.compile(rf"\b{re.escape(term)}", re.IGNORECASE)
+
+
 def fts_query(q: str) -> str | None:
     """Quote every word so user text can't break FTS5 syntax; OR them together."""
-    terms = re.findall(r"\w+", q)
+    terms = _tokenize_query(q)
     return " OR ".join(f'"{t}"' for t in terms) if terms else None
 
 
 def query_terms(q: str) -> list[str]:
-    words = re.findall(r"\w+", q.lower())
-    terms = [w for w in words if w not in STOPWORDS and len(w) > 1]
+    words = _tokenize_query(q)
+    terms = [w for w in words if w not in STOPWORDS and (len(w) > 1 or _has_unspaced(w))]
     return terms or words
 
 
@@ -50,33 +95,51 @@ def _lexical(db: ReadDb, terms: list[str], allowed: set[int] | None) -> list[tup
     terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
     if not terms:
         return []
-    patterns = [(t, re.compile(rf"\b{re.escape(t)}", re.IGNORECASE)) for t in terms]
+    prepared = []
+    for t in terms:
+        unspaced = _has_unspaced(t)
+        folded = t if (t.isascii() or unspaced) else _fold_diacritics(t)
+        pat = _single_term_pattern(folded)
+        prepared.append((t, folded, unspaced, pat))
+    need_fold = any(not t.isascii() and not unspaced for t, _, unspaced, _ in prepared)
+
     conds, params = [], []
-    if all(t.isascii() for t in terms):  # SQLite's lower() is ASCII-only: don't prefilter otherwise
+    if all(t.isascii() for t in terms):  # SQLite's lower() is ASCII-only
         for t in terms:
             conds.append("instr(lower(full_name), ?) > 0 OR instr(lower(description), ?) > 0 "
                          "OR instr(lower(topics), ?) > 0 OR lower(language) = ?")
             params += [t, t, t, t]
+    elif all(_has_unspaced(t) for t in terms):  # caseless scripts: direct instr() prefilter
+        for t in terms:
+            conds.append("instr(full_name, ?) > 0 OR instr(COALESCE(description, ''), ?) > 0 "
+                         "OR instr(COALESCE(topics, ''), ?) > 0")
+            params += [t, t, t]
     where = f" AND ({' OR '.join(conds)})" if conds else ""
     out = []
     for r in db.query("SELECT ghr_id, full_name, description, topics, language FROM repos "
                       f"WHERE {VISIBLE}{where}", params):
         if allowed is not None and r["ghr_id"] not in allowed:
             continue
-        name = r["full_name"].lower()
-        desc = (r["description"] or "").lower()
-        topics_raw = (r["topics"] or "").lower()
+        name = _fold_diacritics(r["full_name"]) if need_fold else r["full_name"].lower()
+        raw_desc = r["description"] or ""
+        desc = _fold_diacritics(raw_desc) if need_fold else raw_desc.lower()
+        raw_topics = r["topics"] or ""
+        topics_raw = _fold_diacritics(raw_topics) if need_fold else raw_topics.lower()
         topics: set[str] | None = None
         lang = (r["language"] or "").lower()
         score, reason = 0.0, ""
-        for t, pat in patterns:
-            if t in topics_raw:
+        for t, folded, unspaced, pat in prepared:
+            if folded in topics_raw:
                 if topics is None:
                     try:
-                        topics = {x.lower() for x in json.loads(r["topics"] or "[]") if isinstance(x, str)}
+                        topics = {
+                            (_fold_diacritics(x) if need_fold else x.lower())
+                            for x in json.loads(raw_topics or "[]")
+                            if isinstance(x, str)
+                        }
                     except ValueError:
                         topics = set()
-                if t in topics or any(t in x for x in topics if len(t) > 3):
+                if folded in topics or any(folded in x for x in topics if len(folded) > 3 or unspaced):
                     score += 3
                     reason = reason or "topic"
             if pat.search(name):
@@ -91,6 +154,57 @@ def _lexical(db: ReadDb, terms: list[str], allowed: set[int] | None) -> list[tup
             out.append((r["ghr_id"], score, reason))
     out.sort(key=lambda x: (-x[1], x[0]))
     return out[:CANDIDATES]
+
+
+def _unspaced_chunk_hits(
+    db: ReadDb,
+    term: str,
+    allowed: set[int] | None,
+    *,
+    readme_only: bool = True,
+) -> tuple[set[int], dict[int, tuple[int, str]]]:
+    """Find chunks containing an unspaced-script substring (Chinese/Japanese/Korean/Thai/...).
+    Uses the `chunks_repo` index when `allowed` is small; otherwise scans `chunks` directly.
+    Returns `(matched_ghr_ids, {ghr_id: (best_chunk_id, kind)})` preferring heading matches."""
+    kind_sql = "kind = 'readme' AND " if readme_only else ""
+    hits: set[int] = set()
+    best: dict[int, tuple[int, str]] = {}
+    heading_matched: set[int] = set()
+
+    def _consume(rows) -> None:
+        for r in rows:
+            cid, gid, kind, heading = r[0], r[1], r[2], r[3]
+            if allowed is not None and gid not in allowed:
+                continue
+            hits.add(gid)
+            in_heading = bool(heading and term in heading)
+            if gid not in best or (in_heading and gid not in heading_matched):
+                best[gid] = (cid, kind)
+                if in_heading:
+                    heading_matched.add(gid)
+
+    if allowed is not None and len(allowed) <= 1000:
+        ids = sorted(allowed)
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            marks = ",".join("?" * len(part))
+            _consume(
+                db.query(
+                    f"SELECT id, ghr_id, kind, heading FROM chunks "
+                    f"WHERE ghr_id IN ({marks}) AND {kind_sql}"
+                    "(instr(text, ?) > 0 OR instr(COALESCE(heading, ''), ?) > 0)",
+                    [*part, term, term],
+                )
+            )
+    else:
+        _consume(
+            db.query(
+                f"SELECT id, ghr_id, kind, heading FROM chunks "
+                f"WHERE {kind_sql}(instr(text, ?) > 0 OR instr(COALESCE(heading, ''), ?) > 0)",
+                (term, term),
+            )
+        )
+    return hits, best
 
 
 def search(
@@ -111,7 +225,13 @@ def search(
     # chunk-level candidate lists -> {chunk key: (ghr_id, kind)}
     chunk_info: dict[str, tuple[int, str]] = {}
     bm25_keys: list[str] = []
-    match = fts_query(" ".join(terms))
+    fts_terms = [t for t in terms if not _has_unspaced(t)]
+    unspaced_terms = sorted(
+        list(dict.fromkeys(t for t in terms if _has_unspaced(t)))[:MAX_LEXICAL_TERMS],
+        key=len,
+        reverse=True,
+    )
+    match = fts_query(" ".join(fts_terms))
     if match:
         if has_filters:
             rows = db.query(
@@ -133,9 +253,33 @@ def search(
                 bm25_keys.append(key)
         bm25_keys = bm25_keys[:100]
 
+    unspaced_keys: list[str] = []
+    if unspaced_terms:
+        repo_term_hits: dict[int, int] = {}
+        repo_chunk: dict[int, tuple[int, str]] = {}
+        for t in unspaced_terms:
+            hits, best = _unspaced_chunk_hits(db, t, allowed, readme_only=False)
+            for gid in hits:
+                repo_term_hits[gid] = repo_term_hits.get(gid, 0) + 1
+                prev = repo_chunk.get(gid)
+                cand = best[gid]
+                if prev is None or (prev[1] != "readme" and cand[1] == "readme"):
+                    repo_chunk[gid] = cand
+        if repo_term_hits:
+            stars = _stars_for_ids(db, list(repo_term_hits))
+            ranked_gids = sorted(
+                repo_term_hits,
+                key=lambda g: (-repo_term_hits[g], -stars.get(g, 0), g),
+            )[:100]
+            for gid in ranked_gids:
+                cid, kind = repo_chunk[gid]
+                key = f"c{cid}"
+                chunk_info[key] = (gid, kind)
+                unspaced_keys.append(key)
+
     scores: dict[str, float] = {}
     via: dict[str, set[str]] = {}
-    for name, keys in (("keyword", bm25_keys),):
+    for name, keys in (("keyword", bm25_keys), ("keyword", unspaced_keys)):
         for rank, key in enumerate(keys, start=1):
             scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
             via.setdefault(key, set()).add(name)
@@ -187,8 +331,8 @@ def readme_sections(db: ReadDb, ghr_id: int, query: str, n: int = 3) -> list[dic
                       "ORDER BY ord", (ghr_id,))
     if not chunks:
         return []
-    terms = set(query_terms(query))
-    ranked = sorted(chunks, key=lambda c: -sum(t in c["text"].lower() for t in terms))
+    terms = {_fold_diacritics(t) for t in query_terms(query)}
+    ranked = sorted(chunks, key=lambda c: -sum(t in _fold_diacritics(c["text"]) for t in terms))
     return [{"heading": c["heading"], "text": c["text"]} for c in ranked[:n]]
 
 
@@ -207,14 +351,68 @@ def similar(db: ReadDb, full_name: str, filters: RepoFilters | None = None,
     return {"repos": hits[:limit], "note": "matched by keywords in the description and topics"}
 
 
+def _non_ascii_terms(q: str) -> list[str]:
+    """Split a non-ASCII query on whitespace and unspaced-script boundaries while keeping
+    hyphens/slashes inside Latin runs (e.g. 'AI工具' -> ['ai', '工具'])."""
+    return _MIXED_NAME_RE.findall(_normalize_query(q).lower())
+
+
 def _name_match_rows(db: ReadDb, terms: list[str]) -> list:
     """Candidate `(ghr_id, name)` pairs matching every whitespace-separated term in `lower(full_name)`.
     Uses the `repos_full_name` covering index so wide README columns are never touched."""
     if all(t.isascii() for t in terms):
         conds = " AND ".join("instr(lower(full_name), ?) > 0" for _ in terms)
         return db.query(f"SELECT ghr_id, lower(full_name) AS name FROM repos WHERE {conds}", terms)
-    rows = db.query("SELECT ghr_id, lower(full_name) AS name FROM repos")
-    return [r for r in rows if all(t in r["name"] for t in terms)]
+    folded = [_fold_diacritics(t) for t in terms]
+    rows = db.query("SELECT ghr_id, full_name AS name FROM repos")
+    return [
+        {"ghr_id": r["ghr_id"], "name": r["name"].lower()}
+        for r in rows
+        if all(t in _fold_diacritics(r["name"]) for t in folded)
+    ]
+
+
+def _non_ascii_name_or_desc_rows(
+    db: ReadDb,
+    q: str,
+    allowed: set[int],
+) -> tuple[list[dict], set[int]]:
+    """For queries with non-ASCII characters (Chinese/Japanese/Korean/Cyrillic/Arabic/accented...),
+    GitHub `owner/repo` names are ASCII-only so matching `description` too lets default search find
+    matching repos without toggling README. Returns `(rows, desc_only_ids)`."""
+    terms = _non_ascii_terms(q)
+    if not terms or not allowed:
+        return [], set()
+    folded = [_fold_diacritics(t) for t in terms]
+    unspaced = sorted((t for t in terms if _has_unspaced(t)), key=len, reverse=True)
+    if unspaced:
+        anchor = unspaced[0]
+        raw = db.query(
+            f"SELECT ghr_id, full_name, description FROM repos "
+            f"WHERE {VISIBLE} AND (instr(COALESCE(description, ''), ?) > 0 OR instr(full_name, ?) > 0)",
+            (anchor, anchor),
+        )
+    else:
+        raw = db.query(f"SELECT ghr_id, full_name, description FROM repos WHERE {VISIBLE}")
+    rows: list[dict] = []
+    desc_only: set[int] = set()
+    for r in raw:
+        gid = r["ghr_id"]
+        if gid not in allowed:
+            continue
+        name_l = r["full_name"].lower()
+        name_f = _fold_diacritics(name_l)
+        if all(t in name_f for t in folded):
+            rows.append({"ghr_id": gid, "name": name_l})
+            continue
+        desc = r["description"] or ""
+        if not desc:
+            continue
+        hay = f"{name_f} {_fold_diacritics(desc)}"
+        if all(t in hay for t in folded):
+            rows.append({"ghr_id": gid, "name": name_l})
+            desc_only.add(gid)
+    return rows, desc_only
 
 
 def _name_rank_tier(name: str, q_norm: str, word_pats: list[re.Pattern[str]]) -> int:
@@ -246,6 +444,52 @@ def _stars_for_ids(db: ReadDb, ids: list[int]) -> dict[int, int]:
             for r in db.query("SELECT ghr_id, stars FROM repos") if r["ghr_id"] in wanted}
 
 
+def _rank_name_and_desc_ids(
+    db: ReadDb,
+    q: str,
+    filters: RepoFilters | None = None,
+    *,
+    allowed: set[int] | None = None,
+) -> tuple[list[int], set[int]]:
+    """Matching visible `ghr_id`s ordered by match tier, then stars descending.
+    ASCII queries match `owner/repo` via the covering index; non-ASCII queries also match
+    descriptions (since GitHub repo names are ASCII-only). Returns `(ordered_ids, desc_only_ids)`."""
+    q_norm = _normalize_query(q).strip()
+    if not q_norm:
+        return [], set()
+    f = filters or RepoFilters()
+    if allowed is None:
+        allowed = matching_ids(db, f)
+    if not allowed:
+        return [], set()
+    if q_norm.isascii():
+        terms = q_norm.lower().split()
+        rows = [r for r in _name_match_rows(db, terms) if r["ghr_id"] in allowed]
+        desc_only: set[int] = set()
+    else:
+        terms = _non_ascii_terms(q_norm)
+        rows, desc_only = _non_ascii_name_or_desc_rows(db, q_norm, allowed)
+    if not rows:
+        return [], set()
+    rank_terms = terms if q_norm.isascii() else [_fold_diacritics(t) for t in terms]
+    q_key = " ".join(rank_terms)
+    word_pats = [re.compile(rf"(?:^|[/\-_.]){re.escape(t)}") for t in dict.fromkeys(rank_terms)]
+    stars = _stars_for_ids(db, [r["ghr_id"] for r in rows])
+    ranked = sorted(
+        rows,
+        key=lambda r: (
+            4 if r["ghr_id"] in desc_only else _name_rank_tier(
+                r["name"] if q_norm.isascii() else _fold_diacritics(r["name"]),
+                q_key,
+                word_pats,
+            ),
+            -stars.get(r["ghr_id"], 0),
+            r["ghr_id"],
+        ),
+    )
+    return [r["ghr_id"] for r in ranked], desc_only
+
+
 def _rank_name_ids(
     db: ReadDb,
     q: str,
@@ -254,25 +498,7 @@ def _rank_name_ids(
     allowed: set[int] | None = None,
 ) -> list[int]:
     """Matching visible `ghr_id`s ordered by name-match tier, then stars descending."""
-    terms = q.strip().lower().split()
-    if not terms:
-        return []
-    f = filters or RepoFilters()
-    if allowed is None:
-        allowed = matching_ids(db, f)
-    if not allowed:
-        return []
-    rows = [r for r in _name_match_rows(db, terms) if r["ghr_id"] in allowed]
-    if not rows:
-        return []
-    q_norm = " ".join(terms)
-    word_pats = [re.compile(rf"(?:^|[/\-_.]){re.escape(t)}") for t in dict.fromkeys(terms)]
-    stars = _stars_for_ids(db, [r["ghr_id"] for r in rows])
-    ranked = sorted(
-        rows,
-        key=lambda r: (_name_rank_tier(r["name"], q_norm, word_pats), -stars.get(r["ghr_id"], 0), r["ghr_id"]),
-    )
-    return [r["ghr_id"] for r in ranked]
+    return _rank_name_and_desc_ids(db, q, filters, allowed=allowed)[0]
 
 
 def search_names(
@@ -281,12 +507,15 @@ def search_names(
     filters: RepoFilters | None = None,
     limit: int | None = 20,
 ) -> list[dict]:
-    """Match repos by `owner/repo` name only, ranked by match closeness then stars."""
-    ranked_ids = _rank_name_ids(db, q, filters)
+    """Match repos by `owner/repo` name (and description for non-ASCII queries), ranked by closeness then stars."""
+    ranked_ids, desc_only = _rank_name_and_desc_ids(db, q, filters)
     if limit is not None:
         ranked_ids = ranked_ids[:limit]
     dtos = dtos_for_ids(db, ranked_ids, filters)
-    return [dto | {"why": ["name"], "snippet": None} for dto in dtos]
+    return [
+        dto | {"why": ["description"] if dto["ghr_id"] in desc_only else ["name"], "snippet": None}
+        for dto in dtos
+    ]
 
 
 _GAIN_CHUNK_THRESHOLD = 2000
@@ -338,31 +567,77 @@ def _readme_match(
     rank: bool = True,
 ) -> tuple[list[int], dict[int, int]]:
     """Visible repos whose README chunks contain every term (possibly across different chunks).
-    When `rank=True`, returns repos ordered by best BM25 chunk score plus `{ghr_id: best_chunk_id}`.
-    When `rank=False`, skips full-DB BM25 and returns `(sorted_ids, {})`."""
+    Spaced-script terms use FTS5 `chunks_fts`; unspaced-script terms (Chinese/Japanese/Korean/Thai/...)
+    use substring matching over README chunks so words inside continuous text are never missed.
+    When `rank=True`, returns repos ordered by relevance (BM25 or stars) plus `{ghr_id: best_chunk_id}`.
+    When `rank=False`, skips full-DB ranking and returns `(sorted_ids, {})`."""
     terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
     if not terms or not allowed:
         return [], {}
 
-    if len(terms) == 1 and rank:
-        match = fts_query(terms[0])
-        if not match:
-            return [], {}
-        best: dict[int, int] = {}
-        ranked: list[int] = []
+    fts_terms = [t for t in terms if not _has_unspaced(t)]
+    unspaced_terms = sorted((t for t in terms if _has_unspaced(t)), key=len, reverse=True)
+
+    if not unspaced_terms:
+        if len(fts_terms) == 1 and rank:
+            match = fts_query(fts_terms[0])
+            if not match:
+                return [], {}
+            best: dict[int, int] = {}
+            ranked: list[int] = []
+            for r in db.query(
+                "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
+                (match,),
+            ):
+                gid = r[1]
+                if gid in allowed and gid not in best:
+                    best[gid] = r[0]
+                    ranked.append(gid)
+            return ranked, best
+
+        inter = set(allowed)
+        for t in fts_terms:
+            m = fts_query(t)
+            if not m:
+                return [], {}
+            hits = {
+                r[0]
+                for r in db.query(
+                    "SELECT DISTINCT c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                    "WHERE chunks_fts MATCH ? AND c.kind = 'readme'",
+                    (m,),
+                )
+            }
+            inter &= hits
+            if not inter:
+                return [], {}
+
+        if not rank:
+            return sorted(inter), {}
+
+        match_or = fts_query(" ".join(fts_terms))
+        if not match_or:
+            return sorted(inter), {}
+        best = {}
+        ranked = []
         for r in db.query(
             "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
             "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
-            (match,),
+            (match_or,),
         ):
             gid = r[1]
-            if gid in allowed and gid not in best:
+            if gid in inter and gid not in best:
                 best[gid] = r[0]
                 ranked.append(gid)
+                if len(ranked) == len(inter):
+                    break
         return ranked, best
 
+    # Mixed or pure unspaced-script query: run fast FTS5 terms first to narrow candidates,
+    # then match unspaced terms (longest/most selective first) via substring scan.
     inter = set(allowed)
-    for t in terms:
+    for t in fts_terms:
         m = fts_query(t)
         if not m:
             return [], {}
@@ -378,25 +653,21 @@ def _readme_match(
         if not inter:
             return [], {}
 
+    best_unspaced: dict[int, int] = {}
+    for t in unspaced_terms:
+        hits, chunk_map = _unspaced_chunk_hits(db, t, inter, readme_only=True)
+        inter &= hits
+        if not inter:
+            return [], {}
+        for gid in inter:
+            if gid not in best_unspaced and gid in chunk_map:
+                best_unspaced[gid] = chunk_map[gid][0]
+
     if not rank:
         return sorted(inter), {}
 
-    match_or = fts_query(" ".join(terms))
-    if not match_or:
-        return sorted(inter), {}
-    best = {}
-    ranked = []
-    for r in db.query(
-        "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-        "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
-        (match_or,),
-    ):
-        gid = r[1]
-        if gid in inter and gid not in best:
-            best[gid] = r[0]
-            ranked.append(gid)
-            if len(ranked) == len(inter):
-                break
+    best = {gid: best_unspaced[gid] for gid in inter if gid in best_unspaced}
+    ranked = _sort_ids_covering(db, sorted(inter), "stars")
     return ranked, best
 
 
@@ -404,11 +675,15 @@ def _term_patterns(terms: list[str]) -> tuple[re.Pattern[str] | None, re.Pattern
     clean = list(dict.fromkeys(t for t in terms if t))
     if not clean:
         return None, None
-    exact = re.compile(
-        r"\b(?:" + "|".join(re.escape(t) for t in sorted(clean, key=len, reverse=True)) + r")",
-        re.IGNORECASE,
-    )
-    stems = [t[: max(3, len(t) - 2)] for t in clean if len(t) >= 4]
+    unspaced = sorted((t for t in clean if _has_unspaced(t)), key=len, reverse=True)
+    spaced = sorted((t for t in clean if not _has_unspaced(t)), key=len, reverse=True)
+    parts: list[str] = []
+    if unspaced:
+        parts.append("(?:" + "|".join(re.escape(t) for t in unspaced) + ")")
+    if spaced:
+        parts.append(r"\b(?:" + "|".join(re.escape(t) for t in spaced) + r")")
+    exact = re.compile("|".join(parts), re.IGNORECASE)
+    stems = [t[: max(3, len(t) - 2)] for t in spaced if t.isascii() and len(t) >= 4]
     fuzzy = (
         re.compile(
             r"\b(?:" + "|".join(re.escape(s) for s in sorted(set(stems), key=len, reverse=True)) + r")",
@@ -420,12 +695,34 @@ def _term_patterns(terms: list[str]) -> tuple[re.Pattern[str] | None, re.Pattern
     return exact, fuzzy
 
 
+def _folded_match_index(source: str, terms: list[str]) -> int | None:
+    """Fallback index lookup with diacritic folding (e.g. matching 'cafe' in 'Café')."""
+    folded_terms = [_fold_diacritics(t) for t in terms if t and not _has_unspaced(t)]
+    if not folded_terms:
+        return None
+    # Map each folded char position back to its original string index
+    orig_idx: list[int] = []
+    folded_chars: list[str] = []
+    for i, ch in enumerate(source):
+        for fc in _fold_diacritics(ch):
+            folded_chars.append(fc)
+            orig_idx.append(i)
+    folded_src = "".join(folded_chars)
+    best_pos: int | None = None
+    for ft in folded_terms:
+        m = re.search(rf"\b{re.escape(ft)}", folded_src)
+        if m is not None and (best_pos is None or m.start() < best_pos):
+            best_pos = m.start()
+    return orig_idx[best_pos] if best_pos is not None else None
+
+
 def _center_snippet(
     text: str,
     heading: str | None,
     exact_pat: re.Pattern[str] | None,
     fuzzy_pat: re.Pattern[str] | None,
     *,
+    terms: list[str] | None = None,
     max_len: int = 240,
 ) -> str:
     """Build a compact single-paragraph excerpt centered around the first matching term."""
@@ -433,16 +730,18 @@ def _center_snippet(
     clean_body = re.sub(r"\s+", " ", body).strip()
     clean_heading = re.sub(r"\s+", " ", heading).strip() if heading else ""
 
-    match = None
+    idx: int | None = None
     if clean_body:
-        if exact_pat is not None:
-            match = exact_pat.search(clean_body)
+        match = exact_pat.search(clean_body) if exact_pat is not None else None
         if match is None and fuzzy_pat is not None:
             match = fuzzy_pat.search(clean_body)
+        if match is not None:
+            idx = match.start()
+        elif terms:
+            idx = _folded_match_index(clean_body, terms)
 
-    if match is not None:
+    if idx is not None:
         source = clean_body
-        idx = match.start()
     else:
         source = f"{clean_heading} — {clean_body}" if (clean_heading and clean_body) else (clean_heading or clean_body)
         if not source:
@@ -450,7 +749,12 @@ def _center_snippet(
         m_src = (exact_pat.search(source) if exact_pat is not None else None) or (
             fuzzy_pat.search(source) if fuzzy_pat is not None else None
         )
-        idx = m_src.start() if m_src is not None else 0
+        if m_src is not None:
+            idx = m_src.start()
+        elif terms:
+            idx = _folded_match_index(source, terms) or 0
+        else:
+            idx = 0
 
     if len(source) <= max_len:
         return source
@@ -460,13 +764,26 @@ def _center_snippet(
     if end == len(source):
         start = max(0, end - max_len)
     if start > 0:
-        sp = source.find(" ", start, idx)
+        # Snap to a nearby word boundary (within 20 chars) so unspaced CJK text isn't jumped far away
+        snap_lim = min(idx, start + 20)
+        sp = source.find(" ", start, snap_lim)
         if sp != -1:
             start = sp + 1
+        else:
+            for pos in range(start, snap_lim):
+                if source[pos] in _CJK_PUNCT_BREAK:
+                    start = pos + 1
+                    break
     if end < len(source):
-        sp = source.rfind(" ", idx, end)
+        snap_lo = max(idx, end - 20)
+        sp = source.rfind(" ", snap_lo, end)
         if sp > start + 40:
             end = sp
+        else:
+            for pos in range(end - 1, snap_lo - 1, -1):
+                if source[pos] in _CJK_PUNCT_BREAK and pos + 1 > start + 40:
+                    end = pos + 1
+                    break
     excerpt = source[start:end].strip()
     if start > 0:
         excerpt = f"…{excerpt}"
@@ -479,34 +796,44 @@ def _refine_within(
     db: ReadDb,
     within: list[str],
     allowed: set[int],
-) -> tuple[set[int], set[int], list[tuple[set[int], list[str]]]]:
-    """Narrow `allowed` sequentially by each locked keyword (name substring OR README whole words).
-    Returns `(matched_ids, used_readme_ids, readme_steps)` without mutating `allowed`."""
-    keywords = [k.strip() for k in within if k and k.strip()][:MAX_WITHIN]
+) -> tuple[set[int], set[int], set[int], list[tuple[set[int], list[str]]]]:
+    """Narrow `allowed` sequentially by each locked keyword (name substring, plus description for
+    non-ASCII keywords, OR README match). Returns `(matched_ids, desc_matched_ids, used_readme_ids,
+    readme_steps)` without mutating `allowed`."""
+    keywords = [_normalize_query(k).strip() for k in within if k and k.strip()][:MAX_WITHIN]
     current = set(allowed)
+    used_desc: set[int] = set()
     used_readme: set[int] = set()
     readme_steps: list[tuple[set[int], list[str]]] = []
     for kw in keywords:
         if not current:
             break
-        name_terms = kw.lower().split()
-        name_hits = {r["ghr_id"] for r in _name_match_rows(db, name_terms) if r["ghr_id"] in current}
-        remaining = current - name_hits
+        if kw.isascii():
+            name_terms = kw.lower().split()
+            direct_hits = {r["ghr_id"] for r in _name_match_rows(db, name_terms) if r["ghr_id"] in current}
+            desc_hits: set[int] = set()
+        else:
+            rows, desc_hits = _non_ascii_name_or_desc_rows(db, kw, current)
+            direct_hits = {r["ghr_id"] for r in rows}
+        remaining = current - direct_hits
         readme_terms = query_terms(kw)
         if remaining and readme_terms:
             readme_only = set(_readme_match(db, readme_terms, remaining, rank=False)[0])
         else:
             readme_only = set()
-        current = name_hits | readme_only
+        current = direct_hits | readme_only
+        if desc_hits:
+            used_desc |= desc_hits
         if readme_only:
             used_readme |= readme_only
             readme_steps.append((readme_only, readme_terms))
+    used_desc &= current
     used_readme &= current
-    return current, used_readme, readme_steps
+    return current, used_desc, used_readme, readme_steps
 
 
 def refine_ids(db: ReadDb, within: list[str], allowed: set[int]) -> set[int]:
-    """Narrow `allowed` sequentially by each locked keyword (matching repo name or README)."""
+    """Narrow `allowed` sequentially by each locked keyword (matching repo name/description or README)."""
     return _refine_within(db, within, allowed)[0]
 
 
@@ -524,7 +851,13 @@ def _readme_snippets(
     default_terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
     pat_cache: dict[
         tuple[str, ...],
-        tuple[re.Pattern[str] | None, re.Pattern[str] | None, list[re.Pattern[str]], list[re.Pattern[str]]],
+        tuple[
+            list[str],
+            re.Pattern[str] | None,
+            re.Pattern[str] | None,
+            list[re.Pattern[str]],
+            list[re.Pattern[str]],
+        ],
     ] = {}
 
     def _patterns_for(gid: int):
@@ -534,13 +867,13 @@ def _readme_snippets(
         cached = pat_cache.get(key)
         if cached is None:
             exact_pat, fuzzy_pat = _term_patterns(clean)
-            term_pats = [re.compile(rf"\b{re.escape(t)}", re.IGNORECASE) for t in clean]
+            term_pats = [_single_term_pattern(t) for t in clean]
             stem_pats = [
                 re.compile(rf"\b{re.escape(t[: max(3, len(t) - 2)])}", re.IGNORECASE)
                 for t in clean
-                if len(t) >= 4
+                if t.isascii() and len(t) >= 4
             ]
-            cached = (exact_pat, fuzzy_pat, term_pats, stem_pats)
+            cached = (clean, exact_pat, fuzzy_pat, term_pats, stem_pats)
             pat_cache[key] = cached
         return cached
 
@@ -557,8 +890,8 @@ def _readme_snippets(
         for g, cid in known_pairs:
             row = by_id.get(cid)
             if row is not None:
-                exact_pat, fuzzy_pat, _, _ = _patterns_for(g)
-                snip = _center_snippet(row["text"], row["heading"], exact_pat, fuzzy_pat)
+                clean, exact_pat, fuzzy_pat, _, _ = _patterns_for(g)
+                snip = _center_snippet(row["text"], row["heading"], exact_pat, fuzzy_pat, terms=clean)
                 if snip:
                     out[g] = snip
 
@@ -576,17 +909,20 @@ def _readme_snippets(
             chunks = by_repo.get(g)
             if not chunks:
                 continue
-            exact_pat, fuzzy_pat, term_pats, stem_pats = _patterns_for(g)
+            clean, exact_pat, fuzzy_pat, term_pats, stem_pats = _patterns_for(g)
 
-            def _chunk_score(row, _tp=term_pats, _sp=stem_pats) -> tuple[int, int]:
+            def _chunk_score(row, _tp=term_pats, _sp=stem_pats, _terms=clean) -> tuple[int, int]:
                 body = row["text"].split("\n", 1)[1] if "\n" in row["text"] else row["text"]
                 hay = f"{row['heading'] or ''}\n{body}"
                 exact_hits = sum(1 for p in _tp if p.search(hay))
+                if exact_hits == 0 and any(not t.isascii() and not _has_unspaced(t) for t in _terms):
+                    folded_hay = _fold_diacritics(hay)
+                    exact_hits = sum(1 for t in _terms if _fold_diacritics(t) in folded_hay)
                 stem_hits = sum(1 for p in _sp if p.search(hay))
                 return (exact_hits, stem_hits)
 
             chosen = max(chunks, key=_chunk_score)
-            snip = _center_snippet(chosen["text"], chosen["heading"], exact_pat, fuzzy_pat)
+            snip = _center_snippet(chosen["text"], chosen["heading"], exact_pat, fuzzy_pat, terms=clean)
             if snip:
                 out[g] = snip
 
@@ -604,17 +940,18 @@ def search_page(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[dict], int]:
-    """Return `(page_dtos, total)` for name search, optionally narrowed by `within` and/or READMEs."""
+    """Return `(page_dtos, total)` for name/description search, optionally narrowed by `within` and/or READMEs."""
     f = filters or RepoFilters()
     allowed = matching_ids(db, f)
     if not allowed:
         return [], 0
 
-    chips = [k.strip() for k in (within or []) if k and k.strip()][:MAX_WITHIN]
+    chips = [_normalize_query(k).strip() for k in (within or []) if k and k.strip()][:MAX_WITHIN]
+    used_desc: set[int] = set()
     used_readme: set[int] = set()
     readme_steps: list[tuple[set[int], list[str]]] = []
     if chips:
-        allowed, used_readme, readme_steps = _refine_within(db, chips, allowed)
+        allowed, used_desc, used_readme, readme_steps = _refine_within(db, chips, allowed)
         if not allowed:
             return [], 0
 
@@ -625,7 +962,7 @@ def search_page(
                 found.extend(step_terms)
         return list(dict.fromkeys(found))[:MAX_LEXICAL_TERMS]
 
-    q_clean = q.strip()
+    q_clean = _normalize_query(q).strip()
     if not q_clean:
         if not chips:
             return [], 0
@@ -642,24 +979,30 @@ def search_page(
         readme_page_ids = [g for g in page_ids if g in used_readme]
         per_repo = {g: _chip_terms_for(g) for g in readme_page_ids}
         snippets = _readme_snippets(db, readme_page_ids, {}, [], per_repo_terms=per_repo) if readme_page_ids else {}
+
+        def _chip_only_why(gid: int) -> list[str]:
+            if gid in used_readme:
+                return ["description", "readme"] if gid in used_desc else ["readme"]
+            return ["description"] if gid in used_desc else ["name"]
+
         return [
             dto | {
-                "why": ["readme"] if dto["ghr_id"] in used_readme else ["name"],
+                "why": _chip_only_why(dto["ghr_id"]),
                 "snippet": snippets.get(dto["ghr_id"]),
             }
             for dto in dtos
         ], total
 
-    name_ids = _rank_name_ids(db, q, f, allowed=allowed)
-    name_set = set(name_ids)
+    direct_ids, desc_only = _rank_name_and_desc_ids(db, q_clean, f, allowed=allowed)
+    direct_set = set(direct_ids)
     terms: list[str] = []
     best_chunks: dict[int, int] = {}
     if readme:
-        terms = query_terms(q)
+        terms = query_terms(q_clean)
         readme_ids, best_chunks = _readme_match(db, terms, allowed, rank=(sort == "relevance"))
-        ordered = name_ids + [g for g in readme_ids if g not in name_set]
+        ordered = direct_ids + [g for g in readme_ids if g not in direct_set]
     else:
-        ordered = name_ids
+        ordered = direct_ids
     total = len(ordered)
     if not ordered:
         return [], 0
@@ -667,15 +1010,15 @@ def search_page(
     start = max(page - 1, 0) * page_size
     page_ids = ordered_ids[start:start + page_size]
     dtos = dtos_for_ids(db, page_ids, f)
-    readme_page_ids = [g for g in page_ids if g not in name_set or g in used_readme]
+    readme_page_ids = [g for g in page_ids if g not in direct_set or g in used_readme]
     if readme_page_ids:
         if used_readme:
             per_repo = {
                 g: (list(dict.fromkeys(terms + _chip_terms_for(g)))[:MAX_LEXICAL_TERMS]
-                    if g not in name_set else _chip_terms_for(g))
+                    if g not in direct_set else _chip_terms_for(g))
                 for g in readme_page_ids
             }
-            q_best = {g: cid for g, cid in best_chunks.items() if g not in name_set}
+            q_best = {g: cid for g, cid in best_chunks.items() if g not in direct_set}
             snippets = _readme_snippets(db, readme_page_ids, q_best, terms, per_repo_terms=per_repo)
         else:
             snippets = _readme_snippets(db, readme_page_ids, best_chunks, terms)
@@ -683,8 +1026,9 @@ def search_page(
         snippets = {}
 
     def _row_why(gid: int) -> list[str]:
-        if gid in name_set:
-            return ["name", "readme"] if gid in used_readme else ["name"]
+        if gid in direct_set:
+            base = "description" if gid in desc_only else "name"
+            return [base, "readme"] if gid in used_readme else [base]
         return ["readme"]
 
     return [

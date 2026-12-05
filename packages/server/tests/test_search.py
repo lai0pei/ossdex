@@ -544,3 +544,111 @@ def test_refine_ids_edge_cases_and_immutability(db):
     items, total = search_page(db, "", within=["acme/rag-kit"])
     assert total == 1 and names(items) == ["acme/rag-kit"]
     assert items[0]["why"] == ["name"] and items[0]["snippet"] is None
+
+
+def test_multilingual_query_terms_and_normalization():
+    # Mixed CJK + Latin without spaces splits at script boundaries
+    assert query_terms("AI工具") == ["ai", "工具"]
+    assert query_terms("中文LLM框架") == ["中文", "llm", "框架"]
+    # Full-width ASCII and ideographic space normalize via NFKC
+    assert query_terms("ＡＩ　深度学习、微调") == ["ai", "深度学习", "微调"]
+    # Single-character CJK ideographs are kept (meaningful words), unlike 1-letter English noise
+    assert query_terms("python 书") == ["python", "书"]
+    assert query_terms("a python b") == ["python"]
+    # Other world scripts stay intact
+    assert query_terms("日本語テスト") == ["日本語テスト"]
+    assert query_terms("한국어 검색") == ["한국어", "검색"]
+    assert query_terms("ภาษาไทย ค้นหา") == ["ภาษาไทย", "ค้นหา"]
+    assert query_terms("Tiếng Việt") == ["tiếng", "việt"]
+    assert query_terms("Москва библиотека") == ["москва", "библиотека"]
+
+
+def test_cjk_and_multilingual_search_across_descriptions_readmes_within_and_mcp(db_path):
+    import sqlite3
+
+    from ossdex_server.db import ReadDb
+
+    c = sqlite3.connect(db_path)
+    long_cjk_prefix = "这是一个很长的中文项目介绍段落，用来测试搜索摘要是否能够准确居中定位到匹配关键词的位置。" * 8
+    c.executemany(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, "
+        "stars, forks, enrich_status, pushed_at, created_at, readme) VALUES "
+        "(?, ?, ?, ?, ?, ?, 'MIT', ?, 10, 'ok', '2026-10-25', '2025-01-01', 'stub')",
+        [
+            (801, "cn/llm-book", "https://github.com/cn/llm-book", "Python",
+             "《动手学大模型》开源免费的中文教程", '["llm"]', 9000),
+            (802, "cn/seg-engine", "https://github.com/cn/seg-engine", "Rust",
+             "开源免费的简易中文分词系统", '["nlp"]', 3000),
+            (803, "cn/readme-only-llm", "https://github.com/cn/readme-only-llm", "Python",
+             "Fast inference runtime", '["llm"]', 5000),
+            (804, "jp/nlp-kit", "https://github.com/jp/nlp-kit", "Python",
+             "日本語自然言語処理ライブラリ", '["japanese"]', 4000),
+            (805, "kr/search-kr", "https://github.com/kr/search-kr", "Go",
+             "한국어로 빠르게 검색하는 엔진", '["korean"]', 3500),
+            (806, "th/thai-nlp", "https://github.com/th/thai-nlp", "Python",
+             "ระบบประมวลผลภาษาไทยโอเพนซอร์ส", '["thai"]', 2500),
+            (807, "eu/cafe-app", "https://github.com/eu/cafe-app", "TypeScript",
+             "Application de café et résumé — Tiếng Việt & Москва", '["i18n"]', 2000),
+        ],
+    )
+    c.executemany(
+        "INSERT INTO chunks(ghr_id, kind, ord, heading, text, text_hash) VALUES (?, 'readme', 0, ?, ?, ?)",
+        [
+            (801, "简介", "cn/llm-book › 简介\n本书介绍大语言模型与深度学习实践。", "hc1"),
+            (802, "特性", "cn/seg-engine › 特性\n支持高速中文分词与词性标注。", "hc2"),
+            (803, "说明", f"cn/readme-only-llm › 说明\n{long_cjk_prefix}全面支持本地大模型推理与微调工具。", "hc3"),
+            (804, "概要", "jp/nlp-kit › 概要\n高速な日本語形態素解析を提供します。", "hc4"),
+            (805, "소개", "kr/search-kr › 소개\n한국어와 영어를 함께 지원합니다.", "hc5"),
+            (806, "ภาพรวม", "th/thai-nlp › ภาพรวม\nเครื่องมือตัดคำภาษาไทยที่รวดเร็ว", "hc6"),
+            (807, "Guide", "eu/cafe-app › Guide\nGère le café, le résumé, Tiếng Việt et библиотека Москва.", "hc7"),
+        ],
+    )
+    c.commit()
+    c.close()
+
+    rdb = ReadDb(db_path)
+    try:
+        # 1. Default search (readme=False) finds Chinese descriptions even though repo names are ASCII
+        items, total = search_page(rdb, "大模型", readme=False)
+        assert total == 1 and names(items) == ["cn/llm-book"]
+        assert items[0]["why"] == ["description"] and items[0]["snippet"] is None
+
+        # 2. Substring inside continuous Chinese text ("分词" inside "开源免费的简易中文分词系统")
+        seg, seg_total = search_page(rdb, "分词", readme=False)
+        assert seg_total == 1 and names(seg) == ["cn/seg-engine"]
+
+        # 3. README search finds continuous unspaced Chinese matches AND centers the snippet around the match
+        rm_items, rm_total = search_page(rdb, "大模型", readme=True)
+        assert rm_total == 2 and names(rm_items) == ["cn/llm-book", "cn/readme-only-llm"]
+        assert rm_items[0]["why"] == ["description"]
+        assert rm_items[1]["why"] == ["readme"]
+        snip = rm_items[1]["snippet"]
+        assert snip and "大模型" in snip and snip.startswith("…")
+
+        # 4. Mixed Latin + CJK without spaces ("inference大模型" / "Python 分词")
+        mixed_rm, mixed_total = search_page(rdb, "微调工具", readme=True)
+        assert mixed_total == 1 and names(mixed_rm) == ["cn/readme-only-llm"]
+
+        # 5. Refine-search (`within`) chains CJK + English seamlessly
+        chained, chained_total = search_page(rdb, "", within=["大模型", "微调"])
+        assert chained_total == 1 and names(chained) == ["cn/readme-only-llm"]
+        assert chained[0]["why"] == ["readme"] and "微调" in chained[0]["snippet"]
+
+        # 6. Japanese, Korean (with particle suffix), Thai, Cyrillic, Vietnamese, and accented Latin
+        assert names(search_page(rdb, "日本語", readme=True)[0]) == ["jp/nlp-kit"]
+        assert names(search_page(rdb, "形態素", readme=True)[0]) == ["jp/nlp-kit"]
+        assert names(search_page(rdb, "한국어", readme=False)[0]) == ["kr/search-kr"]
+        assert names(search_page(rdb, "ภาษาไทย", readme=True)[0]) == ["th/thai-nlp"]
+        assert names(search_page(rdb, "москва", readme=False)[0]) == ["eu/cafe-app"]
+        assert names(search_page(rdb, "tiếng", readme=False)[0]) == ["eu/cafe-app"]
+        # Diacritic-folded accented Latin matches ASCII repo name first ("café" -> "eu/cafe-app")
+        cafe_items, _ = search_page(rdb, "café", readme=False)
+        assert names(cafe_items) == ["eu/cafe-app"] and cafe_items[0]["why"] == ["name"]
+
+        # 7. MCP hybrid search() finds unspaced Chinese matches in both descriptions and README chunks
+        mcp_hits = search(rdb, "微调工具")
+        assert "cn/readme-only-llm" in names(mcp_hits)
+        mcp_seg = search(rdb, "分词")
+        assert "cn/seg-engine" in names(mcp_seg)
+    finally:
+        rdb.close()
