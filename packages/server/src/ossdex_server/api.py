@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -77,16 +78,79 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                      transport_security=transport_security(public_host()))
     mcp_app = mcp.streamable_http_app()
 
+    cache = tb.cache = ResponseCache(db)  # shared by the API middleware and the MCP tools
+    warm_lock = threading.Lock()
+    warming_version: list[int | None] = [None]
+    warm_threads: list[threading.Thread] = []
+    stopped = threading.Event()
+
+    def _status_payload() -> dict:
+        meta = tb.meta()
+        return {
+            "db_path": str(settings.db_path), **tb.stats(), "as_of": meta["as_of"],
+            "min_stars": db.meta("min_stars"),
+        }
+
+    def warm_cache() -> None:
+        """Populate first-visit API responses and gain snapshots so visitors hit warm caches."""
+        if stopped.is_set():
+            return
+        try:
+            version = cache.snapshot()
+            empty = rq.RepoFilters()
+            steps = [
+                ("/api/status", "", _status_payload),
+                ("/api/facets", "", lambda: rq.facets(db, empty)),
+                ("/api/repos", "page=1&page_size=100", lambda: rq.list_repos(db, empty, "stars", 1, 100)),
+                ("/api/repos", "", lambda: rq.list_repos(db, empty, "stars", 1, 50)),
+            ]
+            for path, qs, fn in steps:
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                with db.budget(lane="api"):
+                    payload = fn()
+                cache.put_api_json(path, qs, payload, version)
+            for days in (1, 7, 30):
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                with db.budget(lane="api"):
+                    rq.gain_snapshot(db, days)
+        except Exception:  # background warmup must never crash or block serving
+            log.debug("cache warmup stopped early", exc_info=True)
+
+    def trigger_warmup(version: int | None = None) -> None:
+        if stopped.is_set():
+            return
+        cur = db.data_version() if version is None else version
+        with warm_lock:
+            if stopped.is_set() or warming_version[0] == cur:
+                return
+            warming_version[0] = cur
+            t = threading.Thread(target=warm_cache, name="ossdex-warmup", daemon=True)
+            warm_threads[:] = [th for th in warm_threads if th.is_alive()]
+            warm_threads.append(t)
+            t.start()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         async with mcp.session_manager.run():
-            yield
+            cache.on_change = trigger_warmup
+            trigger_warmup()
+            try:
+                yield
+            finally:
+                with warm_lock:
+                    stopped.set()
+                    cache.on_change = None
+                    active = list(warm_threads)
+                for t in active:
+                    t.join(timeout=5.0)
 
     app = FastAPI(title="ossdex", lifespan=lifespan)
     app.state.toolbox = tb
     app.state.mcp = mcp
-    cache = tb.cache = ResponseCache(db)  # shared by the API middleware and the MCP tools
     app.state.cache = cache
+    app.state.warm_cache = warm_cache
     app.add_middleware(ApiCacheMiddleware, cache=cache)
     # added last = outermost: rate limits apply before the cache, so cached replies count too
     app.state.limits = limits or Limits.from_env()
@@ -109,11 +173,7 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
 
     @get("/api/status")
     def status() -> dict:
-        meta = tb.meta()
-        return {
-            "db_path": str(settings.db_path), **tb.stats(), "as_of": meta["as_of"],
-            "min_stars": db.meta("min_stars"),
-        }
+        return _status_payload()
 
     @get("/api/repos")
     def repos(

@@ -35,7 +35,7 @@ GitHub API ─► ossdex-collector ─► data/ossdex.db (SQLite, WAL) ─► se
 - **MCP resources:** `ossdex://repo/{owner}/{name}` (README excerpt) and `ossdex://status` (database status). Every tool is annotated read-only.
 - **Hidden repos:** `repos.enrich_status` is `ok` (visible), `gone`, `filtered` (no longer qualifies) or `below` (under the threshold). The last three are hidden everywhere.
 - **Resumable discovery:** discovery progress is saved in the database, so a stopped run picks up where it left off.
-- **Concurrent runs:** the server can run while the collector writes. It clears its cache by itself when new data arrives.
+- **Concurrent runs:** the server can run while the collector writes. At the end of each run (`finish()`), the collector atomically rebuilds narrow lookup tables (`repo_facts`, `repo_topics`, `repo_signals`) for visible repos and maintains an external-content trigram index (`chunks_cjk_fts`) for CJK/Thai/Korean/Japanese chunks. The server clears and warms its in-memory response cache automatically when new data arrives.
 
 ## Run it locally
 
@@ -149,7 +149,7 @@ The public server:
 - never looks at the machine it runs on; the caller passes OS and habits
 - shows only a ~1,500 character README excerpt plus a GitHub link, because READMEs belong to their authors
 - has no accounts. Limits per client IP: a rate limit (429 + `Retry-After`), a cap on requests in flight (503), a cap on query-string size (414), and 5 seconds per query
-- runs one request per worker at a time, so set `OSSDEX_WORKERS` to your CPU cores. Repeated questions come from a cache. Test your machine with `scripts/loadtest.py`.
+- runs one request per worker at a time, so set `OSSDEX_WORKERS` to your CPU cores. Repeated questions come from an in-process cache (warmed on startup and after each collector commit), and `/api/*` sends `Cache-Control: public, max-age=300` (`60` for `/api/status`). Add a Cloudflare Cache Rule (`http.host eq "<host>" and starts_with(http.request.uri.path, "/api/") and http.request.uri.path ne "/mcp"`, Eligible for cache, Respect origin `Cache-Control`) so repeat visitors and the home page are served at the edge without touching the VPS. Verify after deploy by running `curl -I https://<host>/api/facets` twice and confirming `cf-cache-status: HIT`. Test your machine with `scripts/loadtest.py`.
 
 ### Where to run it
 

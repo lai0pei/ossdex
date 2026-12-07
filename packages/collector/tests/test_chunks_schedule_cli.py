@@ -101,6 +101,81 @@ def test_schedule_install_off_macos_prints_a_cron_line(monkeypatch, tmp_path):
     assert "run --package ossdex-collector ossdex-collector update" in res.output and "update.log" in res.output
 
 
+def test_finish_builds_facts_tables_and_excludes_hidden_repos(tmp_path):
+    from ossdex_core.store import finish, get_meta
+
+    conn = connect(build_fixture_db(tmp_path / "o.db"))
+    conn.execute(
+        "INSERT INTO repo_money(ghr_id, funding, signals) VALUES "
+        "(1, '[{\"platform\":\"GITHUB\",\"url\":\"https://github.com/sponsors/acme\"}]', '[\"enterprise\",\"pricing\"]'), "
+        "(5, '[{\"platform\":\"GITHUB\",\"url\":\"https://github.com/sponsors/old\"}]', '[\"enterprise\"]')"
+    )
+    conn.commit()
+    assert finish(conn) is True
+    assert get_meta(conn, "facts_ready") == "1"
+
+    fact_ids = {r[0] for r in conn.execute("SELECT ghr_id FROM repo_facts")}
+    assert fact_ids == {1, 2, 3, 4, 6, 9}  # hidden 5 (filtered), 7 (gone), 8 (filtered), 10 (below) excluded
+
+    row2 = conn.execute("SELECT language, license, license_lower, has_readme FROM repo_facts WHERE ghr_id = 2").fetchone()
+    assert (row2["language"], row2["license"], row2["license_lower"], row2["has_readme"]) == (
+        "python", "Apache-2.0", "apache-2.0", 1,
+    )
+    row6 = conn.execute("SELECT language, has_readme FROM repo_facts WHERE ghr_id = 6").fetchone()
+    assert (row6["language"], row6["has_readme"]) == ("go", 0)
+
+    topics_go = {r[0] for r in conn.execute("SELECT ghr_id FROM repo_topics WHERE topic = 'go'")}
+    assert topics_go == {1}  # hidden repos 5, 7, 10 excluded
+
+    signals = {(r[0], r[1]) for r in conn.execute("SELECT signal, ghr_id FROM repo_signals")}
+    assert signals == {("enterprise", 1), ("pricing", 1), ("sponsors", 1)}  # hidden repo 5 excluded
+    conn.close()
+
+
+def test_chunks_cjk_fts_indexes_only_unspaced_and_follows_deletes(tmp_path):
+    from ossdex_core.chunks import backfill_cjk_chunks
+
+    conn = connect(build_fixture_db(tmp_path / "o.db"))
+    # Pure ASCII fixture DB should have zero rows in chunks_cjk
+    assert conn.execute("SELECT COUNT(*) FROM chunks_cjk").fetchone()[0] == 0
+
+    conn.execute(
+        "INSERT INTO repos(ghr_id, full_name, url, language, description, topics, license, stars, forks, "
+        "enrich_status, pushed_at, created_at, readme) VALUES "
+        "(201, 'cn/db', 'https://github.com/cn/db', 'Go', '高性能分布式数据库', '[\"db\"]', 'MIT', 5000, 100, "
+        "'ok', '2026-10-20', '2024-01-01', '# 简介\n这是一个开源分布式数据库引擎。')"
+    )
+    conn.commit()
+    index_chunks(conn)
+
+    cjk_ids = [r[0] for r in conn.execute("SELECT id FROM chunks_cjk")]
+    assert len(cjk_ids) == 2  # card + readme for repo 201 only; ASCII repos untouched
+    hits = conn.execute(
+        "SELECT rowid FROM chunks_cjk_fts WHERE chunks_cjk_fts MATCH ?", ('"数据库"',)
+    ).fetchall()
+    assert len(hits) == 2
+
+    # Rewriting the README to pure ASCII removes the readme chunk from chunks_cjk and chunks_cjk_fts
+    conn.execute("UPDATE repos SET description = 'Fast DB', readme = '# Intro\nPure ASCII now.' WHERE ghr_id = 201")
+    conn.commit()
+    index_chunks(conn)
+    assert conn.execute("SELECT COUNT(*) FROM chunks_cjk").fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT rowid FROM chunks_cjk_fts WHERE chunks_cjk_fts MATCH ?", ('"数据库"',)
+    ).fetchall() == []
+
+    # Re-add CJK and verify backfill + full rebuild + FTS5 integrity-check
+    conn.execute("UPDATE repos SET readme = '# 日本語\n高速な形態素解析エンジン。' WHERE ghr_id = 201")
+    conn.commit()
+    index_chunks(conn)
+    assert backfill_cjk_chunks(conn, force=True) == 1
+    assert len(conn.execute(
+        "SELECT rowid FROM chunks_cjk_fts WHERE chunks_cjk_fts MATCH ?", ('"形態素"',)
+    ).fetchall()) == 1
+    conn.execute("INSERT INTO chunks_cjk_fts(chunks_cjk_fts) VALUES ('integrity-check')")
+    conn.close()
+
+
 # ---- CLI ----
 
 

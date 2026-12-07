@@ -42,6 +42,8 @@ export const SORTS: [string, string][] = [
   ["forks", "Most forks"],
 ];
 
+const STAR_PRESETS = [1000, 5000, 10000, 50000];
+const FORK_PRESETS = [100, 500, 1000, 5000];
 const GAIN_PRESETS = [10, 50, 100, 500];
 
 const GAIN_WINDOWS: [string, string, string][] = [
@@ -49,6 +51,38 @@ const GAIN_WINDOWS: [string, string, string][] = [
   ["7", "Week", "7d (weekly)"],
   ["30", "Month", "30d (monthly)"],
 ];
+
+const UPDATED_PRESETS: { id: string; label: string; chip: string; kind: "after" | "before"; days: number }[] = [
+  { id: "30d", label: "Within 30 days", chip: "Updated within 30 days", kind: "after", days: 30 },
+  { id: "6m", label: "Within 6 months", chip: "Updated within 6 months", kind: "after", days: 182 },
+  { id: "1y", label: "Within 1 year", chip: "Updated within 1 year", kind: "after", days: 365 },
+  { id: "stale1y", label: "Inactive 1+ year", chip: "Inactive 1+ year", kind: "before", days: 365 },
+];
+
+const CREATED_PRESETS: { id: string; label: string; chip: string; days: number }[] = [
+  { id: "30d", label: "Within 30 days", chip: "Created within 30 days", days: 30 },
+  { id: "90d", label: "Within 90 days", chip: "Created within 90 days", days: 90 },
+  { id: "1y", label: "Within 1 year", chip: "Created within 1 year", days: 365 },
+  { id: "3y", label: "Within 3 years", chip: "Created within 3 years", days: 1095 },
+];
+
+const MONEY_SIGNALS: [string, string][] = [
+  ["sponsors", "Sponsors"],
+  ["hosted_cloud", "Hosted cloud"],
+  ["enterprise", "Enterprise"],
+  ["support_consulting", "Support & consulting"],
+  ["pricing", "Pricing"],
+];
+
+const MONEY_LABELS: Record<string, string> = Object.fromEntries(MONEY_SIGNALS);
+
+function moneyLabel(id: string): string {
+  return MONEY_LABELS[id] ?? id.replace(/_/g, " ");
+}
+
+function formatMinCount(n: number): string {
+  return n >= 1000 ? `${n / 1000}k+` : `${n}+`;
+}
 
 function FacetMenu(props: {
   title: string;
@@ -230,118 +264,143 @@ function rangeText(min: string, max: string): string {
   return lo && hi ? `${lo} – ${hi}` : lo || hi;
 }
 
-/** "1,500", "1.5k" or "2m" → "1500"; anything else → "". */
-function parseCount(text: string): string {
-  const m = text.trim().toLowerCase().replace(/[,_\s]/g, "").match(/^(\d+(?:\.\d+)?)([km]?)$/);
-  if (!m) return "";
-  return String(Math.round(Number(m[1]) * (m[2] === "k" ? 1e3 : m[2] === "m" ? 1e6 : 1)));
-}
-
-/** Number box that applies on blur or Enter, so typing doesn't refetch on every keystroke. */
-function CountInput(props: { value: string; placeholder: string; label: string; onCommit: (v: string) => void }) {
-  const [draft, setDraft] = useState(props.value);
-  useEffect(() => setDraft(props.value), [props.value]);
-  const commit = () => {
-    const v = parseCount(draft);
-    setDraft(v);
-    if (v !== props.value) props.onCommit(v);
-  };
-  return (
-    <input
-      type="text"
-      inputMode="numeric"
-      className="adv-input"
-      aria-label={props.label}
-      placeholder={props.placeholder}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") commit();
-      }}
-    />
-  );
-}
-
-function RangeField(props: {
+function ThresholdField(props: {
   label: string;
   min: string;
   max: string;
-  presets?: number[];
+  presets: number[];
   onChange: (min: string, max: string) => void;
 }) {
-  const { label, min, max } = props;
+  const { label, min, max, presets } = props;
   const hasValue = Boolean(min || max);
-  const commit = (lo: string, hi: string) => {
-    if (lo && hi && Number(lo) > Number(hi)) [lo, hi] = [hi, lo];
-    props.onChange(lo, hi);
-  };
+  const matchedPreset = !max && presets.some((p) => min === String(p));
+  const customText = hasValue && !matchedPreset ? rangeText(min, max) : "";
   return (
     <div className="adv-field">
       <div className="adv-field-head">
         <span className="adv-label">{label}</span>
         {hasValue && (
-          <button type="button" className="adv-field-clear" onClick={() => props.onChange("", "")}>
-            Clear
-          </button>
+          <span className="adv-field-meta">
+            {customText && <span className="adv-custom-val">{customText}</span>}
+            <button type="button" className="adv-field-clear" onClick={() => props.onChange("", "")}>
+              Clear
+            </button>
+          </span>
         )}
       </div>
-      <div className="adv-range">
-        <CountInput value={min} placeholder="Min" label={`Minimum ${label.toLowerCase()}`} onCommit={(v) => commit(v, max)} />
-        <span className="adv-dash" aria-hidden="true">–</span>
-        <CountInput value={max} placeholder="Max" label={`Maximum ${label.toLowerCase()}`} onCommit={(v) => commit(min, v)} />
+      <div className="preset-grid">
+        {presets.map((p) => {
+          const on = min === String(p) && !max;
+          return (
+            <button
+              key={p}
+              type="button"
+              className={`preset-btn ${on ? "active" : ""}`}
+              aria-pressed={on}
+              onClick={() => props.onChange(on ? "" : String(p), "")}
+            >
+              {formatMinCount(p)}
+            </button>
+          );
+        })}
       </div>
-      {props.presets && (
-        <div className="preset-grid">
-          {props.presets.map((p) => {
-            const on = min === String(p) && !max;
-            return (
-              <button
-                key={p}
-                type="button"
-                className={`preset-btn ${on ? "active" : ""}`}
-                onClick={() => commit(on ? "" : String(p), "")}
-              >
-                {p >= 1000 ? `${p / 1000}k` : p}+
-              </button>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }
 
-function DateField(props: { label: string; value: string; onChange: (v: string) => void; quick: [string, number][] }) {
+function UpdatedField(props: {
+  pushedAfter: string;
+  pushedBefore: string;
+  onChange: (patch: { pushed_after: string; pushed_before: string }) => void;
+}) {
+  const { pushedAfter, pushedBefore, onChange } = props;
+  const hasValue = Boolean(pushedAfter || pushedBefore);
+  const activePreset = UPDATED_PRESETS.find((p) =>
+    p.kind === "after"
+      ? pushedAfter === daysAgo(p.days) && !pushedBefore
+      : pushedBefore === daysAgo(p.days) && !pushedAfter,
+  );
+  const customParts = [
+    pushedAfter ? `≥ ${pushedAfter}` : "",
+    pushedBefore ? `< ${pushedBefore}` : "",
+  ].filter(Boolean);
+  const customText = hasValue && !activePreset ? customParts.join(" ") : "";
+
   return (
     <div className="adv-field">
       <div className="adv-field-head">
-        <span className="adv-label">{props.label}</span>
-        {props.value && (
-          <button type="button" className="adv-field-clear" onClick={() => props.onChange("")}>
-            Clear
-          </button>
+        <span className="adv-label">Last updated</span>
+        {hasValue && (
+          <span className="adv-field-meta">
+            {customText && <span className="adv-custom-val">{customText}</span>}
+            <button
+              type="button"
+              className="adv-field-clear"
+              onClick={() => onChange({ pushed_after: "", pushed_before: "" })}
+            >
+              Clear
+            </button>
+          </span>
         )}
       </div>
-      <input
-        type="date"
-        className="adv-input"
-        aria-label={props.label}
-        value={props.value}
-        max={daysAgo(0)}
-        onChange={(e) => props.onChange(e.target.value)}
-      />
-      <div className="adv-quick">
-        {props.quick.map(([text, days]) => {
-          const on = props.value === daysAgo(days);
+      <div className="preset-grid preset-grid--2">
+        {UPDATED_PRESETS.map((p) => {
+          const on = activePreset?.id === p.id;
           return (
             <button
-              key={text}
+              key={p.id}
               type="button"
               className={`preset-btn ${on ? "active" : ""}`}
-              onClick={() => props.onChange(on ? "" : daysAgo(days))}
+              aria-pressed={on}
+              onClick={() =>
+                onChange(
+                  on
+                    ? { pushed_after: "", pushed_before: "" }
+                    : p.kind === "after"
+                      ? { pushed_after: daysAgo(p.days), pushed_before: "" }
+                      : { pushed_after: "", pushed_before: daysAgo(p.days) },
+                )
+              }
             >
-              {text}
+              {p.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function CreatedField(props: { createdAfter: string; onChange: (created_after: string) => void }) {
+  const { createdAfter, onChange } = props;
+  const activePreset = CREATED_PRESETS.find((p) => createdAfter === daysAgo(p.days));
+  const customText = createdAfter && !activePreset ? `≥ ${createdAfter}` : "";
+
+  return (
+    <div className="adv-field">
+      <div className="adv-field-head">
+        <span className="adv-label">Created</span>
+        {createdAfter && (
+          <span className="adv-field-meta">
+            {customText && <span className="adv-custom-val">{customText}</span>}
+            <button type="button" className="adv-field-clear" onClick={() => onChange("")}>
+              Clear
+            </button>
+          </span>
+        )}
+      </div>
+      <div className="preset-grid preset-grid--2">
+        {CREATED_PRESETS.map((p) => {
+          const on = activePreset?.id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              className={`preset-btn ${on ? "active" : ""}`}
+              aria-pressed={on}
+              onClick={() => onChange(on ? "" : daysAgo(p.days))}
+            >
+              {p.label}
             </button>
           );
         })}
@@ -379,15 +438,37 @@ function AdvancedPanel(props: {
   onClose: () => void;
 }) {
   const { state: s, facets, onChange } = props;
+  const [showSpecificLicenses, setShowSpecificLicenses] = useState(s.licenses.length > 0);
   const toggleLicenseKind = (kind: string) =>
     onChange({
       license_kinds: s.license_kinds.includes(kind)
         ? s.license_kinds.filter((k) => k !== kind)
         : [...s.license_kinds, kind],
     });
+  const toggleMoney = (signal: string) =>
+    onChange({
+      money: s.money.includes(signal)
+        ? s.money.filter((m) => m !== signal)
+        : [...s.money, signal],
+    });
   const trendedHint = facets?.trended != null
     ? `On GitHub Trending in the last 30 days (${facets.trended.toLocaleString()} repos)`
     : "On GitHub Trending in the last 30 days";
+  const matchedGainPreset = GAIN_PRESETS.some((p) => s.min_gain === String(p));
+  const customGainText = s.min_gain && !matchedGainPreset ? `+${Number(s.min_gain).toLocaleString()}` : "";
+
+  const moneyFacets = facets?.money ?? [];
+  const moneyCounts = new Map(moneyFacets.map((f) => [f.value, f.count]));
+  const presentMoney = new Set([...moneyCounts.keys(), ...s.money]);
+  const orderedMoneyIds = [
+    ...MONEY_SIGNALS.map(([id]) => id).filter((id) => presentMoney.has(id)),
+    ...[...presentMoney].filter((id) => !(id in MONEY_LABELS)),
+  ];
+  const moneyItems: Facet[] = orderedMoneyIds.map((id) => ({
+    value: id,
+    count: moneyCounts.get(id) ?? 0,
+  }));
+
   return (
     <>
       <div className="adv-backdrop" onClick={props.onClose} />
@@ -449,13 +530,29 @@ function AdvancedPanel(props: {
                     );
                   })}
                 </div>
-                {facets?.licenses && facets.licenses.length > 0 && (
-                  <FacetMenu
-                    title="Specific licenses"
-                    items={facets.licenses}
-                    selected={s.licenses}
-                    onChange={(licenses) => onChange({ licenses })}
-                  />
+                {((facets?.licenses && facets.licenses.length > 0) || s.licenses.length > 0) && (
+                  <div className="adv-disclosure-wrap">
+                    <button
+                      type="button"
+                      className={`adv-disclosure ${showSpecificLicenses ? "open" : ""}`}
+                      aria-expanded={showSpecificLicenses}
+                      onClick={() => setShowSpecificLicenses((v) => !v)}
+                    >
+                      <span>
+                        Specific licenses
+                        {s.licenses.length > 0 && <span className="adv-disclosure-count"> ({s.licenses.length})</span>}
+                      </span>
+                      <IconChevronDown size={12} className="chev" />
+                    </button>
+                    {showSpecificLicenses && (
+                      <FacetMenu
+                        title="Specific licenses"
+                        items={facets?.licenses ?? []}
+                        selected={s.licenses}
+                        onChange={(licenses) => onChange({ licenses })}
+                      />
+                    )}
+                  </div>
                 )}
               </section>
             </div>
@@ -463,17 +560,18 @@ function AdvancedPanel(props: {
             <div className="adv-col">
               <section className="adv-section" aria-label="Popularity">
                 <h3 className="adv-legend">Popularity</h3>
-                <RangeField
-                  label="Stars"
+                <ThresholdField
+                  label="Minimum stars"
                   min={s.min_stars}
                   max={s.max_stars}
-                  presets={[100, 1000, 10000, 50000]}
+                  presets={STAR_PRESETS}
                   onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
                 />
-                <RangeField
-                  label="Forks"
+                <ThresholdField
+                  label="Minimum forks"
                   min={s.min_forks}
                   max={s.max_forks}
+                  presets={FORK_PRESETS}
                   onChange={(min_forks, max_forks) => onChange({ min_forks, max_forks })}
                 />
               </section>
@@ -487,24 +585,20 @@ function AdvancedPanel(props: {
                   onChange={(trended) => onChange({ trended })}
                 />
                 <div className="adv-field">
-                  <div className="adv-field-head">
-                    <span className="adv-label">Star gain</span>
-                    {s.min_gain && (
-                      <button type="button" className="adv-field-clear" onClick={() => onChange({ min_gain: "" })}>
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                  <div className="adv-gain-row">
-                    <CountInput
-                      value={s.min_gain}
-                      placeholder="Min"
-                      label="Minimum stars gained"
-                      onCommit={(min_gain) => onChange({ min_gain })}
-                    />
-                    <span className="adv-unit">stars in</span>
+                  <div className="adv-field-head adv-field-head--gain">
+                    <span className="adv-label-group">
+                      <span className="adv-label">Star gain</span>
+                      {s.min_gain && (
+                        <span className="adv-field-meta">
+                          {customGainText && <span className="adv-custom-val">{customGainText}</span>}
+                          <button type="button" className="adv-field-clear" onClick={() => onChange({ min_gain: "" })}>
+                            Clear
+                          </button>
+                        </span>
+                      )}
+                    </span>
                     <div
-                      className={`segmented ${s.min_gain ? "" : "segmented--muted"}`}
+                      className={`segmented segmented--compact ${s.min_gain ? "" : "segmented--muted"}`}
                       role="radiogroup"
                       aria-label="Gain window"
                     >
@@ -530,9 +624,10 @@ function AdvancedPanel(props: {
                           key={p}
                           type="button"
                           className={`preset-btn ${on ? "active" : ""}`}
+                          aria-pressed={on}
                           onClick={() => onChange({ min_gain: on ? "" : String(p) })}
                         >
-                          +{p}
+                          {`+${p}`}
                         </button>
                       );
                     })}
@@ -545,47 +640,44 @@ function AdvancedPanel(props: {
             <div className="adv-col">
               <section className="adv-section" aria-label="Activity">
                 <h3 className="adv-legend">Activity</h3>
-                <DateField
-                  label="Updated after"
-                  value={s.pushed_after}
-                  quick={[["Last 30d", 30], ["Last 6m", 182], ["Last 1y", 365]]}
-                  onChange={(pushed_after) =>
-                    onChange(
-                      pushed_after && s.pushed_before && pushed_after >= s.pushed_before
-                        ? { pushed_after, pushed_before: "" }
-                        : { pushed_after },
-                    )
-                  }
+                <UpdatedField
+                  pushedAfter={s.pushed_after}
+                  pushedBefore={s.pushed_before}
+                  onChange={(patch) => onChange(patch)}
                 />
-                <DateField
-                  label="Created after"
-                  value={s.created_after}
-                  quick={[["Last 90d", 90], ["Last 1y", 365], ["Last 3y", 1095]]}
+                <CreatedField
+                  createdAfter={s.created_after}
                   onChange={(created_after) => onChange({ created_after })}
-                />
-                <DateField
-                  label="Not updated since"
-                  value={s.pushed_before}
-                  quick={[["1y+ ago", 365], ["2y+ ago", 730]]}
-                  onChange={(pushed_before) =>
-                    onChange(
-                      pushed_before && s.pushed_after && pushed_before <= s.pushed_after
-                        ? { pushed_before, pushed_after: "" }
-                        : { pushed_before },
-                    )
-                  }
                 />
               </section>
 
-              {facets?.money && facets.money.length > 0 && (
+              {moneyItems.length > 0 && (
                 <section className="adv-section" aria-label="Business signals">
-                  <h3 className="adv-legend"><IconSparkles size={12} /> Business signals</h3>
-                  <FacetMenu
-                    title="Business signals"
-                    items={facets.money}
-                    selected={s.money}
-                    onChange={(money) => onChange({ money })}
-                  />
+                  <div className="adv-field-head">
+                    <h3 className="adv-legend"><IconSparkles size={12} /> Business signals</h3>
+                    {s.money.length > 0 && (
+                      <button type="button" className="adv-field-clear" onClick={() => onChange({ money: [] })}>
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="adv-signal-list">
+                    {moneyItems.map((m) => {
+                      const checked = s.money.includes(m.value);
+                      return (
+                        <button
+                          key={m.value}
+                          type="button"
+                          className={`adv-signal-btn ${checked ? "active" : ""}`}
+                          aria-pressed={checked}
+                          onClick={() => toggleMoney(m.value)}
+                        >
+                          <span className="adv-signal-name">{moneyLabel(m.value)}</span>
+                          <span className="count">{checked ? "✓" : m.count.toLocaleString()}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </section>
               )}
             </div>
@@ -620,8 +712,9 @@ function AdvancedPanel(props: {
 /** How many filters the Advanced panel holds (excludes top-bar Topics, Lists, Language and Saved). */
 function advancedCount(s: ListState): number {
   return [
-    s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended, s.pushed_after, s.pushed_before,
-    s.created_after, s.with_readme, s.mentions_paper, s.licensed_only,
+    s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended,
+    s.pushed_after || s.pushed_before, s.created_after,
+    s.with_readme, s.mentions_paper, s.licensed_only,
   ].filter(Boolean).length
     + s.licenses.length + s.license_kinds.length + s.money.length;
 }
@@ -848,7 +941,7 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
     ...s.license_kinds.map((v) => ({
       key: `kind-${v}`,
       kind: "other" as const,
-      label: `License: ${v}`,
+      label: `License: ${LICENSE_KINDS.find((k) => k.id === v)?.label ?? v}`,
       clear: () => onChange({ license_kinds: s.license_kinds.filter((x) => x !== v) }),
     })),
     ...s.licenses.map((v) => ({
@@ -869,7 +962,7 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
     ...s.money.map((m) => ({
       key: `money:${m}`,
       kind: "other" as const,
-      label: `Business: ${m.replace("_", " ")}`,
+      label: `Business: ${moneyLabel(m)}`,
       clear: () => onChange({ money: s.money.filter((x) => x !== m) }),
     })),
     ...(s.mentions_paper
@@ -882,13 +975,34 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
       ? [{ key: "licensed", kind: "other" as const, label: "Licensed only", clear: () => onChange({ licensed_only: false }) }]
       : []),
     ...(s.pushed_after
-      ? [{ key: "pushed_after", kind: "other" as const, label: `Updated ≥ ${s.pushed_after}`, clear: () => onChange({ pushed_after: "" }) }]
+      ? [{
+          key: "pushed_after",
+          kind: "other" as const,
+          label:
+            UPDATED_PRESETS.find((p) => p.kind === "after" && daysAgo(p.days) === s.pushed_after)?.chip ??
+            `Updated ≥ ${s.pushed_after}`,
+          clear: () => onChange({ pushed_after: "" }),
+        }]
       : []),
     ...(s.pushed_before
-      ? [{ key: "pushed_before", kind: "other" as const, label: `Updated < ${s.pushed_before}`, clear: () => onChange({ pushed_before: "" }) }]
+      ? [{
+          key: "pushed_before",
+          kind: "other" as const,
+          label:
+            UPDATED_PRESETS.find((p) => p.kind === "before" && daysAgo(p.days) === s.pushed_before)?.chip ??
+            `Updated < ${s.pushed_before}`,
+          clear: () => onChange({ pushed_before: "" }),
+        }]
       : []),
     ...(s.created_after
-      ? [{ key: "created_after", kind: "other" as const, label: `Created ≥ ${s.created_after}`, clear: () => onChange({ created_after: "" }) }]
+      ? [{
+          key: "created_after",
+          kind: "other" as const,
+          label:
+            CREATED_PRESETS.find((p) => daysAgo(p.days) === s.created_after)?.chip ??
+            `Created ≥ ${s.created_after}`,
+          clear: () => onChange({ created_after: "" }),
+        }]
       : []),
   ];
   if (chips.length === 0) return null;

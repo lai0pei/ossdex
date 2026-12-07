@@ -109,7 +109,68 @@ CREATE TABLE IF NOT EXISTS trending_devs (
   login TEXT NOT NULL, name TEXT, avatar_url TEXT,
   popular_repo TEXT, popular_repo_desc TEXT,
   PRIMARY KEY (day, since, rank)) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS repo_facts (
+  ghr_id INTEGER PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  full_name_lower TEXT NOT NULL,
+  description TEXT,
+  stars INTEGER,
+  forks INTEGER,
+  language TEXT,
+  license TEXT,
+  license_lower TEXT,
+  created_at TEXT,
+  pushed_at TEXT,
+  has_readme INTEGER NOT NULL,
+  topics TEXT
+);
+CREATE INDEX IF NOT EXISTS repo_facts_stars ON repo_facts(stars DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_license_lower ON repo_facts(license_lower);
+CREATE INDEX IF NOT EXISTS repo_facts_license ON repo_facts(license);
+CREATE INDEX IF NOT EXISTS repo_facts_forks ON repo_facts(forks DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_created ON repo_facts(created_at DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_name ON repo_facts(full_name_lower);
+
+CREATE TABLE IF NOT EXISTS repo_topics (
+  topic TEXT NOT NULL,
+  ghr_id INTEGER NOT NULL,
+  PRIMARY KEY (topic, ghr_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS repo_topics_repo ON repo_topics(ghr_id);
+
+CREATE TABLE IF NOT EXISTS repo_signals (
+  signal TEXT NOT NULL,
+  ghr_id INTEGER NOT NULL,
+  PRIMARY KEY (signal, ghr_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS repo_signals_repo ON repo_signals(ghr_id);
+
+CREATE TABLE IF NOT EXISTS chunks_cjk (
+  id INTEGER PRIMARY KEY
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_cjk_fts USING fts5(
+  text, heading, content='chunks', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_cjk_ad AFTER DELETE ON chunks
+WHEN EXISTS (SELECT 1 FROM chunks_cjk WHERE id = old.id)
+BEGIN
+  INSERT INTO chunks_cjk_fts(chunks_cjk_fts, rowid, text, heading)
+  VALUES ('delete', old.id, old.text, old.heading);
+  DELETE FROM chunks_cjk WHERE id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_cjk_au AFTER UPDATE ON chunks
+WHEN EXISTS (SELECT 1 FROM chunks_cjk WHERE id = old.id)
+BEGIN
+  INSERT INTO chunks_cjk_fts(chunks_cjk_fts, rowid, text, heading)
+  VALUES ('delete', old.id, old.text, old.heading);
+  DELETE FROM chunks_cjk WHERE id = old.id;
+END;
 """
+
+_VISIBLE_SQL = "COALESCE(enrich_status, '') NOT IN (" + ",".join(f"'{s}'" for s in HIDDEN) + ")"
 
 # GitHub timestamps are `...Z`; ours use the same shape so they compare correctly as text.
 def now_iso() -> str:
@@ -120,12 +181,142 @@ def today_iso() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
-def finish(conn: sqlite3.Connection) -> bool:
-    """End-of-run housekeeping: refresh the query planner's statistics, then fold the write-ahead
-    log back into the database and truncate it. Readers that never stop (the web server) would
-    otherwise keep the WAL file growing. Returns False if readers held it up (it is retried on the
-    next run)."""
+def rebuild_facts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Atomically rebuild the narrow `repo_facts`, `repo_topics` and `repo_signals` lookup tables
+    for visible repos only. Readers under WAL see either the complete previous snapshot or the
+    complete new snapshot, never a half-built table."""
     conn.commit()
+    prev_iso = conn.isolation_level
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("DROP TABLE IF EXISTS repo_facts_new")
+            conn.execute("DROP TABLE IF EXISTS repo_topics_new")
+            conn.execute("DROP TABLE IF EXISTS repo_signals_new")
+
+            conn.execute("""
+                CREATE TABLE repo_facts_new (
+                  ghr_id INTEGER PRIMARY KEY,
+                  full_name TEXT NOT NULL,
+                  full_name_lower TEXT NOT NULL,
+                  description TEXT,
+                  stars INTEGER,
+                  forks INTEGER,
+                  language TEXT,
+                  license TEXT,
+                  license_lower TEXT,
+                  created_at TEXT,
+                  pushed_at TEXT,
+                  has_readme INTEGER NOT NULL,
+                  topics TEXT
+                )
+            """)
+            conn.execute(f"""
+                INSERT INTO repo_facts_new (
+                  ghr_id, full_name, full_name_lower, description, stars, forks, language, license,
+                  license_lower, created_at, pushed_at, has_readme, topics
+                )
+                SELECT
+                  ghr_id,
+                  full_name,
+                  lower(full_name),
+                  description,
+                  stars,
+                  forks,
+                  lower(language),
+                  license,
+                  lower(license),
+                  created_at,
+                  pushed_at,
+                  CASE WHEN readme IS NOT NULL THEN 1 ELSE 0 END,
+                  topics
+                FROM repos
+                WHERE {_VISIBLE_SQL}
+            """)
+
+            conn.execute("""
+                CREATE TABLE repo_topics_new (
+                  topic TEXT NOT NULL,
+                  ghr_id INTEGER NOT NULL,
+                  PRIMARY KEY (topic, ghr_id)
+                ) WITHOUT ROWID
+            """)
+            conn.execute("""
+                INSERT OR IGNORE INTO repo_topics_new (topic, ghr_id)
+                SELECT lower(t.value), f.ghr_id
+                FROM repo_facts_new f,
+                     json_each(CASE WHEN json_valid(f.topics) THEN f.topics ELSE '[]' END) t
+                WHERE t.value IS NOT NULL AND lower(t.value) <> ''
+            """)
+
+            conn.execute("""
+                CREATE TABLE repo_signals_new (
+                  signal TEXT NOT NULL,
+                  ghr_id INTEGER NOT NULL,
+                  PRIMARY KEY (signal, ghr_id)
+                ) WITHOUT ROWID
+            """)
+            has_money = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_money'"
+            ).fetchone() is not None
+            if has_money:
+                conn.execute("""
+                    INSERT OR IGNORE INTO repo_signals_new (signal, ghr_id)
+                    SELECT j.value, m.ghr_id
+                    FROM repo_money m
+                    JOIN repo_facts_new f ON f.ghr_id = m.ghr_id,
+                         json_each(CASE WHEN json_valid(m.signals) THEN m.signals ELSE '[]' END) j
+                    WHERE j.value IS NOT NULL AND j.value <> ''
+                """)
+                conn.execute("""
+                    INSERT OR IGNORE INTO repo_signals_new (signal, ghr_id)
+                    SELECT 'sponsors', m.ghr_id
+                    FROM repo_money m
+                    JOIN repo_facts_new f ON f.ghr_id = m.ghr_id
+                    WHERE COALESCE(m.funding, '[]') NOT IN ('', '[]')
+                """)
+
+            conn.execute("DROP TABLE IF EXISTS repo_facts")
+            conn.execute("ALTER TABLE repo_facts_new RENAME TO repo_facts")
+            conn.execute("CREATE INDEX repo_facts_stars ON repo_facts(stars DESC, ghr_id)")
+            conn.execute("CREATE INDEX repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id)")
+            conn.execute("CREATE INDEX repo_facts_license_lower ON repo_facts(license_lower)")
+            conn.execute("CREATE INDEX repo_facts_license ON repo_facts(license)")
+            conn.execute("CREATE INDEX repo_facts_forks ON repo_facts(forks DESC, ghr_id)")
+            conn.execute("CREATE INDEX repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id)")
+            conn.execute("CREATE INDEX repo_facts_created ON repo_facts(created_at DESC, ghr_id)")
+            conn.execute("CREATE INDEX repo_facts_name ON repo_facts(full_name_lower)")
+
+            conn.execute("DROP TABLE IF EXISTS repo_topics")
+            conn.execute("ALTER TABLE repo_topics_new RENAME TO repo_topics")
+            conn.execute("CREATE INDEX repo_topics_repo ON repo_topics(ghr_id)")
+
+            conn.execute("DROP TABLE IF EXISTS repo_signals")
+            conn.execute("ALTER TABLE repo_signals_new RENAME TO repo_signals")
+            conn.execute("CREATE INDEX repo_signals_repo ON repo_signals(ghr_id)")
+
+            set_meta(conn, "facts_ready", "1")
+            counts = {
+                "repos": conn.execute("SELECT COUNT(*) FROM repo_facts").fetchone()[0],
+                "topics": conn.execute("SELECT COUNT(*) FROM repo_topics").fetchone()[0],
+                "signals": conn.execute("SELECT COUNT(*) FROM repo_signals").fetchone()[0],
+            }
+            conn.execute("COMMIT")
+            return counts
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.isolation_level = prev_iso
+
+
+def finish(conn: sqlite3.Connection) -> bool:
+    """End-of-run housekeeping: rebuild narrow lookup tables, refresh the query planner's
+    statistics, then fold the write-ahead log back into the database and truncate it. Readers that
+    never stop (the web server) would otherwise keep the WAL file growing. Returns False if readers
+    held it up (it is retried on the next run)."""
+    rebuild_facts(conn)
     conn.execute("PRAGMA optimize")
     busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     return not busy
@@ -334,4 +525,6 @@ def prune(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict[str, int]:
     if not dry_run:
         touch_sync(conn)
         conn.commit()
+        if get_meta(conn, "facts_ready") == "1":
+            rebuild_facts(conn)
     return out

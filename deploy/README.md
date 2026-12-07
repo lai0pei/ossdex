@@ -39,7 +39,11 @@ is how many requests are served in parallel.
 2. SSL/TLS -> Origin Server -> create an Origin Certificate; save as `/etc/caddy/origin.pem` and
    `origin.key` (readable by `caddy`).
 3. Put `deploy/Caddyfile` at `/etc/caddy/Caddyfile` (change the host), then `systemctl reload caddy`.
-4. Caching -> Cache Rules: cache `/api/*` (respect origin headers).
+4. Caching -> Cache Rules: create a Cache Rule matching
+   `http.host eq "ossdex.example.com" and starts_with(http.request.uri.path, "/api/") and http.request.uri.path ne "/mcp"`
+   with **Eligible for cache** and **Edge TTL: Use cache-control header if present** (the server sends
+   `Cache-Control: public, max-age=300` for lists/facets and `max-age=60` for `/api/status`, and the
+   cache key includes the query string). Cloudflare does not cache JSON responses without this rule.
 5. Security: keep **Bot Fight Mode off**. It can challenge Anthropic's server-to-server connector
    requests, and the connector then fails.
 6. `sudo deploy/cloudflare-firewall.sh` -- 443 only from Cloudflare, plus SSH.
@@ -54,6 +58,7 @@ authentication. It then shows up in the Claude mobile app. No account is needed 
 ## 6. Check
 ```sh
 curl https://ossdex.example.com/api/status
+curl -I https://ossdex.example.com/api/facets   # run twice and check `cf-cache-status: HIT`
 npx @modelcontextprotocol/inspector      # Streamable HTTP, URL https://ossdex.example.com/mcp
 uv run python scripts/loadtest.py --help # then run it against the public URL
 ```

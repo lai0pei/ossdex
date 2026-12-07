@@ -24,10 +24,12 @@ RECHECK_SECONDS = 5.0
 
 class ResponseCache:
     def __init__(self, db: ReadDb, *, max_entries: int = MAX_ENTRIES, max_bytes: int = MAX_BYTES,
-                 recheck: float = RECHECK_SECONDS, clock: Callable[[], float] = time.monotonic):
+                 recheck: float = RECHECK_SECONDS, clock: Callable[[], float] = time.monotonic,
+                 on_change: Callable[[int], None] | None = None):
         self.db = db
         self.max_entries, self.max_bytes, self.recheck, self.clock = (
             max_entries, max_bytes, recheck, clock)
+        self.on_change = on_change
         self._data: OrderedDict[object, bytes] = OrderedDict()
         self._bytes = 0
         self._lock = threading.Lock()
@@ -41,11 +43,17 @@ class ResponseCache:
             return
         self._checked = now
         version = self.db.data_version()
+        changed_to: int | None = None
         with self._lock:
             if version != self._version:
+                prev = self._version
                 self._data.clear()
                 self._bytes = 0
                 self._version = version
+                if prev is not None:
+                    changed_to = version
+        if changed_to is not None and self.on_change is not None:
+            self.on_change(changed_to)
 
     def snapshot(self) -> int | None:
         """The database version a request starts under. Pass it to `put` so an answer computed
@@ -98,6 +106,22 @@ class ResponseCache:
             self.put(self.tool_key(name, arguments), json.dumps(result, default=str).encode(),
                      version)
 
+    def put_api_json(self, path: str, query_string: str | bytes, payload: object,
+                     version: int | None = None) -> None:
+        """Store a JSON API payload under the exact key and wire format `ApiCacheMiddleware` uses."""
+        self.put(api_cache_key(path, query_string), pack_json(payload), version)
+
+
+def api_cache_key(path: str, query_string: str | bytes = b"") -> tuple:
+    qs = query_string.decode("latin-1") if isinstance(query_string, bytes) else query_string
+    query = tuple(sorted(parse_qsl(qs, keep_blank_values=True)))
+    return ("api", path, query)
+
+
+def pack_json(payload: object) -> bytes:
+    body = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    return _pack([(b"content-type", b"application/json")], body)
+
 
 class ApiCacheMiddleware:
     """Pure ASGI middleware: caches 200 replies to `GET /api/*` and tells browsers and CDNs how long
@@ -114,9 +138,7 @@ class ApiCacheMiddleware:
 
     @staticmethod
     def _key(scope) -> tuple:
-        query = tuple(sorted(parse_qsl(scope["query_string"].decode("latin-1"),
-                                       keep_blank_values=True)))
-        return ("api", scope["path"], query)
+        return api_cache_key(scope["path"], scope["query_string"])
 
     def _cache_control(self, scope) -> bytes:
         age = self.status_max_age if scope["path"] == "/api/status" else self.max_age

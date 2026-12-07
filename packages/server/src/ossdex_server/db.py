@@ -72,11 +72,19 @@ class ReadDb:
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
         self._have: set[str] = set()
+        self._facts_ready_version: int | None = None
+        self._facts_ready: bool | None = None
+        self._cjk_ready_version: int | None = None
+        self._cjk_ready: bool | None = None
         self._ver_conn: sqlite3.Connection | None = None
         self._ver_lock = threading.Lock()
         self._gain_lock = threading.Lock()
         self._gain_version: int | None = None
         self._gain_cache: dict[int, object] = {}
+        self._chunks_count_version: int | None = None
+        self._chunks_count: int | None = None
+        self._visible_ids_version: int | None = None
+        self._visible_ids: frozenset[int] | None = None
         if check_schema:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version != SCHEMA_VERSION:
@@ -169,6 +177,65 @@ class ReadDb:
     def has_trending(self) -> bool:  # GitHub Trending snapshots
         return self._has("trending_repos", "trending_devs")
 
+    @property
+    def has_facts(self) -> bool:  # narrow visible-only lookup tables (repo_facts/topics/signals)
+        version = self.data_version()
+        with self._gain_lock:
+            if self._facts_ready_version == version and self._facts_ready is not None:
+                return self._facts_ready
+        ok = self._has("repo_facts", "repo_topics", "repo_signals") and self.meta("facts_ready") == "1"
+        with self._gain_lock:
+            self._facts_ready_version = version
+            self._facts_ready = ok
+        return ok
+
+    @property
+    def has_cjk_fts(self) -> bool:  # trigram FTS5 index over unspaced-script chunks
+        version = self.data_version()
+        with self._gain_lock:
+            if self._cjk_ready_version == version and self._cjk_ready is not None:
+                return self._cjk_ready
+        ok = False
+        if self._has("chunks_cjk", "chunks_cjk_fts") and self.meta("cjk_fts_ready") == "1":
+            raw_max = self.meta("cjk_fts_max_id")
+            if raw_max is not None:
+                cur_max = self.scalar("SELECT COALESCE(MAX(id), 0) FROM chunks") or 0
+                ok = int(cur_max) <= int(raw_max)
+            else:
+                ok = True
+        with self._gain_lock:
+            self._cjk_ready_version = version
+            self._cjk_ready = ok
+        return ok
+
+    def chunks_count(self) -> int:
+        """Total rows in `chunks`, cached per database version."""
+        version = self.data_version()
+        with self._gain_lock:
+            if self._chunks_count_version == version and self._chunks_count is not None:
+                return self._chunks_count
+        count = int(self.scalar("SELECT COUNT(*) FROM chunks") or 0)
+        with self._gain_lock:
+            self._chunks_count_version = version
+            self._chunks_count = count
+        return count
+
+    def visible_ids(self) -> frozenset[int]:
+        """All visible `ghr_id`s, cached per database version."""
+        version = self.data_version()
+        with self._gain_lock:
+            if self._visible_ids_version == version and self._visible_ids is not None:
+                return self._visible_ids
+        if self.has_facts:
+            sql = "SELECT ghr_id FROM repo_facts"
+        else:
+            sql = f"SELECT ghr_id FROM repos WHERE {VISIBLE}"
+        ids = frozenset(r[0] for r in self.query(sql))
+        with self._gain_lock:
+            self._visible_ids_version = version
+            self._visible_ids = ids
+        return ids
+
     def data_version(self) -> int:
         """Changes whenever another connection (the collector) commits. It is only meaningful on one
         long-lived connection, so this uses its own, not the per-thread ones."""
@@ -241,7 +308,12 @@ class ReadDb:
 
     def history_days(self) -> int:
         """How many days of star snapshots exist (a growth window needs at least that many)."""
-        row = self.one("SELECT julianday(MAX(day)) - julianday(MIN(day)) FROM repo_stats")
+        # Two scalar subqueries let SQLite answer each end via an O(log N) seek on repo_stats_day
+        # instead of scanning the entire index.
+        row = self.one(
+            "SELECT julianday((SELECT MAX(day) FROM repo_stats)) - "
+            "julianday((SELECT MIN(day) FROM repo_stats))"
+        )
         return int(row[0] or 0) if row else 0
 
     def close(self) -> None:
@@ -255,6 +327,14 @@ class ReadDb:
         with self._gain_lock:
             self._gain_cache.clear()
             self._gain_version = None
+            self._chunks_count = None
+            self._chunks_count_version = None
+            self._visible_ids = None
+            self._visible_ids_version = None
+            self._facts_ready = None
+            self._facts_ready_version = None
+            self._cjk_ready = None
+            self._cjk_ready_version = None
 
 
 def open_db(path: Path) -> ReadDb:

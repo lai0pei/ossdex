@@ -137,12 +137,18 @@ def readmes(limit: int = typer.Option(None, help="fetch at most this many README
 
 @app.command()
 def index(full: bool = typer.Option(False, "--full", help="rebuild the search chunks from scratch")) -> None:
-    """Build the keyword-search chunks (`update` already does this after fetching)."""
+    """Build the keyword-search chunks and narrow lookup tables (`update` already does this)."""
     from ossdex_core.chunks import index_chunks
-    from ossdex_core.store import connect
+    from ossdex_core.store import connect, rebuild_facts
 
-    c = index_chunks(connect(load_settings().db_path), full=full)
-    typer.echo(f"chunks: {c['written']} written, {c['removed']} removed, {c['chunks']} total")
+    conn = connect(load_settings().db_path)
+    try:
+        c = index_chunks(conn, full=full)
+        f = rebuild_facts(conn)
+        typer.echo(f"chunks: {c['written']} written, {c['removed']} removed, {c['chunks']} total; "
+                   f"facts: {f['repos']} repos, {f['topics']} topics, {f['signals']} signals")
+    finally:
+        conn.close()
 
 
 @app.command()
@@ -247,6 +253,8 @@ def enrich(offline: bool = typer.Option(False, "--offline", help="skip the arXiv
     conn = connect(load_settings().db_path)
     try:
         _print_enrich(enrich_all(conn, offline=offline, log=_log))
+        from ossdex_core.store import rebuild_facts
+        rebuild_facts(conn)
     finally:
         conn.close()
 

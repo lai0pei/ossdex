@@ -126,6 +126,14 @@ export default function App() {
 
   const inTrending = state.view === "trending";
   const listKey = listParams.toString();
+  const facetKey = facetParams.toString();
+  const [debouncedFacetKey, setDebouncedFacetKey] = useState(facetKey);
+  useEffect(() => {
+    if (facetKey === debouncedFacetKey) return;
+    const t = setTimeout(() => setDebouncedFacetKey(facetKey), 250);
+    return () => clearTimeout(t);
+  }, [facetKey, debouncedFacetKey]);
+
   const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000 });
   const repos = useQuery({
     queryKey: ["repos", listKey],
@@ -134,8 +142,8 @@ export default function App() {
     enabled: !inTrending,
   });
   const facets = useQuery({
-    queryKey: ["facets", facetParams.toString()],
-    queryFn: ({ signal }) => fetchFacets(facetParams, signal),
+    queryKey: ["facets", debouncedFacetKey],
+    queryFn: ({ signal }) => fetchFacets(new URLSearchParams(debouncedFacetKey), signal),
     placeholderData: keepPreviousData,
     enabled: !inTrending,
   });

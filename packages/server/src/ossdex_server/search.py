@@ -7,6 +7,9 @@ import json
 import re
 import unicodedata
 
+from ossdex_core.text import UNSPACED_CLASS as _UNSPACED_CLASS
+from ossdex_core.text import has_unspaced as _has_unspaced
+
 from .db import VISIBLE, ReadDb
 from .repo_query import (
     RepoFilters,
@@ -26,16 +29,6 @@ STOPWORDS = frozenset(
 )
 
 
-# Scripts without word spaces (plus Hangul for agglutinative particle suffixes):
-# CJK Unified Ideographs, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar.
-_UNSPACED_CLASS = (
-    r"\u3040-\u30ff\u31f0-\u31ff"
-    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
-    r"\U00020000-\U0002fa1f"
-    r"\uac00-\ud7af\u1100-\u11ff\u3130-\u318f"
-    r"\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f"
-)
-_UNSPACED_RE = re.compile(f"[{_UNSPACED_CLASS}]")
 # Keep unspaced script runs separate from spaced-script word runs (preserving Indic vowel signs).
 _TOKEN_RE = re.compile(
     rf"[{_UNSPACED_CLASS}]+|(?:[^\W{_UNSPACED_CLASS}]|[\u0300-\u036f\u0900-\u0d7f])+"
@@ -45,9 +38,8 @@ _TOKEN_RE = re.compile(
 _MIXED_NAME_RE = re.compile(rf"[{_UNSPACED_CLASS}]+|[^{_UNSPACED_CLASS}\s]+")
 _CJK_PUNCT_BREAK = frozenset("。！？，、；：")
 
-
-def _has_unspaced(text: str) -> bool:
-    return bool(_UNSPACED_RE.search(text))
+FREQUENT_MIN_CHUNKS = 5000  # below this corpus size, never treat terms as too frequent
+FREQUENT_RATIO = 0.15       # terms in >15% of chunks are dropped from multi-word README queries
 
 
 def _normalize_query(q: str) -> str:
@@ -104,20 +96,30 @@ def _lexical(db: ReadDb, terms: list[str], allowed: set[int] | None) -> list[tup
     need_fold = any(not t.isascii() and not unspaced for t, _, unspaced, _ in prepared)
 
     conds, params = [], []
+    use_facts = db.has_facts
     if all(t.isascii() for t in terms):  # SQLite's lower() is ASCII-only
+        name_col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
+        lang_col = "r.language" if use_facts else "lower(r.language)"
         for t in terms:
-            conds.append("instr(lower(full_name), ?) > 0 OR instr(lower(description), ?) > 0 "
-                         "OR instr(lower(topics), ?) > 0 OR lower(language) = ?")
+            conds.append(f"instr({name_col}, ?) > 0 OR instr(lower(r.description), ?) > 0 "
+                         f"OR instr(lower(r.topics), ?) > 0 OR {lang_col} = ?")
             params += [t, t, t, t]
     elif all(_has_unspaced(t) for t in terms):  # caseless scripts: direct instr() prefilter
         for t in terms:
-            conds.append("instr(full_name, ?) > 0 OR instr(COALESCE(description, ''), ?) > 0 "
-                         "OR instr(COALESCE(topics, ''), ?) > 0")
+            conds.append("instr(r.full_name, ?) > 0 OR instr(COALESCE(r.description, ''), ?) > 0 "
+                         "OR instr(COALESCE(r.topics, ''), ?) > 0")
             params += [t, t, t]
-    where = f" AND ({' OR '.join(conds)})" if conds else ""
+    if use_facts:
+        where = f" WHERE {' OR '.join(conds)}" if conds else ""
+        sql = f"SELECT r.ghr_id, r.full_name, r.description, r.topics, r.language FROM repo_facts r{where}"
+    else:
+        where = f" AND ({' OR '.join(conds)})" if conds else ""
+        sql = (
+            "SELECT r.ghr_id, r.full_name, r.description, r.topics, r.language "
+            f"FROM repos r WHERE {VISIBLE}{where}"
+        )
     out = []
-    for r in db.query("SELECT ghr_id, full_name, description, topics, language FROM repos "
-                      f"WHERE {VISIBLE}{where}", params):
+    for r in db.query(sql, params):
         if allowed is not None and r["ghr_id"] not in allowed:
             continue
         name = _fold_diacritics(r["full_name"]) if need_fold else r["full_name"].lower()
@@ -164,9 +166,14 @@ def _unspaced_chunk_hits(
     readme_only: bool = True,
 ) -> tuple[set[int], dict[int, tuple[int, str]]]:
     """Find chunks containing an unspaced-script substring (Chinese/Japanese/Korean/Thai/...).
-    Uses the `chunks_repo` index when `allowed` is small; otherwise scans `chunks` directly.
+    When `chunks_cjk_fts` is available:
+    - terms of >= 3 chars use the trigram FTS5 index directly;
+    - 1-2 char terms scan only `chunks_cjk` (the unspaced-script subset) or `chunks_repo` when
+      `allowed` is small.
+    Falls back to scanning `chunks` directly on older databases.
     Returns `(matched_ghr_ids, {ghr_id: (best_chunk_id, kind)})` preferring heading matches."""
-    kind_sql = "kind = 'readme' AND " if readme_only else ""
+    kind_sql = "c.kind = 'readme' AND " if readme_only else ""
+    kind_and = " AND c.kind = 'readme'" if readme_only else ""
     hits: set[int] = set()
     best: dict[int, tuple[int, str]] = {}
     heading_matched: set[int] = set()
@@ -183,24 +190,47 @@ def _unspaced_chunk_hits(
                 if in_heading:
                     heading_matched.add(gid)
 
+    has_cjk = db.has_cjk_fts
+    if has_cjk and len(term) >= 3:
+        escaped = term.replace('"', '""')
+        _consume(
+            db.query(
+                "SELECT c.id, c.ghr_id, c.kind, c.heading "
+                "FROM chunks_cjk_fts f JOIN chunks c ON c.id = f.rowid "
+                f"WHERE chunks_cjk_fts MATCH ?{kind_and}",
+                (f'"{escaped}"',),
+            )
+        )
+        return hits, best
+
     if allowed is not None and len(allowed) <= 1000:
         ids = sorted(allowed)
+        cjk_join = "JOIN chunks_cjk j ON j.id = c.id " if has_cjk else ""
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
             marks = ",".join("?" * len(part))
             _consume(
                 db.query(
-                    f"SELECT id, ghr_id, kind, heading FROM chunks "
-                    f"WHERE ghr_id IN ({marks}) AND {kind_sql}"
-                    "(instr(text, ?) > 0 OR instr(COALESCE(heading, ''), ?) > 0)",
+                    f"SELECT c.id, c.ghr_id, c.kind, c.heading FROM chunks c {cjk_join}"
+                    f"WHERE c.ghr_id IN ({marks}) AND {kind_sql}"
+                    "(instr(c.text, ?) > 0 OR instr(COALESCE(c.heading, ''), ?) > 0)",
                     [*part, term, term],
                 )
             )
+    elif has_cjk:
+        _consume(
+            db.query(
+                "SELECT c.id, c.ghr_id, c.kind, c.heading "
+                "FROM chunks_cjk j CROSS JOIN chunks c ON c.id = j.id "
+                f"WHERE {kind_sql}(instr(c.text, ?) > 0 OR instr(COALESCE(c.heading, ''), ?) > 0)",
+                (term, term),
+            )
+        )
     else:
         _consume(
             db.query(
-                f"SELECT id, ghr_id, kind, heading FROM chunks "
-                f"WHERE {kind_sql}(instr(text, ?) > 0 OR instr(COALESCE(heading, ''), ?) > 0)",
+                f"SELECT c.id, c.ghr_id, c.kind, c.heading FROM chunks c "
+                f"WHERE {kind_sql}(instr(c.text, ?) > 0 OR instr(COALESCE(c.heading, ''), ?) > 0)",
                 (term, term),
             )
         )
@@ -215,8 +245,10 @@ def search(
 ) -> list[dict]:
     """Ranked repo DTOs (see repo_query.rows_to_dtos) plus `score`, `why` and `snippet`."""
     f = filters or RepoFilters()
-    where, wparams = where_clause(f, db.latest_day())
-    has_filters = where != VISIBLE
+    use_facts = db.has_facts
+    table = "repo_facts" if use_facts else "repos"
+    where, wparams = where_clause(f, db.latest_day(), use_facts=use_facts)
+    has_filters = (where != "1 = 1") if use_facts else (where != VISIBLE)
     allowed = matching_ids(db, f)
     if not allowed:
         return []
@@ -237,7 +269,7 @@ def search(
             rows = db.query(
                 "SELECT f.rowid AS id, c.ghr_id, c.kind "
                 "FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-                f"WHERE chunks_fts MATCH ? AND c.ghr_id IN (SELECT r.ghr_id FROM repos r WHERE {where}) "
+                f"WHERE chunks_fts MATCH ? AND c.ghr_id IN (SELECT r.ghr_id FROM {table} r WHERE {where}) "
                 "ORDER BY bm25(chunks_fts) LIMIT ?",
                 [match, *wparams, CANDIDATES],
             )
@@ -385,7 +417,17 @@ def _non_ascii_name_or_desc_rows(
         return [], set()
     folded = [_fold_diacritics(t) for t in terms]
     unspaced = sorted((t for t in terms if _has_unspaced(t)), key=len, reverse=True)
-    if unspaced:
+    if db.has_facts:
+        if unspaced:
+            anchor = unspaced[0]
+            raw = db.query(
+                "SELECT ghr_id, full_name, description FROM repo_facts "
+                "WHERE instr(COALESCE(description, ''), ?) > 0 OR instr(full_name, ?) > 0",
+                (anchor, anchor),
+            )
+        else:
+            raw = db.query("SELECT ghr_id, full_name, description FROM repo_facts")
+    elif unspaced:
         anchor = unspaced[0]
         raw = db.query(
             f"SELECT ghr_id, full_name, description FROM repos "
@@ -432,16 +474,17 @@ def _name_rank_tier(name: str, q_norm: str, word_pats: list[re.Pattern[str]]) ->
 
 
 def _stars_for_ids(db: ReadDb, ids: list[int]) -> dict[int, int]:
-    """Star counts for `ids`, reading from covering indexes when possible."""
+    """Star counts for `ids`, reading from `repo_facts` or covering indexes when possible."""
     if not ids:
         return {}
+    table = "repo_facts" if db.has_facts else "repos"
     if len(ids) <= 500:
         marks = ",".join("?" * len(ids))
         return {r["ghr_id"]: r["stars"] or 0
-                for r in db.query(f"SELECT ghr_id, stars FROM repos WHERE ghr_id IN ({marks})", ids)}
+                for r in db.query(f"SELECT ghr_id, stars FROM {table} WHERE ghr_id IN ({marks})", ids)}
     wanted = set(ids)
     return {r["ghr_id"]: r["stars"] or 0
-            for r in db.query("SELECT ghr_id, stars FROM repos") if r["ghr_id"] in wanted}
+            for r in db.query(f"SELECT ghr_id, stars FROM {table}") if r["ghr_id"] in wanted}
 
 
 def _rank_name_and_desc_ids(
@@ -521,23 +564,37 @@ def search_names(
 _GAIN_CHUNK_THRESHOLD = 2000
 
 
+def _col_for_ids(db: ReadDb, ids: list[int], col: str) -> dict[int, object]:
+    table = "repo_facts" if db.has_facts else "repos"
+    if len(ids) <= 1000:
+        out: dict[int, object] = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            marks = ",".join("?" * len(part))
+            for r in db.query(f"SELECT ghr_id, {col} FROM {table} WHERE ghr_id IN ({marks})", part):
+                out[r[0]] = r[1]
+        return out
+    wanted = set(ids)
+    return {r[0]: r[1] for r in db.query(f"SELECT ghr_id, {col} FROM {table}") if r[0] in wanted}
+
+
 def _sort_ids_covering(db: ReadDb, ids: list[int], sort: str) -> list[int]:
     """Sort `ids` (already in relevance order) without scanning wide repo rows."""
-    wanted = set(ids)
+    table = "repo_facts" if db.has_facts else "repos"
     if sort == "stars":
-        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, stars FROM repos") if r[0] in wanted}
+        vals = _col_for_ids(db, ids, "stars")
         return sorted(ids, key=lambda gid: -(vals.get(gid) or 0))
     if sort == "forks":
-        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, forks FROM repos") if r[0] in wanted}
+        vals = _col_for_ids(db, ids, "forks")
         return sorted(ids, key=lambda gid: -(vals.get(gid) or 0))
     if sort == "pushed":
-        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, pushed_at FROM repos") if r[0] in wanted}
+        vals = _col_for_ids(db, ids, "pushed_at")
         return sorted(ids, key=lambda gid: (vals.get(gid) is None, tuple(-ord(c) for c in (vals.get(gid) or ""))))
     if sort == "created":
-        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, created_at FROM repos") if r[0] in wanted}
+        vals = _col_for_ids(db, ids, "created_at")
         return sorted(ids, key=lambda gid: (vals.get(gid) is None, tuple(-ord(c) for c in (vals.get(gid) or ""))))
     if sort == "oldest":
-        vals = {r[0]: r[1] for r in db.query("SELECT ghr_id, created_at FROM repos") if r[0] in wanted}
+        vals = _col_for_ids(db, ids, "created_at")
         return sorted(ids, key=lambda gid: (vals.get(gid) is None, vals.get(gid) or ""))
     # gain_1d / gain_7d / gain_30d
     days = int(sort.split("_")[1][:-1])
@@ -553,10 +610,54 @@ def _sort_ids_covering(db: ReadDb, ids: list[int], sort: str) -> list[int]:
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
         marks = ",".join("?" * len(part))
-        for r in db.query(f"SELECT r.ghr_id, {expr} FROM repos r WHERE r.ghr_id IN ({marks})",
+        for r in db.query(f"SELECT r.ghr_id, {expr} FROM {table} r WHERE r.ghr_id IN ({marks})",
                           [anchor, *part]):
             chunk_gains[r[0]] = r[1]
     return sorted(ids, key=lambda gid: (chunk_gains.get(gid) is None, -(chunk_gains.get(gid) or 0)))
+
+
+def _prepare_fts_terms(
+    db: ReadDb,
+    fts_terms: list[str],
+    *,
+    has_other_terms: bool = False,
+) -> tuple[list[tuple[str, str]], bool] | None:
+    """Count each FTS5 term's matches, drop overly frequent terms (>15% of chunks on large corpora)
+    from multi-term queries, and order the kept terms rarest-first so intersections shrink early.
+    Returns `None` if any required term has zero matches; otherwise `(ordered_terms, all_frequent)`
+    where each item is `(term, fts_match_expr)`."""
+    counted: list[tuple[str, str, int]] = []
+    for t in fts_terms:
+        m = fts_query(t)
+        if not m:
+            return None
+        cnt = int(db.scalar("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?", (m,)) or 0)
+        counted.append((t, m, cnt))
+
+    total_chunks = db.chunks_count()
+    freq_cutoff = int(total_chunks * FREQUENT_RATIO) if total_chunks >= FREQUENT_MIN_CHUNKS else None
+
+    if freq_cutoff is not None:
+        selective = [item for item in counted if item[2] <= freq_cutoff]
+        if selective:
+            # Drop >15% terms from multi-term queries; fail fast if any selective term has 0 hits
+            if any(c == 0 for _, _, c in selective):
+                return None
+            selective.sort(key=lambda x: x[2])
+            return [(t, m) for t, m, _ in selective], False
+        if has_other_terms:
+            # Every FTS term is overly frequent, while unspaced terms remain to narrow the query
+            return [], False
+        # Every term in a pure FTS query is overly frequent: keep them, rarest first, skip BM25
+        if any(c == 0 for _, _, c in counted):
+            return None
+        counted.sort(key=lambda x: x[2])
+        return [(t, m) for t, m, _ in counted], True
+
+    if any(c == 0 for _, _, c in counted):
+        return None
+    counted.sort(key=lambda x: x[2])
+    return [(t, m) for t, m, _ in counted], False
 
 
 def _readme_match(
@@ -568,7 +669,8 @@ def _readme_match(
 ) -> tuple[list[int], dict[int, int]]:
     """Visible repos whose README chunks contain every term (possibly across different chunks).
     Spaced-script terms use FTS5 `chunks_fts`; unspaced-script terms (Chinese/Japanese/Korean/Thai/...)
-    use substring matching over README chunks so words inside continuous text are never missed.
+    use `chunks_cjk_fts` / substring matching over README chunks so words inside continuous text are
+    never missed.
     When `rank=True`, returns repos ordered by relevance (BM25 or stars) plus `{ghr_id: best_chunk_id}`.
     When `rank=False`, skips full-DB ranking and returns `(sorted_ids, {})`."""
     terms = list(dict.fromkeys(terms))[:MAX_LEXICAL_TERMS]
@@ -578,11 +680,17 @@ def _readme_match(
     fts_terms = [t for t in terms if not _has_unspaced(t)]
     unspaced_terms = sorted((t for t in terms if _has_unspaced(t)), key=len, reverse=True)
 
+    prepared_fts: list[tuple[str, str]] = []
+    all_frequent = False
+    if fts_terms:
+        prep = _prepare_fts_terms(db, fts_terms, has_other_terms=bool(unspaced_terms))
+        if prep is None:
+            return [], {}
+        prepared_fts, all_frequent = prep
+
     if not unspaced_terms:
-        if len(fts_terms) == 1 and rank:
-            match = fts_query(fts_terms[0])
-            if not match:
-                return [], {}
+        if len(prepared_fts) == 1 and rank and not all_frequent:
+            match = prepared_fts[0][1]
             best: dict[int, int] = {}
             ranked: list[int] = []
             for r in db.query(
@@ -597,10 +705,7 @@ def _readme_match(
             return ranked, best
 
         inter = set(allowed)
-        for t in fts_terms:
-            m = fts_query(t)
-            if not m:
-                return [], {}
+        for _, m in prepared_fts:
             hits = {
                 r[0]
                 for r in db.query(
@@ -615,8 +720,10 @@ def _readme_match(
 
         if not rank:
             return sorted(inter), {}
+        if all_frequent:
+            return _sort_ids_covering(db, sorted(inter), "stars"), {}
 
-        match_or = fts_query(" ".join(fts_terms))
+        match_or = fts_query(" ".join(t for t, _ in prepared_fts))
         if not match_or:
             return sorted(inter), {}
         best = {}
@@ -634,13 +741,10 @@ def _readme_match(
                     break
         return ranked, best
 
-    # Mixed or pure unspaced-script query: run fast FTS5 terms first to narrow candidates,
-    # then match unspaced terms (longest/most selective first) via substring scan.
+    # Mixed or pure unspaced-script query: run fast FTS5 terms (rarest first) to narrow candidates,
+    # then match unspaced terms (longest/most selective first).
     inter = set(allowed)
-    for t in fts_terms:
-        m = fts_query(t)
-        if not m:
-            return [], {}
+    for _, m in prepared_fts:
         hits = {
             r[0]
             for r in db.query(

@@ -184,9 +184,14 @@ class Toolbox:
         return {"as_of": self.db.as_of}
 
     def stats(self) -> dict:
-        row = self.db.one(
-            f"SELECT COUNT(*) AS repos, COALESCE(SUM(readme IS NOT NULL), 0) AS enriched "
-            f"FROM repos WHERE {VISIBLE}")
+        if self.db.has_facts:
+            row = self.db.one(
+                "SELECT COUNT(*) AS repos, COALESCE(SUM(has_readme), 0) AS enriched FROM repo_facts"
+            )
+        else:
+            row = self.db.one(
+                f"SELECT COUNT(*) AS repos, COALESCE(SUM(readme IS NOT NULL), 0) AS enriched "
+                f"FROM repos WHERE {VISIBLE}")
         return {"repos": row["repos"], "enriched": row["enriched"],
                 "history_days": self.db.history_days(),
                 "require_license": self.db.meta("require_license") != "0"}

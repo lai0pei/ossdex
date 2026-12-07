@@ -12,7 +12,8 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-from .store import HIDDEN, touch_sync
+from .store import HIDDEN, get_meta, set_meta, touch_sync
+from .text import has_unspaced
 
 CHUNK_CHARS = 1800
 OVERLAP = 200
@@ -170,10 +171,69 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _has_cjk_tables(conn: sqlite3.Connection) -> bool:
+    got = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('chunks_cjk', 'chunks_cjk_fts')"
+        )
+    }
+    return got == {"chunks_cjk", "chunks_cjk_fts"}
+
+
+def _mark_cjk_ready(conn: sqlite3.Connection) -> None:
+    max_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM chunks").fetchone()[0]
+    set_meta(conn, "cjk_fts_ready", "1")
+    set_meta(conn, "cjk_fts_max_id", str(max_id))
+
+
+def backfill_cjk_chunks(conn: sqlite3.Connection, *, force: bool = False) -> int:
+    """Populate `chunks_cjk` and `chunks_cjk_fts` for chunks containing unspaced-script characters.
+    Skips work if already ready unless `force=True`. Returns the number of indexed CJK chunks."""
+    if not _has_cjk_tables(conn):
+        return 0
+    if not force and get_meta(conn, "cjk_fts_ready") == "1":
+        raw_max = get_meta(conn, "cjk_fts_max_id")
+        cur_max = conn.execute("SELECT COALESCE(MAX(id), 0) FROM chunks").fetchone()[0]
+        if raw_max is not None and cur_max <= int(raw_max):
+            return conn.execute("SELECT COUNT(*) FROM chunks_cjk").fetchone()[0]
+    conn.execute("DELETE FROM chunks_cjk")
+    conn.execute("INSERT INTO chunks_cjk_fts(chunks_cjk_fts) VALUES ('delete-all')")
+    batch_ids: list[tuple[int]] = []
+    batch_fts: list[tuple[int, str, str | None]] = []
+    indexed = 0
+
+    def _flush() -> None:
+        if not batch_ids:
+            return
+        conn.executemany("INSERT INTO chunks_cjk(id) VALUES (?)", batch_ids)
+        conn.executemany("INSERT INTO chunks_cjk_fts(rowid, text, heading) VALUES (?,?,?)", batch_fts)
+        batch_ids.clear()
+        batch_fts.clear()
+
+    for r in conn.execute("SELECT id, heading, text FROM chunks"):
+        heading, text = r[1], r[2]
+        if has_unspaced(text) or has_unspaced(heading):
+            cid = r[0]
+            batch_ids.append((cid,))
+            batch_fts.append((cid, text, heading))
+            indexed += 1
+            if len(batch_ids) >= 2000:
+                _flush()
+    _flush()
+    _mark_cjk_ready(conn)
+    conn.commit()
+    return indexed
+
+
 def index_chunks(conn: sqlite3.Connection, full: bool = False) -> dict[str, int]:
     """Bring the chunks table in line with the repos: only changed chunks are rewritten.
     Hidden repos (gone, filtered, below the threshold) keep no chunks."""
+    cjk_enabled = _has_cjk_tables(conn)
     if full:
+        if cjk_enabled:
+            conn.execute("DELETE FROM chunks_cjk")
+            conn.execute("INSERT INTO chunks_cjk_fts(chunks_cjk_fts) VALUES ('delete-all')")
         conn.execute("DELETE FROM chunks")
     marks = ",".join("?" * len(HIDDEN))
     removed = conn.execute(
@@ -206,15 +266,31 @@ def index_chunks(conn: sqlite3.Connection, full: bool = False) -> dict[str, int]
                 if ex:
                     conn.execute("DELETE FROM chunks WHERE id = ?", (ex["id"],))
                     removed += 1
-                conn.execute("INSERT INTO chunks (ghr_id, kind, ord, heading, text, text_hash) "
-                             "VALUES (?,?,?,?,?,?)",
-                             (d.ghr_id, d.kind, d.ord, d.heading, d.text, d.hash))
+                cur = conn.execute(
+                    "INSERT INTO chunks (ghr_id, kind, ord, heading, text, text_hash) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (d.ghr_id, d.kind, d.ord, d.heading, d.text, d.hash),
+                )
+                if cjk_enabled and (has_unspaced(d.text) or has_unspaced(d.heading)):
+                    cid = cur.lastrowid
+                    conn.execute("INSERT INTO chunks_cjk(id) VALUES (?)", (cid,))
+                    conn.execute(
+                        "INSERT INTO chunks_cjk_fts(rowid, text, heading) VALUES (?,?,?)",
+                        (cid, d.text, d.heading),
+                    )
                 written += 1
         wanted = {(d.kind, d.ord) for d in desired}
         for key, r in have.items():  # obsolete: the README got shorter
             if r["id"] not in keep and key not in wanted:
                 conn.execute("DELETE FROM chunks WHERE id = ?", (r["id"],))
                 removed += 1
+    if cjk_enabled:
+        if full:
+            _mark_cjk_ready(conn)
+        elif get_meta(conn, "cjk_fts_ready") != "1":
+            backfill_cjk_chunks(conn, force=True)
+        else:
+            _mark_cjk_ready(conn)
     if written or removed:
         touch_sync(conn)
     conn.commit()
