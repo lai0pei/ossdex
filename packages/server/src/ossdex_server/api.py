@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -27,6 +28,19 @@ from .search import search_page
 from .tools import Toolbox
 
 log = logging.getLogger("ossdex.api")
+
+WARM_SEARCH_TERMS = (
+    "agent",
+    "llm",
+    "rag",
+    "mcp",
+    "react",
+    "rust",
+    "python",
+    "vector",
+    "kubernetes",
+    "database",
+)
 
 
 def web_dist() -> Path:
@@ -91,8 +105,24 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
             "min_stars": db.meta("min_stars"),
         }
 
+    def _search_payload(
+        q: str,
+        f: rq.RepoFilters,
+        *,
+        within: list[str],
+        readme: bool,
+        sort: str,
+        page: int,
+        page_size: int,
+    ) -> dict:
+        hits, total = search_page(
+            db, q, f, within=within, readme=readme, sort=sort, page=page, page_size=page_size,
+        )
+        return {"items": rq.enrich_dtos(db, hits), "total": total, "mode": "search"}
+
     def warm_cache() -> None:
-        """Populate first-visit API responses and gain snapshots so visitors hit warm caches."""
+        """Populate first-visit API responses, gain snapshots, and common searches so visitors hit
+        warm caches."""
         if stopped.is_set():
             return
         try:
@@ -115,6 +145,20 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                     return
                 with db.budget(lane="api"):
                     rq.gain_snapshot(db, days)
+            for term in WARM_SEARCH_TERMS:
+                for readme_flag in (False, True):
+                    if stopped.is_set() or db.data_version() != version:
+                        return
+                    params: dict[str, str | int] = {"q": term, "page": 1, "page_size": 100}
+                    if readme_flag:
+                        params["readme"] = "true"
+                    qs = urlencode(params)
+                    with db.budget(lane="api"):
+                        payload = _search_payload(
+                            term, empty, within=[], readme=readme_flag, sort="relevance",
+                            page=1, page_size=100,
+                        )
+                    cache.put_api_json("/api/repos", qs, payload, version)
         except Exception:  # background warmup must never crash or block serving
             log.debug("cache warmup stopped early", exc_info=True)
 
@@ -194,11 +238,9 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
             raise HTTPException(422, f"sort must be one of {rq.SORTS}")
         if not has_query:
             return rq.list_repos(db, f, "stars" if sort == "relevance" else sort, page, page_size)
-        hits, total = search_page(
-            db, q, f, within=within_clean, readme=readme, sort=sort, page=page, page_size=page_size,
+        return _search_payload(
+            q, f, within=within_clean, readme=readme, sort=sort, page=page, page_size=page_size,
         )
-        page_items = rq.enrich_dtos(db, hits)
-        return {"items": page_items, "total": total, "mode": "search"}
 
     @get("/api/facets")
     def facets(f: Filters) -> dict:

@@ -1,10 +1,13 @@
 """Abuse protection for a public server with no login: per-client rate limits, caps on requests
 in flight, and a limit on query-string size.
 
-Clients are told apart by IP address. Behind Cloudflare and Caddy the TCP peer is always Caddy
-(127.0.0.1), so the real address comes from `CF-Connecting-IP` (or, without Cloudflare, the address
-Caddy appended to `X-Forwarded-For`). Those headers are believed only when the TCP peer is a
+Clients are told apart by IP address. Behind Cloudflare and a reverse proxy the TCP peer is always
+the proxy, so the real address comes from `CF-Connecting-IP` (or, without Cloudflare, the address
+the proxy appended to `X-Forwarded-For`). Those headers are believed only when the TCP peer is a
 trusted proxy; from anyone else they are ignored, so a client cannot choose its own identity.
+Loopback is always trusted (Caddy on the host). A proxy in Docker (e.g. Traefik) connects from a
+container or bridge address, so trust it with `OSSDEX_TRUSTED_PROXIES`, which takes addresses
+and CIDR ranges such as `172.16.0.0/12`. Without that, every visitor shares the proxy's bucket.
 
 State is per process. With N worker processes a client can use up to N times its limit, so the
 configured totals are divided by the worker count.
@@ -12,6 +15,7 @@ configured totals are divided by the worker count.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import math
@@ -45,6 +49,11 @@ class Limits:
         enabled = flag in ("on", "true", "1", "yes") or (
             flag == "" and bool((env("OSSDEX_PUBLIC_HOST") or "").strip()))
         proxies = tuple(p.strip() for p in (env("OSSDEX_TRUSTED_PROXIES") or "").split(",") if p.strip())
+        for p in proxies:  # a typo would otherwise silently trust nobody (every visitor = the proxy)
+            try:
+                ipaddress.ip_network(p, strict=False)
+            except ValueError as e:
+                raise ValueError(f"OSSDEX_TRUSTED_PROXIES: {p!r} is not an IP address or CIDR range") from e
         return cls(
             enabled=enabled,
             web_per_min=int(env("OSSDEX_RATE_WEB") or cls.web_per_min),
@@ -52,7 +61,8 @@ class Limits:
             max_inflight_api=int(env("OSSDEX_MAX_INFLIGHT_API") or cls.max_inflight_api),
             max_inflight_mcp=int(env("OSSDEX_MAX_INFLIGHT_MCP") or cls.max_inflight_mcp),
             workers=max(int(env("OSSDEX_WORKERS") or 1), 1),
-            trusted_proxies=proxies or DEFAULT_TRUSTED,
+            # extra proxies, added to loopback (Caddy on the host stays trusted)
+            trusted_proxies=DEFAULT_TRUSTED + tuple(p for p in proxies if p not in DEFAULT_TRUSTED),
         )
 
 
@@ -92,13 +102,40 @@ def _valid_ip(text: str) -> str | None:
         return None
 
 
+@functools.lru_cache(maxsize=16)
+def _trusted_networks(trusted: tuple[str, ...]) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Each trusted entry (an address or a CIDR range) as a network; invalid entries are skipped here
+    (`Limits.from_env` rejects them at startup)."""
+    nets = []
+    for entry in trusted:
+        try:
+            nets.append(ipaddress.ip_network(entry.strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def is_trusted_proxy(peer: str, trusted: tuple[str, ...] = DEFAULT_TRUSTED) -> bool:
+    """Is the TCP peer one of `trusted` (addresses or CIDR ranges)? An IPv4-mapped IPv6 peer
+    (`::ffff:172.18.0.2`) matches as its IPv4 address."""
+    if peer in trusted:
+        return True
+    try:
+        addr = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _trusted_networks(trusted))
+
+
 def client_key(scope: dict, trusted: tuple[str, ...] = DEFAULT_TRUSTED) -> str:
     """Who is calling. The TCP peer, unless it is a trusted proxy and names the real client in
     `CF-Connecting-IP` or (last entry of) `X-Forwarded-For`. An IPv6 client is identified by its
     /64, since a single user typically controls a whole /64 and could otherwise rotate addresses."""
     peer = (scope.get("client") or ("unknown", 0))[0]
     who = peer
-    if peer in trusted:
+    if is_trusted_proxy(peer, trusted):
         headers = {k: v for k, v in scope.get("headers", [])}
         claimed = None
         cf = headers.get(b"cf-connecting-ip")

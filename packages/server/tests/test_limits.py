@@ -62,6 +62,27 @@ def test_extra_trusted_proxies_can_be_configured():
     assert client_key(s, trusted=("10.0.0.5",)) == "198.51.100.1"
 
 
+def test_a_proxy_in_docker_is_trusted_by_cidr_range():
+    # Traefik in Docker connects from a container/bridge address, not loopback
+    docker = ("127.0.0.1", "::1", "172.16.0.0/12")
+    assert client_key(scope("172.18.0.3", cf_connecting_ip="198.51.100.1"), trusted=docker) == "198.51.100.1"
+    assert client_key(scope("::ffff:172.18.0.3", cf_connecting_ip="198.51.100.2"), trusted=docker) == "198.51.100.2"
+    # outside the range: the header is ignored and the peer is the client
+    assert client_key(scope("172.32.0.1", cf_connecting_ip="198.51.100.1"), trusted=docker) == "172.32.0.1"
+    assert client_key(scope("203.0.113.9", cf_connecting_ip="198.51.100.1"), trusted=docker) == "203.0.113.9"
+    assert client_key(scope("unknown", cf_connecting_ip="198.51.100.1"), trusted=docker) == "unknown"
+
+
+def test_trusted_proxies_from_env_add_to_loopback_and_reject_typos(monkeypatch):
+    monkeypatch.setenv("OSSDEX_TRUSTED_PROXIES", "172.16.0.0/12, 10.0.0.5")
+    lim = Limits.from_env()
+    assert lim.trusted_proxies == ("127.0.0.1", "::1", "172.16.0.0/12", "10.0.0.5")
+    assert client_key(scope("127.0.0.1", cf_connecting_ip="198.51.100.1"), lim.trusted_proxies) == "198.51.100.1"
+    monkeypatch.setenv("OSSDEX_TRUSTED_PROXIES", "172.16.0.0/33")
+    with pytest.raises(ValueError, match="OSSDEX_TRUSTED_PROXIES"):
+        Limits.from_env()
+
+
 def test_ipv6_clients_share_a_bucket_per_64():
     a = client_key(scope("127.0.0.1", cf_connecting_ip="2001:db8:1:2:aaaa::1"))
     b = client_key(scope("127.0.0.1", cf_connecting_ip="2001:db8:1:2:bbbb::9"))

@@ -11,6 +11,15 @@ DATA_DIR=${DATA_DIR:-$OSSDEX_DIR/data}
 UV=${UV:-/root/.local/share/mise/installs/uv/0.13.6/uv-x86_64-unknown-linux-musl/uv}
 
 mkdir -p "$DATA_DIR"
-exec /usr/bin/flock -n -E 0 "$DATA_DIR/update.lock" \
+exec 9>>"$DATA_DIR/update.lock"
+/usr/bin/flock -n 9 || exit 0
+{
   "$UV" --directory "$OSSDEX_DIR" run --package ossdex-collector \
-  ossdex-collector update >> "$DATA_DIR/update.log" 2>&1
+    ossdex-collector update
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    "$UV" --directory "$OSSDEX_DIR" run --package ossdex-collector \
+      python -c "from ossdex_core.config import load_settings; from ossdex_core.store import warm_page_cache; warm_page_cache(load_settings().db_path)"
+  fi
+  exit "$status"
+} >> "$DATA_DIR/update.log" 2>&1

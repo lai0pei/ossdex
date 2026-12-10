@@ -12,7 +12,7 @@ from ossdex_core.config import Settings
 from ossdex_core.store import connect, finish, rebuild_facts
 from ossdex_server import repo_query as rq
 from ossdex_server import search as sr
-from ossdex_server.api import create_app
+from ossdex_server.api import WARM_SEARCH_TERMS, create_app
 from ossdex_server.cache import ResponseCache
 from ossdex_server.db import ReadDb
 from ossdex_server.tools import Toolbox
@@ -241,6 +241,25 @@ def test_cache_warmup_populates_first_visit_endpoints_and_retriggers_on_commit(t
             r = client.get(url)
             assert r.status_code == 200
             assert r.headers.get("x-cache") == "hit", url
+        for term in WARM_SEARCH_TERMS:
+            for qs in (f"q={term}&page=1&page_size=100", f"q={term}&readme=true&page=1&page_size=100"):
+                url = f"/api/repos?{qs}"
+                hit = client.get(url)
+                assert hit.status_code == 200
+                assert hit.headers.get("x-cache") == "hit", url
+        # Warmed payload matches an uncached handler response
+        app.state.cache._data.clear()
+        app.state.cache._bytes = 0
+        miss = client.get("/api/repos?q=agent&readme=true&page=1&page_size=100")
+        assert miss.status_code == 200 and miss.headers.get("x-cache") == "miss"
+        hit_again = client.get("/api/repos?q=agent&readme=true&page=1&page_size=100")
+        assert hit_again.status_code == 200 and hit_again.headers.get("x-cache") == "hit"
+        assert miss.json() == hit_again.json()
+        # Re-warm and confirm payload equals the uncached response
+        app.state.warm_cache()
+        rewarmed = client.get("/api/repos?q=agent&readme=true&page=1&page_size=100")
+        assert rewarmed.headers.get("x-cache") == "hit"
+        assert rewarmed.json() == miss.json()
 
     # Verify ResponseCache.on_change fires when DB version changes
     clock = [0.0]

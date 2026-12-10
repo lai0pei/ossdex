@@ -10,6 +10,10 @@ services:
       OSSDEX_DB: /app/data/ossdex.db
       # Public domain for MCP (else /mcp rejects it with "Invalid Host"): OSSDEX_PUBLIC_HOST=ossdex.example.com docker compose up -d
       OSSDEX_PUBLIC_HOST: ${OSSDEX_PUBLIC_HOST:-}
+      # 4 worker processes = 1 per core on the VPS (with OSSDEX_MAX_QUERIES=1 per worker).
+      OSSDEX_WORKERS: ${OSSDEX_WORKERS:-4}
+      # Trust Docker/Traefik bridge/container ranges so rate limiting uses CF-Connecting-IP per visitor.
+      OSSDEX_TRUSTED_PROXIES: ${OSSDEX_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
     volumes:
       # Mount the directory, not the .db file: SQLite also creates ossdex.db-wal and -shm next to it.
       - ./data:/app/data

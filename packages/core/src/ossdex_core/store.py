@@ -528,3 +528,48 @@ def prune(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict[str, int]:
         if get_meta(conn, "facts_ready") == "1":
             rebuild_facts(conn)
     return out
+
+
+def warm_page_cache(db_path: Path) -> dict[str, int]:
+    """Read-only pass over hot search/facet tables and indexes to pull their pages into the OS
+    page cache (e.g. after a daily collector run that evicted pages)."""
+    path = Path(db_path)
+    if not path.exists():
+        raise FileNotFoundError(f"database not found: {path}")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        scans: list[tuple[str, str]] = []
+        for prefix in ("chunks_fts", "chunks_cjk_fts"):
+            if f"{prefix}_data" in tables:
+                scans.append((f"{prefix}_data", f"SELECT SUM(length(block)) FROM {prefix}_data"))
+            if f"{prefix}_idx" in tables:
+                scans.append((f"{prefix}_idx", f"SELECT COUNT(*) FROM {prefix}_idx"))
+            if f"{prefix}_docsize" in tables:
+                scans.append((f"{prefix}_docsize", f"SELECT SUM(length(sz)) FROM {prefix}_docsize"))
+        if "repo_facts" in tables:
+            scans.extend([
+                ("repo_facts",
+                 ("SELECT COUNT(*), SUM(length(full_name) + length(COALESCE(description, '')) "
+                  "+ length(COALESCE(topics, ''))) FROM repo_facts")),
+                ("repo_facts", "SELECT COUNT(*) FROM repo_facts WHERE stars >= 0"),
+                ("repo_facts", "SELECT language, COUNT(*) FROM repo_facts GROUP BY language"),
+                ("repo_facts",
+                 "SELECT license_lower, COUNT(*) FROM repo_facts GROUP BY license_lower"),
+                ("repo_facts", "SELECT license, COUNT(*) FROM repo_facts GROUP BY license"),
+                ("repo_facts", "SELECT COUNT(*) FROM repo_facts WHERE forks >= 0"),
+                ("repo_facts", "SELECT COUNT(*) FROM repo_facts WHERE pushed_at IS NOT NULL"),
+                ("repo_facts", "SELECT COUNT(*) FROM repo_facts WHERE created_at IS NOT NULL"),
+                ("repo_facts", "SELECT COUNT(*) FROM repo_facts WHERE full_name_lower >= ''"),
+            ])
+        if "repo_topics" in tables:
+            scans.extend([
+                ("repo_topics", "SELECT COUNT(*), SUM(length(topic)) FROM repo_topics"),
+                ("repo_topics", "SELECT COUNT(*) FROM repo_topics WHERE ghr_id >= 0"),
+            ])
+        for _, sql in scans:
+            conn.execute(sql).fetchall()
+        warmed_tables = len({name for name, _ in scans})
+        return {"tables": warmed_tables, "scans": len(scans)}
+    finally:
+        conn.close()

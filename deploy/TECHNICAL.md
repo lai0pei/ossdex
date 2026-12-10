@@ -205,7 +205,7 @@ Server:
 | `OSSDEX_RATE_LIMIT` | on if `OSSDEX_PUBLIC_HOST` is set | `on` / `off` |
 | `OSSDEX_RATE_WEB`, `OSSDEX_RATE_MCP` | `120`, `600` | requests per minute per IP for `/api` and `/mcp` |
 | `OSSDEX_MAX_INFLIGHT_API`, `OSSDEX_MAX_INFLIGHT_MCP` | `64`, `32` | requests handled at once per process |
-| `OSSDEX_TRUSTED_PROXIES` | – | extra proxy addresses whose `CF-Connecting-IP` is trusted |
+| `OSSDEX_TRUSTED_PROXIES` | – | extra proxy addresses or CIDR ranges whose `CF-Connecting-IP` is trusted |
 | `OSSDEX_WEB_DIST` | `web/dist` | where the built UI is |
 
 ## Development
