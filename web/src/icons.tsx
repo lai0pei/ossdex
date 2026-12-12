@@ -498,3 +498,195 @@ export function IconShuffle({ size = 14, ...p }: IconProps) {
     </svg>
   );
 }
+
+export function IconFlame({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path
+        d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+      />
+    </svg>
+  );
+}
+
+export function IconSprout({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M7 20h10" />
+      <path d="M10 20c5.5-2.5.8-6.4 3-10" />
+      <path
+        d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+      />
+      <path
+        d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+      />
+    </svg>
+  );
+}
+
+export function IconCoin({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <circle cx="12" cy="12" r="9.5" fill="currentColor" fillOpacity="0.12" />
+      <path d="M14.5 9.5a2.5 2.5 0 0 0-2.5-2h-1a2.2 2.2 0 0 0 0 4.4h2a2.2 2.2 0 0 1 0 4.4h-1a2.5 2.5 0 0 1-2.5-2" />
+      <path d="M12 6v1.5" />
+      <path d="M12 16.5V18" />
+    </svg>
+  );
+}
+
+export function IconScale({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M12 3v18" />
+      <path d="M7 21h10" />
+      <path d="M5 7h14" />
+      <path
+        d="m16 15 3-8 3 8a5 5 0 0 1-6 0Z"
+        fill="currentColor"
+        fillOpacity="0.12"
+      />
+      <path
+        d="m2 15 3-8 3 8a5 5 0 0 1-6 0Z"
+        fill="currentColor"
+        fillOpacity="0.12"
+      />
+    </svg>
+  );
+}
+
+export function IconChat({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path
+        d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.7a8.6 8.6 0 0 1-.9-3.8A8.5 8.5 0 0 1 12.5 3h.5a8.5 8.5 0 0 1 8 8.5Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+      />
+      <path d="M8.5 10.5h7" />
+      <path d="M8.5 14h4.5" />
+    </svg>
+  );
+}
+
+export function IconRobot({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M12 8V4H9" />
+      <rect width="16" height="12" x="4" y="8" rx="2.5" fill="currentColor" fillOpacity="0.1" />
+      <path d="M2 14h2" />
+      <path d="M20 14h2" />
+      <path d="M9.5 13.5v1" />
+      <path d="M14.5 13.5v1" />
+    </svg>
+  );
+}
+
+export function IconBrain({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path
+        d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+      />
+      <path
+        d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+      />
+      <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" />
+      <path d="M12 5v13" strokeOpacity="0.55" />
+    </svg>
+  );
+}
+
+export function IconTerminal({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect width="18" height="16" x="3" y="4" rx="2.5" fill="currentColor" fillOpacity="0.08" />
+      <path d="m7.5 10 3 2.5-3 2.5" />
+      <path d="M13 15h3.5" />
+    </svg>
+  );
+}
+
+export function IconLock({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect width="16" height="11" x="4" y="10.5" rx="2.2" fill="currentColor" fillOpacity="0.12" />
+      <path d="M7.5 10.5V7a4.5 4.5 0 0 1 9 0v3.5" />
+      <circle cx="12" cy="16" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconGem({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M6 3h12l4 6-10 12L2 9Z" fill="currentColor" fillOpacity="0.12" />
+      <path d="M11 3 8 9l4 12 4-12-3-6" />
+      <path d="M2 9h20" />
+    </svg>
+  );
+}
+
+export function IconDice({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect width="18" height="18" x="3" y="3" rx="3" fill="currentColor" fillOpacity="0.1" />
+      <circle cx="8.5" cy="8.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="15.5" cy="8.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="8.5" cy="15.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="15.5" cy="15.5" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconDoorOpen({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M13 4h3a2 2 0 0 1 2 2v14" />
+      <path d="M2 20h20" />
+      <path
+        d="M13 20V4.5a1 1 0 0 0-1.26-.96l-5 1.33A2 2 0 0 0 5.25 6.8V20"
+        fill="currentColor"
+        fillOpacity="0.12"
+      />
+      <circle cx="10" cy="12.5" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconServer({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect width="18" height="7" x="3" y="3.5" rx="2" fill="currentColor" fillOpacity="0.1" />
+      <rect width="18" height="7" x="3" y="13.5" rx="2" fill="currentColor" fillOpacity="0.1" />
+      <circle cx="7" cy="7" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="7" cy="17" r="0.8" fill="currentColor" stroke="none" />
+      <path d="M11 7h6" />
+      <path d="M11 17h6" />
+    </svg>
+  );
+}
+
+export function IconCandles({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M8 4v3" />
+      <rect width="4" height="8" x="6" y="7" rx="1" fill="currentColor" fillOpacity="0.16" />
+      <path d="M8 15v5" />
+      <path d="M16 3v5" />
+      <rect width="4" height="7" x="14" y="8" rx="1" fill="currentColor" fillOpacity="0.16" />
+      <path d="M16 15v6" />
+    </svg>
+  );
+}

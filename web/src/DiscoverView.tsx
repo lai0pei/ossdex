@@ -1,20 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { agoWithDate, langColor } from "./ago";
 import { fetchDiscover, isTransient } from "./api";
+import { themeVisual } from "./discoverBadges";
 import {
-  IconBookmark,
   IconChevronLeft,
   IconChevronRight,
   IconCompass,
+  IconInfo,
   IconLoader,
   IconShuffle,
-  IconStar,
 } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
-import { DetailsButton, fmtStars, OwnerAvatar } from "./RepoList";
+import { PosterCard, PosterSkeleton } from "./PosterCard";
 import type { ListState } from "./state";
-import type { DiscoverTheme, Repo } from "./types";
+import type { DiscoverTheme } from "./types";
 
 const SEED_STORAGE_KEY = "ossdex.discoverSeed";
 const MAX_SEED = 2_147_483_647;
@@ -56,139 +55,6 @@ function getOrCreateSessionSeed(): number {
     }
     return memorySeedFallback;
   }
-}
-
-function RepoName({ fullName }: { fullName: string }) {
-  const slash = fullName.indexOf("/");
-  if (slash === -1) {
-    return <span className="discover-tile-slug">{fullName}</span>;
-  }
-  return (
-    <>
-      <span className="discover-tile-owner">{fullName.slice(0, slash + 1)}</span>
-      <span className="discover-tile-slug">{fullName.slice(slash + 1)}</span>
-    </>
-  );
-}
-
-function DiscoverTile({
-  repo,
-  selected,
-  saved,
-  onOpenRepo,
-  onToggleSaved,
-}: {
-  repo: Repo;
-  selected: boolean;
-  saved: boolean;
-  onOpenRepo: (fullName: string) => void;
-  onToggleSaved: (fullName: string) => void;
-}) {
-  const topics = repo.topics.slice(0, 3);
-  const owner = repo.full_name.split("/")[0] || "";
-  const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
-  return (
-    <article
-      className={`discover-tile${selected ? " active" : ""}`}
-      role="button"
-      tabIndex={0}
-      aria-label={`Open ${repo.full_name}`}
-      onClick={() => onOpenRepo(repo.full_name)}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpenRepo(repo.full_name);
-        }
-      }}
-    >
-      <div className="discover-tile-top">
-        <OwnerAvatar owner={owner} size={28} />
-        <a
-          className="discover-tile-name"
-          href={ghUrl}
-          target="_blank"
-          rel="noreferrer"
-          title={repo.full_name}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <RepoName fullName={repo.full_name} />
-        </a>
-        <div className="discover-tile-actions">
-          <DetailsButton
-            fullName={repo.full_name}
-            onOpen={() => onOpenRepo(repo.full_name)}
-            compact
-          />
-          <button
-            type="button"
-            className={`gh-ext-link bookmark-btn discover-tile-save${saved ? " saved" : ""}`}
-            title={saved ? "Remove from saved" : "Save repository"}
-            aria-label={saved ? `Unsave ${repo.full_name}` : `Save ${repo.full_name}`}
-            aria-pressed={saved}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSaved(repo.full_name);
-            }}
-          >
-            <IconBookmark size={14} filled={saved} />
-          </button>
-        </div>
-      </div>
-
-      {repo.description && (
-        <p className="discover-tile-desc" title={repo.description}>
-          {repo.description}
-        </p>
-      )}
-
-      <div className="discover-tile-meta">
-        <span
-          className="discover-stars"
-          title={repo.stars != null ? `${repo.stars.toLocaleString()} stars` : undefined}
-        >
-          <IconStar size={12} filled className="discover-star-icon" />
-          <span>{fmtStars(repo.stars)}</span>
-        </span>
-
-        {repo.language && (
-          <span className="discover-lang">
-            <span className="lang-dot" style={{ backgroundColor: langColor(repo.language) }} />
-            <span>{repo.language}</span>
-          </span>
-        )}
-
-        {repo.pushed_at && (
-          <span className="discover-pushed" title={`Last push ${repo.pushed_at.slice(0, 10)}`}>
-            {agoWithDate(repo.pushed_at)}
-          </span>
-        )}
-      </div>
-
-      {topics.length > 0 && (
-        <div className="discover-topics">
-          {topics.map((topic) => (
-            <span key={topic} className="discover-topic" title={topic}>
-              {topic}
-            </span>
-          ))}
-        </div>
-      )}
-    </article>
-  );
-}
-
-function SkeletonTile() {
-  return (
-    <div className="discover-tile discover-tile-skeleton" aria-hidden="true">
-      <div className="discover-tile-top">
-        <div className="skeleton-line rt-skel-avatar discover-skel-avatar" />
-        <div className="skeleton-line w-40" />
-      </div>
-      <div className="skeleton-line w-85" />
-      <div className="skeleton-line w-70" />
-    </div>
-  );
 }
 
 /** Randomized, themed discovery home page and expanded theme view. */
@@ -317,10 +183,14 @@ export default function DiscoverView(props: {
       data?.themes.find((t) => t.key === state.theme) ??
       (data?.themes.length === 1 ? data.themes[0] : undefined);
     const loadingExpanded = q.isFetching && !expandedTheme;
+    const expandedVisual = themeVisual(expandedTheme?.key ?? state.theme);
 
     return (
       <section className="discover" aria-busy={q.isFetching}>
-        <div className="discover-expanded-head">
+        <div
+          className="discover-expanded-head discover-shelf-band"
+          style={{ "--theme-accent": expandedVisual.accent } as CSSProperties}
+        >
           <div className="discover-expanded-left">
             <button
               type="button"
@@ -330,6 +200,10 @@ export default function DiscoverView(props: {
               <IconChevronLeft size={14} />
               <span>All themes</span>
             </button>
+
+            <span className="discover-shelf-icon" aria-hidden="true">
+              <expandedVisual.Icon size={18} />
+            </span>
 
             {expandedTheme ? (
               <div className="discover-expanded-meta">
@@ -375,13 +249,13 @@ export default function DiscoverView(props: {
         {loadingExpanded ? (
           <div className="discover-expanded-grid">
             {Array.from({ length: SKELETON_EXPANDED_COUNT }).map((_, idx) => (
-              <SkeletonTile key={idx} />
+              <PosterSkeleton key={idx} />
             ))}
           </div>
         ) : expandedTheme && expandedTheme.items.length > 0 ? (
           <div className={`discover-expanded-grid${delayedLoading ? " stale" : ""}`}>
             {expandedTheme.items.map((repo) => (
-              <DiscoverTile
+              <PosterCard
                 key={repo.ghr_id}
                 repo={repo}
                 selected={selectedRepoLower === repo.full_name.toLowerCase()}
@@ -458,16 +332,21 @@ export default function DiscoverView(props: {
       {loadingInitial ? (
         <div className="discover-shelves">
           {Array.from({ length: SKELETON_SHELF_COUNT }).map((_, shelfIdx) => (
-            <div key={shelfIdx} className="discover-shelf discover-shelf-skeleton" aria-hidden="true">
-              <div className="discover-shelf-head">
+            <div
+              key={shelfIdx}
+              className="discover-shelf discover-shelf-skeleton"
+              aria-hidden="true"
+              style={{ "--theme-accent": "var(--accent)" } as CSSProperties}
+            >
+              <div className="discover-shelf-head discover-shelf-band">
+                <span className="discover-shelf-icon" />
                 <div className="discover-shelf-meta">
                   <div className="skeleton-line w-40" />
-                  <div className="skeleton-line w-70" />
                 </div>
               </div>
               <div className="discover-shelf-tiles">
                 {Array.from({ length: SKELETON_TILE_COUNT }).map((__, tileIdx) => (
-                  <SkeletonTile key={tileIdx} />
+                  <PosterSkeleton key={tileIdx} />
                 ))}
               </div>
             </div>
@@ -478,17 +357,35 @@ export default function DiscoverView(props: {
           {shelves.map((shelf) => {
             const busy = Boolean(shelfBusy[shelf.key]);
             const err = shelfError[shelf.key];
+            const visual = themeVisual(shelf.key);
             return (
-              <section key={shelf.key} className="discover-shelf" aria-label={shelf.title}>
-                <div className="discover-shelf-head">
+              <section
+                key={shelf.key}
+                className="discover-shelf"
+                aria-label={shelf.title}
+                style={{ "--theme-accent": visual.accent } as CSSProperties}
+              >
+                <div className="discover-shelf-head discover-shelf-band">
+                  <span className="discover-shelf-icon" aria-hidden="true">
+                    <visual.Icon size={18} />
+                  </span>
                   <div className="discover-shelf-meta">
                     <div className="discover-shelf-title-row">
                       <h2 className="discover-shelf-title">{shelf.title}</h2>
                       <span className="discover-count" title={`${shelf.total.toLocaleString()} repositories`}>
                         {shelf.total.toLocaleString()}
                       </span>
+                      {shelf.blurb && (
+                        <button
+                          type="button"
+                          className="discover-info"
+                          title={shelf.blurb}
+                          aria-label={shelf.blurb}
+                        >
+                          <IconInfo size={14} />
+                        </button>
+                      )}
                     </div>
-                    <p className="discover-shelf-blurb">{shelf.blurb}</p>
                   </div>
 
                   <div className="discover-shelf-actions">
@@ -523,7 +420,7 @@ export default function DiscoverView(props: {
 
                 <div className={`discover-shelf-tiles${busy ? " stale" : ""}`}>
                   {shelf.items.slice(0, 6).map((repo) => (
-                    <DiscoverTile
+                    <PosterCard
                       key={repo.ghr_id}
                       repo={repo}
                       selected={selectedRepoLower === repo.full_name.toLowerCase()}
