@@ -133,6 +133,8 @@ export interface TrendingRepo extends Repo {
   stars_gained: number | null;
   built_by: string[];
   indexed: boolean;
+  /** Missing means "github". */
+  source?: "github" | "ossdex";
 }
 
 export interface TrendingDev {
@@ -151,4 +153,6 @@ export interface TrendingResponse<T> {
   since: TrendingSince;
   kind: TrendingKind;
   items: T[];
+  gain_day?: string | null;
+  backfill_pending?: boolean;
 }

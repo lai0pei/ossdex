@@ -412,3 +412,135 @@ def test_gain_snapshot_uses_covering_indexes_and_invalidates_on_commit(db_path):
         assert after[0] == "acme/golang-api"
     finally:
         db.close()
+
+
+def test_trending_backfill(db_path):
+    conn = sqlite3.connect(db_path)
+    base = conn.execute("SELECT * FROM repos WHERE ghr_id = 2").fetchone()
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(repos)")]
+    day = conn.execute("SELECT MAX(day) FROM repo_stats").fetchone()[0]
+    old = conn.execute("SELECT date(?, '-1 days')", (day,)).fetchone()[0]
+    for i in range(40):
+        row = dict(zip(cols, base))
+        row.update(ghr_id=1000 + i, full_name=f"fill/repo{i}", stars=5000 + i)
+        if "name" in row:
+            row["name"] = f"repo{i}"
+        conn.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(row.values()))
+        conn.execute("INSERT INTO repo_stats(ghr_id, day, stars) VALUES (?,?,?)", (1000 + i, old, 5000 + i - 1 - i))
+        conn.execute("INSERT INTO repo_stats(ghr_id, day, stars) VALUES (?,?,?)", (1000 + i, day, 5000 + i))
+    conn.execute(
+        "INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, stars_gained) VALUES "
+        "('2026-10-27','daily',1,'FILL/repo39',NULL,5),('2026-10-27','daily',2,'x/unindexed',9999,3)"
+    )
+    conn.commit()
+    conn.close()
+    db = ReadDb(db_path)
+    try:
+        # Cold gain cache: GitHub rows only, flagged pending, nothing built inside the request.
+        cold = rq.trending(db, "daily", "repos", 30, backfill=True)
+        assert [i["source"] for i in cold["items"]] == ["github", "github"]
+        assert cold["backfill_pending"] is True and cold["gain_day"] == day
+        assert "backfill_pending" not in rq.trending(db, "daily", "repos", 30)
+
+        rq.gain_snapshot(db, 1)
+        res = rq.trending(db, "daily", "repos", 30, backfill=True)
+        assert res["backfill_pending"] is False and res["gain_day"] == day
+        items = res["items"]
+        assert len(items) == 30
+        assert [i["rank"] for i in items] == list(range(1, 31))
+        assert [i["source"] for i in items[:2]] == ["github", "github"]
+        assert all(i["source"] == "ossdex" and i["indexed"] for i in items[2:])
+        names_l = [i["full_name"].lower() for i in items]
+        assert len(set(names_l)) == 30  # no duplicates (fill/repo39 only once)
+        gains = [i["stars_gained"] for i in items[2:]]
+        assert all(g > 0 for g in gains) and gains == sorted(gains, reverse=True)
+        # without the flag only GitHub rows come back
+        plain = rq.trending(db, "daily", "repos", 30)["items"]
+        assert [i["source"] for i in plain] == ["github", "github"]
+        # developers are not backfilled
+        assert rq.trending(db, "daily", "developers", 30, backfill=True)["items"] == []
+        # limit smaller than github rows: no backfill
+        assert [i["source"] for i in rq.trending(db, "daily", "repos", 1, backfill=True)["items"]] == ["github"]
+    finally:
+        db.close()
+
+
+def test_trending_backfill_skips_hidden_repos(db_path, monkeypatch):
+    conn = sqlite3.connect(db_path)
+    base = conn.execute("SELECT * FROM repos WHERE ghr_id = 2").fetchone()
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(repos)")]
+    day = conn.execute("SELECT MAX(day) FROM repo_stats").fetchone()[0]
+    old = conn.execute("SELECT date(?, '-1 days')", (day,)).fetchone()[0]
+    for i in range(5):
+        row = dict(zip(cols, base))
+        row.update(ghr_id=2000 + i, full_name=f"hid/repo{i}", stars=90000 + i,
+                   enrich_status="gone")
+        if "name" in row:
+            row["name"] = f"repo{i}"
+        conn.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                     list(row.values()))
+        conn.execute("INSERT INTO repo_stats(ghr_id, day, stars) VALUES (?,?,?)",
+                     (2000 + i, old, 1000))
+        conn.execute("INSERT INTO repo_stats(ghr_id, day, stars) VALUES (?,?,?)",
+                     (2000 + i, day, 90000 + i))
+    conn.execute(
+        "INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, stars_gained) "
+        "VALUES (?, 'daily', 1, 'x/unindexed', 9999, 3)", (day,))
+    conn.commit()
+    conn.close()
+    db = ReadDb(db_path)
+    try:
+        # repo_facts can lag behind enrich_status, so hidden repos may still lead a snapshot
+        real = rq.gain_snapshot(db, 1)
+        hidden = (2000, 2001, 2002, 2003, 2004)
+        stale = rq.GainSnapshot(
+            ranked=hidden + real.ranked,
+            gains={**{g: 99999 for g in hidden}, **real.gains},
+        )
+        monkeypatch.setattr(rq, "gain_snapshot", lambda *a, **k: stale)
+        items = rq.trending(db, "daily", "repos", 5, backfill=True)["items"]
+        assert not any(i["full_name"].startswith("hid/") for i in items)
+        real_pos = [g for g, v in real.gains.items() if v > 0]
+        assert len(items) == 1 + len(real_pos)  # every visible gainer made it in despite hidden leaders
+        assert [i["rank"] for i in items] == list(range(1, len(items) + 1))
+    finally:
+        db.close()
+
+
+def test_trending_backfill_timeout_without_github_rows(db, monkeypatch):
+    from ossdex_server.db import QueryTimeout
+
+    def boom(*a, **k):
+        raise QueryTimeout("budget spent")
+
+    monkeypatch.setattr(rq, "gain_snapshot", boom)
+    res = rq.trending(db, "weekly", "repos", 30, backfill=True)
+    assert res["items"] == [] and res["backfill_pending"] is False
+
+
+def test_trending_no_snapshot_falls_back_to_gainers(db):
+    res = rq.trending(db, "weekly", "repos", 30)
+    assert res == {"day": None, "since": "weekly", "kind": "repos", "items": []}
+    res = rq.trending(db, "weekly", "repos", 30, backfill=True)
+    assert res["day"] is None
+    assert res["items"] and all(i["source"] == "ossdex" for i in res["items"])
+    assert [i["rank"] for i in res["items"]] == list(range(1, len(res["items"]) + 1))
+    assert all(i["stars_gained"] == i["gain_7d"] > 0 for i in res["items"])
+
+
+def test_trending_missing_gain_data_returns_github_only(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute("DELETE FROM repo_stats")
+    conn.execute(
+        "INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, stars_gained) "
+        "VALUES ('2026-10-27','daily',1,'acme/langchain-agent',2,9)"
+    )
+    conn.commit()
+    conn.close()
+    db = ReadDb(db_path)
+    try:
+        res = rq.trending(db, "daily", "repos", 30, backfill=True)
+        assert [i["source"] for i in res["items"]] == ["github"]
+        assert rq.trending(db, "monthly", "repos", 30, backfill=True)["items"] == []
+    finally:
+        db.close()

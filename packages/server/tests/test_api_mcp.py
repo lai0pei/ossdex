@@ -394,6 +394,10 @@ def test_trending_api_and_mcp(client, tb, db_path):
     # Empty when no trending snapshot exists yet
     empty = client.get("/api/trending").json()
     assert empty == {"day": None, "since": "daily", "kind": "repos", "items": []}
+    # ...but the web UI's backfill still fills the list with measured gainers
+    filled = client.get("/api/trending", params={"backfill": 1, "limit": 30}).json()
+    assert filled["day"] is None and filled["items"]
+    assert all(i["source"] == "ossdex" for i in filled["items"])
 
     c = sqlite3.connect(db_path)
     c.executescript("""
@@ -411,11 +415,21 @@ def test_trending_api_and_mcp(client, tb, db_path):
 
     r = client.get("/api/trending", params={"since": "daily", "kind": "repos"}).json()
     assert r["day"] == "2026-10-27" and len(r["items"]) == 2
+    assert [i["source"] for i in r["items"]] == ["github", "github"]
     assert r["items"][0]["indexed"] is True and r["items"][0]["stars_gained"] == 320
     assert r["items"][0]["gain_7d"] == 300
     assert r["items"][1]["indexed"] is False and r["items"][1]["full_name"] == "someone/unindexed"
 
-    devs = client.get("/api/trending", params={"since": "daily", "kind": "developers"}).json()
+    # Warm the app's own 1-day gain snapshot (the backfill never builds it inside the request).
+    client.get("/api/repos", params={"sort": "gain_1d"})
+    filled = client.get("/api/trending", params={"since": "daily", "backfill": 1, "limit": 30}).json()
+    assert filled["gain_day"] == "2026-10-27" and filled["backfill_pending"] is False
+    assert [i["source"] for i in filled["items"][:2]] == ["github", "github"]
+    assert len(filled["items"]) > 2 and all(i["source"] == "ossdex" for i in filled["items"][2:])
+    assert [i["rank"] for i in filled["items"]] == list(range(1, len(filled["items"]) + 1))
+
+    devs = client.get("/api/trending", params={"since": "daily", "kind": "developers", "backfill": 1}).json()
+    assert len(devs["items"]) == 2 and "source" not in devs["items"][0]
     assert devs["items"][0]["popular_repo_indexed"] is True
     assert devs["items"][1]["popular_repo_indexed"] is False
 
@@ -425,6 +439,9 @@ def test_trending_api_and_mcp(client, tb, db_path):
     mcp = create_mcp(tb)
     res_repos = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "repos"}))
     assert "acme/langchain-agent" in str(res_repos)
+    # MCP stays pure GitHub Trending: no backfilled gainers, no `source` field
+    assert "golang-api" not in str(res_repos) and '"source"' not in str(res_repos)
+    assert "gain_day" not in str(res_repos) and "backfill_pending" not in str(res_repos)
     res_devs = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "developers"}))
     assert "alice" in str(res_devs)
 
@@ -441,6 +458,54 @@ def test_trending_api_and_mcp(client, tb, db_path):
     assert client.get("/api/facets/values", params={"kind": "topics", "q": ""}).status_code == 422
 
 
+def test_api_cache_respects_no_store(db):
+    import asyncio
+
+    from ossdex_server.cache import ApiCacheMiddleware, ResponseCache
+
+    calls = []
+
+    def make(cc):
+        async def app(scope, receive, send):
+            calls.append(1)
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"cache-control", cc), (b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b"{}"})
+        return app
+
+    async def hit(mw):
+        sent = []
+
+        async def send(m):
+            sent.append(m)
+        scope = {"type": "http", "method": "GET", "path": "/api/x", "query_string": b""}
+        await mw(scope, None, send)
+        return dict(sent[0]["headers"])
+
+    cache = ResponseCache(db)
+    mw = ApiCacheMiddleware(make(b"no-store"), cache)
+    h1 = asyncio.run(hit(mw))
+    h2 = asyncio.run(hit(mw))
+    assert h1[b"cache-control"] == b"no-store" and h2[b"cache-control"] == b"no-store"
+    assert len(calls) == 2  # second call reached the handler: nothing was stored
+
+    calls.clear()
+    mw = ApiCacheMiddleware(make(b"private"), ResponseCache(db))
+    asyncio.run(hit(mw))
+    h = asyncio.run(hit(mw))
+    assert len(calls) == 1 and h[b"x-cache"] == b"hit"
+
+
+def test_mcp_trending_without_snapshot_has_note_and_no_backfill(tb):
+    import asyncio
+
+    from ossdex_server.mcp import create_mcp
+
+    res = asyncio.run(create_mcp(tb).call_tool("get_trending", {"since": "weekly", "kind": "repos"}))
+    assert "no GitHub Trending data collected yet" in str(res)
+    assert "golang-api" not in str(res)
+
+
 def test_trending_old_db_without_tables(settings, db_path):
     import sqlite3
 
@@ -453,5 +518,8 @@ def test_trending_old_db_without_tables(settings, db_path):
     try:
         client = TestClient(create_app(settings, toolbox=Toolbox(old_db, settings)))
         assert client.get("/api/trending").json() == {"day": None, "since": "daily", "kind": "repos", "items": []}
+        res = client.get("/api/trending", params={"backfill": 1}).json()
+        assert res["day"] is None and res["items"] and all(i["source"] == "ossdex" for i in res["items"])
+        assert client.get("/api/trending", params={"kind": "developers"}).json()["items"] == []
     finally:
         old_db.close()

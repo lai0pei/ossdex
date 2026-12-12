@@ -18,7 +18,7 @@ from ossdex_core.licenses import LicenseKind, ids_for, known_ids, license_kind
 from ossdex_core.store import TRENDING_KEEP_DAYS
 from pydantic import BaseModel, Field
 
-from .db import ENRICHED, VISIBLE, ReadDb
+from .db import ENRICHED, VISIBLE, QueryTimeout, ReadDb
 from .repo_types import classify_repo_type
 
 Sort = Literal["relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest"]
@@ -868,19 +868,91 @@ def grouped_counts(db: ReadDb, f: RepoFilters, group_by: str, limit: int = 30) -
         for k, v in ranked]}
 
 
+_SINCE_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+
+
+def _gain_backfill(
+    db: ReadDb, since: str, items: list[dict], limit: int
+) -> tuple[list[dict], bool]:
+    """Top measured star gainers for the window, skipping repos already in `items`, to fill up to
+    `limit`. Ranks continue from the last item. Returns `(rows, pending)`: `pending` is True when
+    the gain cache was cold so nothing was added (the caller's client should retry shortly).
+
+    Walks the cached, pre-sorted `gain_snapshot` so it never runs short because of a guessed page
+    size. With GitHub rows already in hand it never builds the snapshot inside the request."""
+    need = limit - len(items)
+    if need <= 0:
+        return [], False
+    days = _SINCE_DAYS[since]
+    if items:
+        snap = gain_snapshot(db, days, cached_only=True)
+        if snap is None:
+            return [], db.latest_day() is not None
+    else:
+        try:
+            snap = gain_snapshot(db, days)
+        except QueryTimeout:
+            # Nothing may query after this: the request budget is already spent.
+            return [], False
+    if snap is None:
+        return [], False
+    seen = {i["ghr_id"] for i in items if i.get("ghr_id") is not None}
+    ids: list[int] = []
+    batch: list[int] = []
+
+    def flush() -> None:
+        # Keep only visible repos, in snapshot order (repo_facts can lag behind enrich_status).
+        marks = ",".join("?" * len(batch))
+        ok = {r[0] for r in db.query(
+            f"SELECT ghr_id FROM repos WHERE ghr_id IN ({marks}) AND {VISIBLE}", batch)}
+        ids.extend(g for g in batch if g in ok)
+        batch.clear()
+
+    for gid in snap.ranked:
+        gain = snap.gains.get(gid)
+        if gain is None or gain <= 0:  # ranked is gain-descending, so nothing useful follows
+            break
+        if gid in seen:
+            continue
+        batch.append(gid)
+        if len(batch) >= 200:
+            flush()
+            if len(ids) >= need:
+                break
+    if batch and len(ids) < need:
+        flush()
+    ids = ids[:need]
+    rank = items[-1]["rank"] if items else 0
+    out: list[dict] = []
+    for d in enrich_dtos(db, dtos_for_ids(db, ids)):
+        rank += 1
+        out.append(d | {"rank": rank, "stars_gained": snap.gains[d["ghr_id"]], "built_by": [],
+                        "indexed": True, "source": "ossdex"})
+    return out, False
+
+
 def trending(
     db: ReadDb,
     since: TrendingSince = "daily",
     kind: TrendingKind = "repos",
     limit: int = 50,
+    backfill: bool = False,
 ) -> dict:
-    """Latest GitHub Trending snapshot for `since` (`daily`|`weekly`|`monthly`) and `kind`."""
-    if not db.has_trending:
-        return {"day": None, "since": since, "kind": kind, "items": []}
-    table = "trending_repos" if kind == "repos" else "trending_devs"
-    day = db.scalar(f"SELECT MAX(day) FROM {table} WHERE since = ?", (since,))
+    """Latest GitHub Trending snapshot for `since` (`daily`|`weekly`|`monthly`) and `kind`.
+
+    With `backfill=True` (web UI only) a `kind="repos"` list is topped up to `limit` with ossdex's
+    measured top star gainers for the same window. Items carry `source`: "github" | "ossdex"."""
+    backfill = backfill and kind == "repos"
+    day = None
+    if db.has_trending:
+        table = "trending_repos" if kind == "repos" else "trending_devs"
+        day = db.scalar(f"SELECT MAX(day) FROM {table} WHERE since = ?", (since,))
     if day is None:
-        return {"day": None, "since": since, "kind": kind, "items": []}
+        items, pending = _gain_backfill(db, since, [], limit) if backfill else ([], False)
+        res = {"day": None, "since": since, "kind": kind, "items": items}
+        if backfill:
+            res |= {"gain_day": db.latest_day(), "backfill_pending": pending}
+        return res
 
     if kind == "repos":
         rows = db.query(
@@ -922,7 +994,7 @@ def trending(
                 "built_by": _json_list(r["built_by"]),
             }
             if gid is not None and gid in hydrated:
-                items.append(hydrated[gid] | extra | {"indexed": True})
+                items.append(hydrated[gid] | extra | {"indexed": True, "source": "github"})
             else:
                 items.append({
                     "ghr_id": r["ghr_id"],
@@ -944,9 +1016,15 @@ def trending(
                     "gain_7d": None,
                     "gain_30d": None,
                     "indexed": False,
+                    "source": "github",
                     **extra,
                 })
-        return {"day": day, "since": since, "kind": kind, "items": items}
+        res = {"day": day, "since": since, "kind": kind, "items": items}
+        if backfill:
+            extra_rows, pending = _gain_backfill(db, since, items, limit)
+            items.extend(extra_rows)
+            res |= {"gain_day": db.latest_day(), "backfill_pending": pending}
+        return res
 
     rows = db.query(
         "SELECT rank, login, name, avatar_url, popular_repo, popular_repo_desc "

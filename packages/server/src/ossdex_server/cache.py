@@ -164,13 +164,17 @@ class ApiCacheMiddleware:
         async def capture(message):
             if message["type"] == "http.response.start":
                 started.update(status=message["status"], headers=list(message.get("headers", [])))
-                if message["status"] == 200:
+                no_store = any(k.lower() == b"cache-control" and b"no-store" in v.lower()
+                               for k, v in started["headers"])
+                started["no_store"] = no_store
+                if message["status"] == 200 and not no_store:
                     message = {**message, "headers": [*started["headers"],
                                                       (b"cache-control", self._cache_control(scope)),
                                                       (b"x-cache", b"miss")]}
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
-                if not message.get("more_body", False) and started.get("status") == 200:
+                if not message.get("more_body", False) and started.get("status") == 200 \
+                        and not started.get("no_store"):
                     keep = [(k, v) for k, v in started["headers"]
                             if k.lower() not in (b"content-length", b"cache-control")]
                     self.cache.put(key, _pack(keep, b"".join(chunks)), version)

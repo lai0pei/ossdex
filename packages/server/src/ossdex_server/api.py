@@ -260,8 +260,13 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
         since: rq.TrendingSince = "daily",
         kind: rq.TrendingKind = "repos",
         limit: int = Query(50, ge=1, le=50),
-    ) -> dict:
-        return rq.trending(db, since, kind, limit)
+        backfill: bool = Query(False, description="top up repos to `limit` with ossdex star gainers"),
+    ):
+        res = rq.trending(db, since, kind, limit, backfill)
+        if res.get("backfill_pending"):
+            # Cold gain cache: the client refetches soon, so this reply must not be cached.
+            return JSONResponse(res, headers={"Cache-Control": "no-store"})
+        return res
 
     @get("/api/repos/{owner}/{name}")
     def repo(owner: str, name: str) -> dict:

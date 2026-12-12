@@ -79,7 +79,7 @@ export const fetchTrending = <K extends TrendingKind>(
   signal?: AbortSignal,
 ) =>
   getJson<TrendingResponse<K extends "repos" ? TrendingRepo : TrendingDev>>(
-    `/api/trending?since=${since}&kind=${kind}`,
+    `/api/trending?since=${since}&kind=${kind}&limit=30&backfill=1`,
     signal,
   );
 

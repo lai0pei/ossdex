@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchTrending, isTransient } from "./api";
 import { IconExternal, IconLoader, IconRepo, IconTrendingUp } from "./icons";
@@ -52,6 +52,8 @@ export default function TrendingView(props: {
     queryKey: ["trending", s.tsince, s.tkind],
     queryFn: ({ signal }) => fetchTrending(s.tsince, s.tkind, signal),
     placeholderData: keepPreviousData,
+    // ossdex rows are skipped while the server's gain cache is cold; poll until warm
+    refetchInterval: (query) => (query.state.data?.backfill_pending ? 5000 : false),
   });
 
   const data = q.data;
@@ -65,9 +67,17 @@ export default function TrendingView(props: {
         : "Loading…"
       : null;
   const showHead = !(data && data.items.length === 0);
-  const gainLabel = SINCE_OPTIONS.find(([v]) => v === s.tsince)?.[2] ?? "★ today";
-  const gainWindowText = s.tsince === "daily" ? "today" : s.tsince === "weekly" ? "this week" : "this month";
+  // labels follow the window of the rows on screen (keepPreviousData may still show the old period)
+  const win = data?.since ?? s.tsince;
+  const gainLabel = SINCE_OPTIONS.find(([v]) => v === win)?.[2] ?? "★ today";
+  const gainWindowText = win === "daily" ? "today" : win === "weekly" ? "this week" : "this month";
   const isRepos = s.tkind === "repos";
+  const repoItems = data?.kind === "repos" ? (data.items as TrendingRepo[]) : [];
+  const firstOssdex = repoItems.findIndex((i) => i.source === "ossdex");
+  const hasOssdex = isRepos && firstOssdex >= 0;
+  // no GitHub rows at all (collector hasn't scraped yet): the list is purely ossdex's own gainers
+  const ossdexOnly = hasOssdex && firstOssdex === 0;
+  const measuredWindow = win === "daily" ? "the last day" : win === "weekly" ? "the last 7 days" : "the last 30 days";
 
   return (
     <section className="list">
@@ -105,8 +115,17 @@ export default function TrendingView(props: {
         </div>
 
         <div className="trending-meta muted small font-mono">
-          <span>GitHub Trending</span>
-          {data?.day && <span> · as of {data.day}</span>}
+          <span>{ossdexOnly ? "ossdex rising" : hasOssdex ? "GitHub Trending + ossdex rising" : "GitHub Trending"}</span>
+          {ossdexOnly ? (
+            data?.gain_day && <span> · as of {data.gain_day}</span>
+          ) : (
+            <>
+              {data?.day && <span> · as of {data.day}</span>}
+              {hasOssdex && data?.gain_day && data.gain_day !== data.day && (
+                <span> · ossdex as of {data.gain_day}</span>
+              )}
+            </>
+          )}
         </div>
       </div>
 
@@ -150,7 +169,7 @@ export default function TrendingView(props: {
           )}
 
           <ul className="repos rt-body" role="rowgroup">
-            {q.isFetching && !data && Array.from({ length: 10 }).map((_, idx) => (
+            {q.isFetching && !data && Array.from({ length: 30 }).map((_, idx) => (
               <li key={idx} className="rt-row rt-skeleton" aria-hidden="true">
                 <div className="rt-cell rt-num rt-rank" />
                 <div className="rt-cell rt-repo">
@@ -170,24 +189,40 @@ export default function TrendingView(props: {
               </li>
             ))}
 
-            {data?.kind === "repos" && (data.items as TrendingRepo[]).map((item) => (
-              <RepoRow
-                key={`${item.rank}-${item.full_name}`}
-                r={item}
-                rank={item.rank}
-                s={s}
-                win="1"
-                selected={item.indexed && s.repo.toLowerCase() === item.full_name.toLowerCase()}
-                loading={q.isFetching}
-                stale={delayedLoading}
-                saved={savedRepos.includes(item.full_name)}
-                indexed={item.indexed}
-                gainOverride={item.stars_gained}
-                gainTitle={item.stars_gained != null ? `${item.stars_gained.toLocaleString()} stars ${gainWindowText}` : undefined}
-                highlightQuery=""
-                onChange={onChange}
-                onToggleSaved={onToggleSaved}
-              />
+            {repoItems.map((item, idx) => (
+              <Fragment key={`${item.rank}-${item.full_name}`}>
+                {idx === firstOssdex && (
+                  <li className="rt-divider" role="row">
+                    <span role="cell" aria-colspan={9}>
+                      {ossdexOnly
+                        ? "No GitHub Trending snapshot yet — showing ossdex's top star gainers"
+                        : "More rising on ossdex · measured star gain"}
+                    </span>
+                  </li>
+                )}
+                <RepoRow
+                  r={item}
+                  rank={item.rank}
+                  s={s}
+                  win="1"
+                  selected={item.indexed && s.repo.toLowerCase() === item.full_name.toLowerCase()}
+                  loading={q.isFetching}
+                  stale={delayedLoading}
+                  saved={savedRepos.includes(item.full_name)}
+                  indexed={item.indexed}
+                  gainOverride={item.stars_gained}
+                  gainTitle={
+                    item.stars_gained != null
+                      ? item.source === "ossdex"
+                        ? `${item.stars_gained.toLocaleString()} stars in ${measuredWindow} (measured from ossdex snapshots)`
+                        : `${item.stars_gained.toLocaleString()} stars ${gainWindowText}`
+                      : undefined
+                  }
+                  highlightQuery=""
+                  onChange={onChange}
+                  onToggleSaved={onToggleSaved}
+                />
+              </Fragment>
             ))}
 
             {data && data.items.length === 0 && (
