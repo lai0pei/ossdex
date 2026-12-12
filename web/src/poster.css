@@ -3,22 +3,29 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  align-items: center;
-  height: 168px;
+  align-items: stretch;
+  height: 196px;
   min-width: 0;
-  padding: 10px 12px 12px;
+  padding: 12px 14px 14px;
+  gap: 8px;
   overflow: hidden;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 13px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  scroll-snap-align: start;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
 }
 
 .poster-card:hover {
   border-color: var(--line-strong);
   background: var(--panel-hover);
   box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
 }
 
 .poster-card:focus-visible {
@@ -38,15 +45,16 @@
   bottom: 0;
   height: 30px;
   color: var(--theme-accent, var(--accent));
+  opacity: 0.75;
   pointer-events: none;
   z-index: 0;
 }
 
 .poster-top {
   position: relative;
-  z-index: 3;
+  z-index: 2;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
   width: 100%;
@@ -59,8 +67,7 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  opacity: 0;
-  pointer-events: none;
+  opacity: 0.65;
   transition: opacity 0.15s ease;
 }
 
@@ -68,7 +75,6 @@
 .poster-card:focus-within .poster-actions,
 .poster-actions.saved {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .poster-save {
@@ -76,33 +82,34 @@
   height: 24px;
 }
 
-.poster-center {
+.poster-head {
   position: relative;
   z-index: 1;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
 }
 
-.poster-center .owner-avatar,
-.poster-center .avatar-fallback {
+.poster-head .owner-avatar,
+.poster-head .avatar-fallback {
   border-radius: 999px;
   flex-shrink: 0;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 .poster-name {
-  display: block;
-  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: center;
-  font-size: 13px;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+  font-size: 13.5px;
   line-height: 1.3;
+  word-break: break-word;
   color: var(--text);
   text-decoration: none;
 }
@@ -115,7 +122,7 @@
 
 .poster-owner {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -128,17 +135,47 @@
   color: var(--theme-accent, var(--accent));
 }
 
+.poster-summary {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.poster-summary.empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .poster-meta {
   position: relative;
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: nowrap;
+  justify-content: space-between;
   gap: 8px;
-  max-width: 100%;
+  width: 100%;
   font-size: 11.5px;
   color: var(--muted);
+}
+
+.poster-meta-left,
+.poster-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.poster-meta-right {
+  flex-shrink: 0;
 }
 
 .poster-star {
@@ -147,6 +184,7 @@
   gap: 3px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .poster-star.tier-1 {
@@ -163,6 +201,26 @@
   filter: drop-shadow(0 0 4px color-mix(in srgb, var(--star) 60%, transparent));
 }
 
+.poster-gain {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--gain-bg);
+  color: var(--gain-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.poster-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .poster-lang-dot {
   display: inline-block;
   width: 8px;
@@ -171,73 +229,54 @@
   flex-shrink: 0;
 }
 
-.poster-desc {
-  position: absolute;
-  inset: 36px 8px 8px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--panel) 94%, transparent);
-  border: 1px solid var(--line);
-  backdrop-filter: blur(4px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.16s ease;
-}
-
-.poster-card:hover .poster-desc,
-.poster-card:focus-within .poster-desc {
-  opacity: 1;
-}
-
-.poster-desc-text {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.42;
-  color: var(--text-secondary);
-  text-align: center;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
+.poster-lang-name {
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 84px;
 }
 
 /* Skeleton */
 .poster-skeleton {
   cursor: default;
-  justify-content: center;
-  gap: 10px;
+  justify-content: space-between;
 }
 
 .poster-skeleton:hover {
   border-color: var(--line);
   background: var(--bg);
   box-shadow: none;
+  transform: none;
 }
 
-.poster-skel-center {
+.poster-skel-head {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  width: 100%;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .poster-skel-avatar.skeleton-line {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 999px;
   flex-shrink: 0;
 }
 
+.poster-skel-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.poster-skel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .poster-skel-wave.skeleton-line {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 10px;
   height: 18px;
   border-radius: 6px;
 }
@@ -245,14 +284,13 @@
 @media (hover: none) {
   .poster-actions {
     opacity: 1;
-    pointer-events: auto;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .poster-card,
-  .poster-actions,
-  .poster-desc {
+  .poster-actions {
     transition: none;
+    transform: none;
   }
 }

@@ -26,7 +26,7 @@ function RepoName({ fullName }: { fullName: string }) {
   );
 }
 
-/** Visual poster card for Discover shelves and expanded theme grids. */
+/** Visual editorial poster card for Discover rails and expanded theme grids. */
 export function PosterCard({
   repo,
   selected,
@@ -89,8 +89,8 @@ export function PosterCard({
         </div>
       </div>
 
-      <div className="poster-center">
-        <OwnerAvatar owner={owner} size={44} />
+      <div className="poster-head">
+        <OwnerAvatar owner={owner} size={36} />
         <a
           className="poster-name"
           href={ghUrl}
@@ -103,47 +103,62 @@ export function PosterCard({
         </a>
       </div>
 
+      <p className={`poster-summary${repo.description ? "" : " empty"}`}>
+        {repo.description || "No description provided."}
+      </p>
+
       <div className="poster-meta">
-        <span
-          className={`poster-star tier-${tier}`}
-          title={repo.stars != null ? `${repo.stars.toLocaleString()} stars` : undefined}
-        >
-          <IconStar size={12} filled />
-          <span>{fmtStars(repo.stars)}</span>
-        </span>
-
-        {repo.language && (
+        <div className="poster-meta-left">
           <span
-            className="poster-lang-dot"
-            style={{ backgroundColor: langColor(repo.language) }}
-            role="img"
-            aria-label={repo.language}
-            title={repo.language}
-          />
-        )}
+            className={`poster-star tier-${tier}`}
+            title={repo.stars != null ? `${repo.stars.toLocaleString()} stars` : undefined}
+          >
+            <IconStar size={12} filled />
+            <span>{fmtStars(repo.stars)}</span>
+          </span>
 
-        <ActivityDot pushedAt={repo.pushed_at} />
-        <LicenseMark kind={repo.license_kind} license={repo.license} />
-        <MoneyMark signals={repo.money_signals} />
-      </div>
+          {repo.gain_7d != null && repo.gain_7d > 0 && (
+            <span className="poster-gain" title={`+${repo.gain_7d.toLocaleString()} stars in 7 days`}>
+              +{fmtStars(repo.gain_7d)}
+            </span>
+          )}
 
-      {repo.description && (
-        <div className="poster-desc" aria-hidden="true">
-          <p className="poster-desc-text">{repo.description}</p>
+          {repo.language && (
+            <span className="poster-lang" title={repo.language}>
+              <span
+                className="poster-lang-dot"
+                style={{ backgroundColor: langColor(repo.language) }}
+                aria-hidden="true"
+              />
+              <span className="poster-lang-name">{repo.language}</span>
+            </span>
+          )}
         </div>
-      )}
+
+        <div className="poster-meta-right">
+          <ActivityDot pushedAt={repo.pushed_at} />
+          <LicenseMark kind={repo.license_kind} license={repo.license} />
+          <MoneyMark signals={repo.money_signals} />
+        </div>
+      </div>
     </article>
   );
 }
 
-/** Loading placeholder matching the fixed 168px PosterCard dimensions. */
+/** Loading placeholder matching the 196px editorial PosterCard dimensions. */
 export function PosterSkeleton() {
   return (
     <div className="poster-card poster-skeleton" aria-hidden="true">
-      <div className="poster-skel-center">
+      <div className="poster-skel-head">
         <div className="skeleton-line poster-skel-avatar" />
+        <div className="poster-skel-lines">
+          <div className="skeleton-line w-70" />
+          <div className="skeleton-line w-40" />
+        </div>
+      </div>
+      <div className="poster-skel-body">
+        <div className="skeleton-line w-90" />
         <div className="skeleton-line w-70" />
-        <div className="skeleton-line w-40" />
       </div>
       <div className="skeleton-line poster-skel-wave" />
     </div>
