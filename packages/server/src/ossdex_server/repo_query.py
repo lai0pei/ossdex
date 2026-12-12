@@ -9,6 +9,7 @@ it is NULL until the collector has run for that long.
 from __future__ import annotations
 
 import json
+import random
 import statistics
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -1055,3 +1056,194 @@ def trending(
             "popular_repo_indexed": canonical_pop is not None,
         })
     return {"day": day, "since": since, "kind": kind, "items": items}
+
+
+@dataclass(frozen=True)
+class Theme:
+    """A curated shelf definition for the Discover view."""
+
+    key: str
+    title: str
+    blurb: str
+    any_topics: tuple[str, ...] = ()
+    name_prefix: str | None = None
+    rule: str | None = None
+
+
+DISCOVER_THEMES: tuple[Theme, ...] = (
+    Theme(
+        key="open",
+        title="Open-* projects",
+        blurb="Open-source takes whose repository name starts with open.",
+        name_prefix="open",
+    ),
+    Theme(
+        key="alternatives",
+        title="Open-source alternatives & self-hosted",
+        blurb="Self-hosted apps and open replacements for hosted software.",
+        any_topics=("open-source-alternative", "alternative", "self-hosted", "selfhosted"),
+    ),
+    Theme(
+        key="llm",
+        title="LLMs & chatbots",
+        blurb="Language models, local runners, RAG stacks, and chat interfaces.",
+        any_topics=("llm", "large-language-models", "chatgpt", "openai", "claude", "gpt", "rag", "ollama"),
+    ),
+    Theme(
+        key="agents",
+        title="AI agents & MCP",
+        blurb="Autonomous coding agents, tool-use frameworks, and MCP servers.",
+        any_topics=("ai-agents", "agent", "agents", "mcp", "claude-code", "codex", "agent-skills"),
+    ),
+    Theme(
+        key="ml",
+        title="Machine learning",
+        blurb="Deep learning, PyTorch, vision, NLP, and core ML tooling.",
+        any_topics=("machine-learning", "deep-learning", "pytorch", "computer-vision", "nlp", "ai"),
+    ),
+    Theme(
+        key="devtools",
+        title="Dev tools & terminal",
+        blurb="CLIs, terminal apps, automation, and everyday developer utilities.",
+        any_topics=("cli", "terminal", "developer-tools", "devops", "automation"),
+    ),
+    Theme(
+        key="security",
+        title="Security & privacy",
+        blurb="Auditing, encryption, network defense, and privacy-first tools.",
+        any_topics=("security", "privacy"),
+    ),
+    Theme(
+        key="gems",
+        title="Hidden gems",
+        blurb="Actively maintained projects between 1,000 and 3,000 stars.",
+        rule="gems",
+    ),
+    Theme(
+        key="new",
+        title="New this year",
+        blurb="Repositories created within the last year.",
+        rule="new",
+    ),
+    Theme(
+        key="random",
+        title="Anything goes",
+        blurb="A random grab bag across the entire visible catalog.",
+        rule="random",
+    ),
+)
+
+THEME_BY_KEY: dict[str, Theme] = {t.key: t for t in DISCOVER_THEMES}
+
+
+def _resolve_theme(theme: Theme | str) -> Theme:
+    if isinstance(theme, Theme):
+        return theme
+    resolved = THEME_BY_KEY.get(theme)
+    if resolved is None:
+        raise ValueError(f"unknown theme: {theme!r}")
+    return resolved
+
+
+def theme_ids(db: ReadDb, theme: Theme | str) -> tuple[int, ...]:
+    """Sorted visible `ghr_id`s belonging to `theme`, cached per `db.data_version()`."""
+    t = _resolve_theme(theme)
+    version = db.data_version()
+    cached = db.get_theme_cache(version, t.key)
+    if cached is not None:
+        return cached
+
+    if t.name_prefix is not None:
+        like = f"%/{_escape_like(t.name_prefix.lower())}%"
+        if db.has_facts:
+            rows = db.query("SELECT ghr_id FROM repo_facts WHERE full_name_lower LIKE ? ESCAPE '\\'", (like,))
+        else:
+            rows = db.query(
+                f"SELECT ghr_id FROM repos WHERE lower(full_name) LIKE ? ESCAPE '\\' AND {VISIBLE}",
+                (like,),
+            )
+        ids = tuple(sorted(r[0] for r in rows))
+    elif t.any_topics:
+        topics = [topic.lower() for topic in t.any_topics]
+        marks = ",".join("?" * len(topics))
+        if db.has_facts:
+            visible = db.visible_ids()
+            rows = db.query(f"SELECT DISTINCT ghr_id FROM repo_topics WHERE topic IN ({marks})", topics)
+            ids = tuple(sorted(r[0] for r in rows if r[0] in visible))
+        else:
+            rows = db.query(
+                f"SELECT r.ghr_id FROM repos r WHERE {VISIBLE} AND EXISTS ("
+                "SELECT 1 FROM json_each(CASE WHEN json_valid(r.topics) THEN r.topics ELSE '[]' END) "
+                f"WHERE lower(value) IN ({marks}))",
+                topics,
+            )
+            ids = tuple(sorted(r[0] for r in rows))
+    elif t.rule in ("gems", "new"):
+        anchor = date.fromisoformat(day) if (day := db.latest_day()) else date.today()
+        if t.rule == "gems":
+            f = RepoFilters(min_stars=1000, max_stars=3000, pushed_after=anchor - timedelta(days=90))
+        else:
+            f = RepoFilters(created_after=anchor - timedelta(days=365))
+        ids = tuple(sorted(matching_ids(db, f)))
+    elif t.rule == "random":
+        ids = tuple(sorted(db.visible_ids()))
+    else:
+        raise ValueError(f"unhandled theme rule: {t.key}")
+
+    if db.data_version() == version:
+        db.set_theme_cache(version, t.key, ids)
+    return ids
+
+
+def _sample_shelf_ids(ids: tuple[int, ...], want: int, rng: random.Random, seen: set[int] | None) -> list[int]:
+    if want <= 0 or not ids:
+        return []
+    if seen is None:
+        return rng.sample(ids, want)
+    fresh = [gid for gid in ids if gid not in seen]
+    if len(fresh) >= want:
+        return rng.sample(fresh, want)
+    picked = rng.sample(fresh, len(fresh))
+    picked_set = set(picked)
+    remainder = [gid for gid in ids if gid not in picked_set]
+    picked.extend(rng.sample(remainder, want - len(picked)))
+    return picked
+
+
+def discover(db: ReadDb, seed: int, per: int = 6, theme: str | None = None) -> dict:
+    """Return seeded random repo shelves for the Discover view."""
+    theme = theme or None
+    if theme is not None:
+        themes: tuple[Theme, ...] = (_resolve_theme(theme),)
+        seen: set[int] | None = None
+    else:
+        themes = DISCOVER_THEMES
+        seen = set()
+
+    shelves: list[tuple[Theme, int, list[int]]] = []
+    for t in themes:
+        ids = theme_ids(db, t)
+        if not ids:
+            continue
+        want = max(0, min(per, len(ids)))
+        rng = random.Random(f"{seed}:{t.key}")
+        picked = _sample_shelf_ids(ids, want, rng, seen)
+        if seen is not None:
+            seen.update(picked)
+        shelves.append((t, len(ids), picked))
+
+    all_picked = list(dict.fromkeys(gid for _, _, picked in shelves for gid in picked))
+    by_id = {d["ghr_id"]: d for d in enrich_dtos(db, dtos_for_ids(db, all_picked))}
+    return {
+        "seed": seed,
+        "themes": [
+            {
+                "key": t.key,
+                "title": t.title,
+                "blurb": t.blurb,
+                "total": total,
+                "items": [by_id[gid] for gid in picked if gid in by_id],
+            }
+            for t, total, picked in shelves
+        ],
+    }

@@ -523,3 +523,49 @@ def test_trending_old_db_without_tables(settings, db_path):
         assert client.get("/api/trending", params={"kind": "developers"}).json()["items"] == []
     finally:
         old_db.close()
+
+
+def test_discover_api_contract_validation_cache_and_warmup(client, db):
+    from ossdex_server import repo_query as rq
+
+    r = client.get("/api/discover", params={"seed": 123})
+    assert r.status_code == 200
+    assert r.headers.get("x-cache") == "miss"
+    body = r.json()
+    assert body["seed"] == 123
+    assert isinstance(body["themes"], list) and body["themes"]
+    first = body["themes"][0]
+    assert {"key", "title", "blurb", "total", "items"} == set(first.keys())
+    assert first["total"] > 0 and len(first["items"]) <= 6
+    assert "full_name" in first["items"][0] and "sparkline" in first["items"][0]
+
+    # Repeated identical call hits the response cache
+    r_hit = client.get("/api/discover", params={"seed": 123})
+    assert r_hit.status_code == 200 and r_hit.headers.get("x-cache") == "hit"
+    assert r_hit.json() == body
+
+    # Empty theme string behaves the same as omitted
+    r_empty_theme = client.get("/api/discover", params={"seed": 123, "theme": ""})
+    assert r_empty_theme.status_code == 200 and r_empty_theme.json() == body
+
+    # Specific theme and per=2
+    one = client.get("/api/discover", params={"seed": 5, "theme": "random", "per": 2})
+    assert one.status_code == 200
+    one_body = one.json()
+    assert len(one_body["themes"]) == 1
+    assert one_body["themes"][0]["key"] == "random"
+    assert len(one_body["themes"][0]["items"]) == 2
+
+    # Validation errors -> 422
+    assert client.get("/api/discover").status_code == 422
+    assert client.get("/api/discover", params={"seed": -1}).status_code == 422
+    assert client.get("/api/discover", params={"seed": 2147483648}).status_code == 422
+    assert client.get("/api/discover", params={"seed": 1, "per": 0}).status_code == 422
+    assert client.get("/api/discover", params={"seed": 1, "per": 25}).status_code == 422
+    assert client.get("/api/discover", params={"seed": 1, "theme": "bogus"}).status_code == 422
+
+    # warm_cache populates theme_ids for all DISCOVER_THEMES
+    client.app.state.warm_cache()
+    version = db.data_version()
+    for t in rq.DISCOVER_THEMES:
+        assert db.get_theme_cache(version, t.key) is not None

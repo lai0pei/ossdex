@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { serialize, type ListState } from "./state";
 import type {
+  DiscoverResponse,
   Facet,
   Facets,
   Repo,
@@ -82,6 +83,16 @@ export const fetchTrending = <K extends TrendingKind>(
     `/api/trending?since=${since}&kind=${kind}&limit=30&backfill=1`,
     signal,
   );
+export const fetchDiscover = (
+  seed: number,
+  opts: { theme?: string; per?: number } = {},
+  signal?: AbortSignal,
+) => {
+  const params = new URLSearchParams({ seed: String(seed) });
+  if (opts.theme) params.set("theme", opts.theme);
+  if (opts.per !== undefined) params.set("per", String(opts.per));
+  return getJson<DiscoverResponse>(`/api/discover?${params}`, signal);
+};
 
 export function fetchFacetValues(
   kind: "topics" | "lists",

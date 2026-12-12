@@ -26,7 +26,7 @@ GitHub API ─► ossdex-collector ─► data/ossdex.db (SQLite, WAL) ─► se
 ```
 
 - **Server code:**
-  - `repo_query.py`: filters, sorts, detail, growth
+  - `repo_query.py`: filters, sorts, detail, growth, discover shelves
   - `search.py`: keyword search
   - `tools.py` and `mcp.py`: the 25 MCP tools and 13 prompts
   - `cache.py`
@@ -51,7 +51,7 @@ uv run --package ossdex-collector ossdex-collector update               # fetch 
 uv run --package ossdex-server ossdex-server serve                      # MCP at http://127.0.0.1:8200/mcp
 ```
 
-The website is at `http://127.0.0.1:8200` and the JSON API at `/api`.
+The website is at `http://127.0.0.1:8200` and the JSON API at `/api` (including `/api/discover` for seeded random themed picks).
 
 **GitHub token:** a classic personal access token with **no scopes** is enough, because the data is
 public. Put it in `.env` as `GITHUB_TOKEN`. If it is empty, ossdex tries `gh auth token`. The token is

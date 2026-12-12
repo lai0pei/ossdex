@@ -81,6 +81,8 @@ class ReadDb:
         self._gain_lock = threading.Lock()
         self._gain_version: int | None = None
         self._gain_cache: dict[int, object] = {}
+        self._theme_version: int | None = None
+        self._theme_cache: dict[str, tuple[int, ...]] = {}
         self._chunks_count_version: int | None = None
         self._chunks_count: int | None = None
         self._visible_ids_version: int | None = None
@@ -262,6 +264,23 @@ class ReadDb:
                 self._gain_version = version
             self._gain_cache[days] = value
 
+    def get_theme_cache(self, version: int, key: str) -> tuple[int, ...] | None:
+        """Return cached sorted repo IDs for `(version, key)`, clearing stale versions."""
+        with self._gain_lock:
+            if self._theme_version != version:
+                self._theme_cache.clear()
+                self._theme_version = version
+                return None
+            return self._theme_cache.get(key)
+
+    def set_theme_cache(self, version: int, key: str, ids: tuple[int, ...]) -> None:
+        """Store sorted repo IDs for `(version, key)`, discarding older versions."""
+        with self._gain_lock:
+            if self._theme_version != version:
+                self._theme_cache.clear()
+                self._theme_version = version
+            self._theme_cache[key] = ids
+
     def query(self, sql: str, params: Iterable = ()) -> list[sqlite3.Row]:
         params = tuple(params)
         deadline = getattr(self._local, "deadline", None)
@@ -327,6 +346,8 @@ class ReadDb:
         with self._gain_lock:
             self._gain_cache.clear()
             self._gain_version = None
+            self._theme_cache.clear()
+            self._theme_version = None
             self._chunks_count = None
             self._chunks_count_version = None
             self._visible_ids = None

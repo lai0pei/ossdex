@@ -156,3 +156,16 @@ export interface TrendingResponse<T> {
   gain_day?: string | null;
   backfill_pending?: boolean;
 }
+
+export interface DiscoverTheme {
+  key: string;
+  title: string;
+  blurb: string;
+  total: number;
+  items: Repo[];
+}
+
+export interface DiscoverResponse {
+  seed: number;
+  themes: DiscoverTheme[];
+}

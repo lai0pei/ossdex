@@ -10,7 +10,7 @@ maintained. It answers from a database of about 60,000 popular GitHub projects t
 only reads data, and it needs no account.
 
 It has **25 tools** and **13 ready-made prompts**. You can also browse the data on the website:
-**[ossdex.julianlai.space](https://ossdex.julianlai.space)**.
+**[ossdex.julianlai.space](https://ossdex.julianlai.space)** — the home page shows random themed picks across the catalog.
 
 ## Connect your assistant (2 minutes)
 

@@ -140,6 +140,11 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                 with db.budget(lane="api"):
                     payload = fn()
                 cache.put_api_json(path, qs, payload, version)
+            for t in rq.DISCOVER_THEMES:
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                with db.budget(lane="api"):
+                    rq.theme_ids(db, t)
             for days in (1, 7, 30):
                 if stopped.is_set() or db.data_version() != version:
                     return
@@ -218,6 +223,17 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
     @get("/api/status")
     def status() -> dict:
         return _status_payload()
+
+    @get("/api/discover")
+    def discover(
+        seed: int = Query(..., ge=0, le=2147483647),
+        theme: str | None = None,
+        per: int = Query(6, ge=1, le=24),
+    ) -> dict:
+        try:
+            return rq.discover(db, seed, per=per, theme=theme or None)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
 
     @get("/api/repos")
     def repos(

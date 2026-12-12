@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TrendingKind, TrendingSince } from "./types";
 
 export const MAX_WITHIN = 8;
@@ -6,9 +6,11 @@ export const MAX_WITHIN_LEN = 100;
 
 /** All list filters live in the URL so a view can be bookmarked. */
 export interface ListState {
-  view: "list" | "trending";
+  view: "discover" | "list" | "trending";
   tsince: TrendingSince;
   tkind: TrendingKind;
+  theme: string;
+  seed: string;
   q: string;
   within: string[]; // locked search keywords narrowed sequentially (name or README)
   readme: boolean; // also match keywords inside READMEs (opt-in)
@@ -38,9 +40,11 @@ export interface ListState {
 }
 
 export const DEFAULTS: ListState = {
-  view: "list",
+  view: "discover",
   tsince: "daily",
   tkind: "repos",
+  theme: "",
+  seed: "",
   q: "",
   within: [],
   readme: false,
@@ -71,6 +75,14 @@ export const DEFAULTS: ListState = {
 
 const LISTS = ["within", "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money"] as const;
 const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended"] as const;
+const LIST_PARAMS = [
+  "q", "within", "readme", "sort", "page",
+  "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money",
+  "min_stars", "max_stars", "min_forks", "max_forks",
+  "created_after", "pushed_after", "pushed_before",
+  "with_readme", "mentions_paper", "trended", "licensed_only", "min_gain", "gain_days",
+] as const;
+const DISCOVER_STAY_KEYS = new Set<keyof ListState>(["repo", "theme", "seed", "view", "page"]);
 
 export function parse(search: string): ListState {
   const p = new URLSearchParams(search);
@@ -85,7 +97,12 @@ export function parse(search: string): ListState {
     } else if (k === "page") {
       s.page = Math.max(1, Number(p.get("page")) || 1);
     } else if (k === "view") {
-      s.view = p.get("view") === "trending" ? "trending" : "list";
+      if (p.has("view")) {
+        const v = p.get("view");
+        s.view = v === "trending" ? "trending" : v === "list" ? "list" : "discover";
+      } else {
+        s.view = LIST_PARAMS.some((param) => p.has(param)) ? "list" : "discover";
+      }
     } else if (k === "tsince") {
       const v = p.get("tsince");
       s.tsince = v === "weekly" || v === "monthly" ? v : "daily";
@@ -98,11 +115,16 @@ export function parse(search: string): ListState {
   return s;
 }
 
-/** Query string for the page URL (`withUi`) or for the API (without `repo`/`page`/`view`/`tsince`/`tkind`). */
+/** Query string for the page URL (`withUi`) or for the API (without UI-only keys). */
 export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   const p = new URLSearchParams();
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
-    if (!withUi && (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind")) continue;
+    if (
+      !withUi &&
+      (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed")
+    ) {
+      continue;
+    }
     const v = s[k];
     if (Array.isArray(v)) v.forEach((x) => p.append(k, x));
     else if (typeof v === "boolean") {
@@ -123,19 +145,57 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
 
 export function useListState(): [ListState, (patch: Partial<ListState>, resetPage?: boolean) => void] {
   const [state, setState] = useState<ListState>(() => parse(window.location.search));
+  const prevNavRef = useRef({ view: state.view, theme: state.theme });
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    const onPop = () => setState(parse(window.location.search));
+    const onPop = () => {
+      dirtyRef.current = false;
+      const next = parse(window.location.search);
+      prevNavRef.current = { view: next.view, theme: next.theme };
+      setState(next);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  useEffect(() => {
+    const prevNav = prevNavRef.current;
+    prevNavRef.current = { view: state.view, theme: state.theme };
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    const qs = serialize(state, true).toString();
+    const url = qs ? `?${qs}` : window.location.pathname;
+    if (state.view !== prevNav.view || state.theme !== prevNav.theme) {
+      window.history.pushState(null, "", url);
+    } else {
+      window.history.replaceState(null, "", url);
+    }
+  }, [state]);
+
   const update = useCallback((patch: Partial<ListState>, resetPage = true) => {
+    dirtyRef.current = true;
     setState((prev) => {
-      const next = { ...prev, ...patch };
+      let next: ListState = { ...prev, ...patch };
+      if (next.view === "discover" && prev.view !== "discover") {
+        // Entering Discover clears prior list/search filters so reloadable Discover URLs stay clean.
+        next = {
+          ...DEFAULTS,
+          tsince: prev.tsince,
+          tkind: prev.tkind,
+          seed: prev.seed,
+          repo: prev.repo,
+          ...patch,
+          view: "discover",
+        };
+      } else if (
+        prev.view === "discover" &&
+        !("view" in patch) &&
+        (Object.keys(patch) as (keyof ListState)[]).some((k) => !DISCOVER_STAY_KEYS.has(k))
+      ) {
+        next.view = "list";
+      }
       if (resetPage && !("page" in patch)) next.page = 1;
-      const qs = serialize(next, true).toString();
-      window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
       return next;
     });
   }, []);

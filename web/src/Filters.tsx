@@ -10,6 +10,7 @@ import {
   IconBookmark,
   IconChevronDown,
   IconCode,
+  IconCompass,
   IconHash,
   IconReset,
   IconShieldCheck,
@@ -725,7 +726,7 @@ function showingSaved(s: ListState, savedRepos: string[]): boolean {
 
 type OpenPopover = null | "topics" | "lists" | "language" | "advanced";
 
-/** The filter controls in the top bar: Topics, Lists, Language, Trending, Saved, Advanced and Sort. */
+/** The filter controls in the top bar: Topics, Lists, Language, Discover, Trending, Saved, Advanced and Sort. */
 export default function Filters(props: {
   state: ListState;
   facets: Facets | undefined;
@@ -738,7 +739,7 @@ export default function Filters(props: {
   const [open, setOpen] = useState<OpenPopover>(null);
 
   useEffect(() => {
-    if (s.view === "trending") setOpen(null);
+    if (s.view !== "list") setOpen(null);
   }, [s.view]);
 
   useEffect(() => {
@@ -750,9 +751,12 @@ export default function Filters(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  const count = advancedCount(s);
-  const isShowingSaved = showingSaved(s, savedRepos);
   const inTrending = s.view === "trending";
+  const inDiscover = s.view === "discover";
+  const rawCount = advancedCount(s);
+  const count = inDiscover ? 0 : rawCount;
+  const isShowingSaved = showingSaved(s, savedRepos);
+  const savedActive = !inTrending && !inDiscover && isShowingSaved;
   const searching = s.q.trim() !== "" || s.within.length > 0;
   const currentSort = (s.sort === "relevance" && !searching ? "" : s.sort) || (searching ? "relevance" : "stars");
   const toggleOpen = (id: Exclude<OpenPopover, null>) => setOpen((cur) => (cur === id ? null : id));
@@ -767,9 +771,9 @@ export default function Filters(props: {
             icon={<IconHash size={13} />}
             tint="topic"
             items={facets?.topics ?? []}
-            selected={s.topics}
+            selected={inDiscover ? [] : s.topics}
             kind="topics"
-            state={s}
+            state={inDiscover ? DEFAULTS : s}
             open={open === "topics"}
             onToggle={() => toggleOpen("topics")}
             onClose={() => setOpen(null)}
@@ -782,9 +786,9 @@ export default function Filters(props: {
             icon={<IconAward size={13} />}
             tint="list"
             items={facets?.lists ?? []}
-            selected={s.in_lists}
+            selected={inDiscover ? [] : s.in_lists}
             kind="lists"
-            state={s}
+            state={inDiscover ? DEFAULTS : s}
             open={open === "lists"}
             onToggle={() => toggleOpen("lists")}
             onClose={() => setOpen(null)}
@@ -796,9 +800,9 @@ export default function Filters(props: {
             title="Filter by programming language"
             icon={<IconCode size={13} />}
             items={facets?.languages ?? []}
-            selected={s.languages}
+            selected={inDiscover ? [] : s.languages}
             showColorDot
-            state={s}
+            state={inDiscover ? DEFAULTS : s}
             open={open === "language"}
             onToggle={() => toggleOpen("language")}
             onClose={() => setOpen(null)}
@@ -806,6 +810,17 @@ export default function Filters(props: {
           />
         </>
       )}
+
+      <button
+        type="button"
+        className={`filter-pill ${inDiscover ? "active" : ""}`}
+        title="Discover random themed repositories"
+        aria-pressed={inDiscover}
+        onClick={() => onChange(inDiscover ? { view: "list" } : { view: "discover", theme: "" })}
+      >
+        <IconCompass size={13} />
+        <span className="topbar-filter-label">Discover</span>
+      </button>
 
       <button
         type="button"
@@ -821,11 +836,11 @@ export default function Filters(props: {
       {savedRepos.length > 0 && (
         <button
           type="button"
-          className={`filter-pill ${!inTrending && isShowingSaved ? "active" : ""}`}
+          className={`filter-pill ${savedActive ? "active" : ""}`}
           title="Show your bookmarked repositories"
-          onClick={() => onChange({ view: "list", names: isShowingSaved ? [] : savedRepos })}
+          onClick={() => onChange({ view: "list", names: savedActive ? [] : savedRepos })}
         >
-          <IconBookmark size={13} filled={!inTrending && isShowingSaved} />
+          <IconBookmark size={13} filled={savedActive} />
           <span className="topbar-filter-label">Saved</span>
           <span className="pill-badge">{savedRepos.length}</span>
         </button>
@@ -846,30 +861,32 @@ export default function Filters(props: {
             <IconChevronDown size={12} className="chev" />
           </button>
 
-          <div className="filter-sort-wrap">
-            <span className="sort-icon-cue"><IconSort size={12} /></span>
-            <select
-              className="filter-sort-select"
-              aria-label="Sort repositories"
-              value={currentSort}
-              onChange={(e) => {
-                const nextSort = e.target.value;
-                const win = /^gain_(1|7|30)d$/.exec(nextSort);
-                onChange(win ? { sort: nextSort, gain_days: win[1] } : { sort: nextSort });
-              }}
-            >
-              {SORTS.filter(([v]) => v !== "relevance" || searching).map(([v, label]) => (
-                <option key={v} value={v}>{label}</option>
-              ))}
-            </select>
-          </div>
+          {!inDiscover && (
+            <div className="filter-sort-wrap">
+              <span className="sort-icon-cue"><IconSort size={12} /></span>
+              <select
+                className="filter-sort-select"
+                aria-label="Sort repositories"
+                value={currentSort}
+                onChange={(e) => {
+                  const nextSort = e.target.value;
+                  const win = /^gain_(1|7|30)d$/.exec(nextSort);
+                  onChange(win ? { sort: nextSort, gain_days: win[1] } : { sort: nextSort });
+                }}
+              >
+                {SORTS.filter(([v]) => v !== "relevance" || searching).map(([v, label]) => (
+                  <option key={v} value={v}>{label}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </>
       )}
 
       {/* in <body>: the top bar's backdrop-filter would otherwise trap the fixed overlay inside it */}
       {!inTrending && open === "advanced" && createPortal(
         <AdvancedPanel
-          state={s}
+          state={inDiscover ? DEFAULTS : s}
           facets={facets}
           onChange={onChange}
           unlicensedKept={props.unlicensedKept}

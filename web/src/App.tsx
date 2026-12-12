@@ -13,10 +13,11 @@ import {
   IconX,
 } from "./icons";
 import { useDelayedFlag } from "./loading";
+import DiscoverView from "./DiscoverView";
 import RepoList from "./RepoList";
 import GuideModal from "./GuideModal";
 import TrendingView from "./TrendingView";
-import { MAX_WITHIN, MAX_WITHIN_LEN, serialize, useListState, type ListState } from "./state";
+import { DEFAULTS, MAX_WITHIN, MAX_WITHIN_LEN, serialize, useListState, type ListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
@@ -114,17 +115,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [state.repo, update]);
 
+  const inTrending = state.view === "trending";
+  const inDiscover = state.view === "discover";
   const api = serialize(state, false);
   const listParams = new URLSearchParams(api);
   listParams.set("page", String(state.page));
   listParams.set("page_size", String(PAGE_SIZE));
-  const facetParams = new URLSearchParams(api);
-  facetParams.delete("q");
-  facetParams.delete("within");
-  facetParams.delete("readme");
-  facetParams.delete("sort");
+  const facetParams = inDiscover ? new URLSearchParams() : new URLSearchParams(api);
+  if (!inDiscover) {
+    facetParams.delete("q");
+    facetParams.delete("within");
+    facetParams.delete("readme");
+    facetParams.delete("sort");
+  }
 
-  const inTrending = state.view === "trending";
   const listKey = listParams.toString();
   const facetKey = facetParams.toString();
   const [debouncedFacetKey, setDebouncedFacetKey] = useState(facetKey);
@@ -133,23 +137,24 @@ export default function App() {
     const t = setTimeout(() => setDebouncedFacetKey(facetKey), 250);
     return () => clearTimeout(t);
   }, [facetKey, debouncedFacetKey]);
+  const effectiveFacetKey = inDiscover ? "" : debouncedFacetKey;
 
   const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000 });
   const repos = useQuery({
     queryKey: ["repos", listKey],
     queryFn: ({ signal }) => fetchRepos(listParams, signal),
     placeholderData: keepPreviousData,
-    enabled: !inTrending,
+    enabled: !inTrending && !inDiscover,
   });
   const facets = useQuery({
-    queryKey: ["facets", debouncedFacetKey],
-    queryFn: ({ signal }) => fetchFacets(new URLSearchParams(debouncedFacetKey), signal),
+    queryKey: ["facets", effectiveFacetKey],
+    queryFn: ({ signal }) => fetchFacets(new URLSearchParams(effectiveFacetKey), signal),
     placeholderData: keepPreviousData,
     enabled: !inTrending,
   });
   const openRepo = useCallback((repo: string) => update({ repo }, false), [update]);
   const searchBusy = useDelayedFlag(
-    !inTrending && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
+    !inTrending && !inDiscover && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
     250,
   );
   const toggleReadme = () => {
@@ -170,12 +175,22 @@ export default function App() {
       {/* Sticky 2-Row Top Deck: Row 1 = Brand, Search, Status & Theme */}
       <header className="topbar">
         <div className="topbar-row-main">
-          <div className="brand">
+          <button
+            type="button"
+            className="brand"
+            style={{ background: "transparent", border: "none", padding: "0 4px 0 0", font: "inherit", color: "inherit", borderRadius: 8 }}
+            title="Return to Discover home"
+            onClick={() => {
+              pushed.current = "";
+              setQuery("");
+              update({ ...DEFAULTS, view: "discover", theme: "", seed: state.seed });
+            }}
+          >
             <span className="brand-logo">
               <IconLogo size={17} />
             </span>
             <h1>ossdex</h1>
-          </div>
+          </button>
 
           <div className="search-wrap">
             <span className="search-icon">
@@ -292,22 +307,22 @@ export default function App() {
             onChange={update}
             unlicensedKept={st ? !st.require_license : false}
             savedRepos={savedRepos}
-            resultCount={repos.data?.total}
+            resultCount={!inTrending && !inDiscover ? repos.data?.total : undefined}
           />
 
           <div className="topbar-actions">
-            {(st || (!inTrending && repos.data?.total !== undefined)) && (
+            {(st || (!inTrending && !inDiscover && repos.data?.total !== undefined)) && (
               <div
                 className="status-pill muted small font-mono"
                 title={
-                  !inTrending && repos.data?.total !== undefined && st
+                  !inTrending && !inDiscover && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} matching repositories out of ${st.repos.toLocaleString()} total in database.${st.as_of ? ` Fresh as of ${st.as_of}` : ""}`
                     : `Database has ${(st?.repos ?? repos.data?.total)?.toLocaleString()} repositories.`
                 }
               >
                 <span className="status-dot online" />
                 <span>
-                  {!inTrending && repos.data?.total !== undefined && st
+                  {!inTrending && !inDiscover && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} / ${st.repos.toLocaleString()} repos`
                     : `${(st?.repos ?? repos.data?.total)?.toLocaleString()} repos`}
                 </span>
@@ -344,6 +359,15 @@ export default function App() {
                 onChange={update}
                 savedRepos={savedRepos}
                 onToggleSaved={toggleSaved}
+              />
+            ) : inDiscover ? (
+              <DiscoverView
+                state={state}
+                onChange={update}
+                onOpenRepo={openRepo}
+                savedRepos={savedRepos}
+                onToggleSaved={toggleSaved}
+                totalRepos={st?.repos}
               />
             ) : (
               <>

@@ -544,3 +544,144 @@ def test_trending_missing_gain_data_returns_github_only(db_path):
         assert rq.trending(db, "monthly", "repos", 30, backfill=True)["items"] == []
     finally:
         db.close()
+
+
+def _seed_discover_db(path):
+    """Add enough visible and hidden repos across themes so all-shelves sampling is deterministic."""
+    from ossdex_core.store import rebuild_facts
+
+    c = sqlite3.connect(path)
+    base = c.execute("SELECT * FROM repos WHERE ghr_id = 2").fetchone()
+    cols = [r[1] for r in c.execute("PRAGMA table_info(repos)")]
+    next_id = 3000
+
+    def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok"):
+        nonlocal next_id
+        row = dict(zip(cols, base))
+        row.update(
+            ghr_id=next_id,
+            node_id=f"node{next_id}",
+            full_name=full_name,
+            url=f"https://github.com/{full_name}",
+            topics=json.dumps(topics),
+            stars=stars,
+            enrich_status=status,
+            pushed_at=pushed,
+            created_at=created,
+        )
+        c.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(row.values()))
+        next_id += 1
+
+    # open theme (only name after '/' starting with open)
+    add("org/open-alpha", ["tools"])
+    add("org/open-beta", ["tools"])
+    add("open/not-matching", ["tools"])
+    add("org/my-open-tool", ["tools"])
+    add("org/open-hidden", ["tools"], status="filtered")
+    # topic themes (OR-ed)
+    add("org/alt-one", ["self-hosted"])
+    add("org/alt-two", ["alternative"])
+    add("org/llm-one", ["ollama"])
+    add("org/llm-two", ["chatgpt"])
+    add("org/agent-one", ["mcp"])
+    add("org/agent-two", ["ai-agents"])
+    add("org/ml-one", ["pytorch"])
+    add("org/ml-two", ["nlp"])
+    add("org/dev-one", ["cli"])
+    add("org/dev-two", ["devops"])
+    add("org/sec-one", ["security"])
+    add("org/sec-two", ["privacy"])
+    # hidden gem & new this year
+    add("org/gem-one", ["misc"], stars=2000, pushed="2026-10-20", created="2022-01-01")
+    add("org/new-one", ["misc"], stars=5000, pushed="2026-10-20", created="2026-06-01")
+    c.commit()
+    rebuild_facts(c)
+    c.close()
+
+
+def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
+    _seed_discover_db(db_path)
+    hidden = {"gone/deleted", "old/archived-go", "acme/fork-py", "low/below-threshold", "org/open-hidden"}
+
+    db_facts = ReadDb(db_path)
+    try:
+        assert db_facts.has_facts
+        open_ids = rq.theme_ids(db_facts, "open")
+        open_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(open_ids))}
+        assert open_names == {"org/open-alpha", "org/open-beta"}
+
+        a1 = rq.discover(db_facts, seed=42, per=2)
+        a2 = rq.discover(db_facts, seed=42, per=2)
+        assert a1 == a2
+        assert [s["key"] for s in a1["themes"]] == [t.key for t in rq.DISCOVER_THEMES]
+
+        # Different seeds produce different random picks
+        r1 = [i["full_name"] for i in rq.discover(db_facts, seed=1, per=6, theme="random")["themes"][0]["items"]]
+        r2 = [i["full_name"] for i in rq.discover(db_facts, seed=999, per=6, theme="random")["themes"][0]["items"]]
+        assert r1 != r2
+
+        # All-shelves response does not duplicate repos across shelves when enough candidates exist
+        all_1 = rq.discover(db_facts, seed=7, per=1)
+        picked_names = [i["full_name"] for s in all_1["themes"] for i in s["items"]]
+        assert len(picked_names) == len(set(picked_names))
+        assert not (set(picked_names) & hidden)
+
+        # theme= returns one shelf and respects per
+        one = rq.discover(db_facts, seed=7, per=2, theme="ml")
+        assert len(one["themes"]) == 1 and one["themes"][0]["key"] == "ml"
+        assert len(one["themes"][0]["items"]) == 2
+        assert one["themes"][0]["items"][0]["sparkline"] is not None
+        assert "lists_count" in one["themes"][0]["items"][0]
+
+        # Verify theme_ids matches without repo_facts (has_facts=False fallback)
+        c = sqlite3.connect(db_path)
+        c.execute("DELETE FROM meta WHERE key = 'facts_ready'")
+        c.commit()
+        c.close()
+
+        db_raw = ReadDb(db_path)
+        try:
+            assert not db_raw.has_facts
+            for t in rq.DISCOVER_THEMES:
+                assert rq.theme_ids(db_raw, t) == rq.theme_ids(db_facts, t)
+        finally:
+            db_raw.close()
+    finally:
+        db_facts.close()
+
+
+def test_discover_omits_empty_themes_handles_missing_stats_and_invalidates_cache(db_path):
+    c = sqlite3.connect(db_path)
+    c.execute("DELETE FROM repo_stats")
+    c.commit()
+    c.close()
+
+    d = ReadDb(db_path)
+    try:
+        assert d.latest_day() is None
+        res = rq.discover(d, seed=10, per=6)
+        keys = [s["key"] for s in res["themes"]]
+        assert "open" not in keys  # fixture has no */open* repos
+        assert "security" not in keys
+        assert "llm" in keys and "random" in keys
+        for s in res["themes"]:
+            assert s["total"] > 0 and len(s["items"]) <= 6
+            for item in s["items"]:
+                assert item["full_name"] not in {"gone/deleted", "old/archived-go", "acme/fork-py", "low/below-threshold"}
+
+        # Unknown theme raises ValueError
+        with pytest.raises(ValueError):
+            rq.discover(d, seed=10, theme="nonexistent")
+
+        # Cache invalidates when another connection commits
+        before = rq.theme_ids(d, "open")
+        assert before == ()
+        with sqlite3.connect(db_path) as writer:
+            writer.execute(
+                "INSERT INTO repos (ghr_id, full_name, language, topics, license, stars, enrich_status) "
+                "VALUES (4001, 'acme/open-new', 'Python', '[]', 'MIT', 1500, 'ok')"
+            )
+        after = rq.theme_ids(d, "open")
+        assert after == (4001,)
+    finally:
+        d.close()
