@@ -555,12 +555,13 @@ def _seed_discover_db(path):
     cols = [r[1] for r in c.execute("PRAGMA table_info(repos)")]
     next_id = 3000
 
-    def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok"):
+    def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok", signals=None, funding="[]"):
         nonlocal next_id
+        ghr_id = next_id
         row = dict(zip(cols, base))
         row.update(
-            ghr_id=next_id,
-            node_id=f"node{next_id}",
+            ghr_id=ghr_id,
+            node_id=f"node{ghr_id}",
             full_name=full_name,
             url=f"https://github.com/{full_name}",
             topics=json.dumps(topics),
@@ -570,6 +571,11 @@ def _seed_discover_db(path):
             created_at=created,
         )
         c.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(row.values()))
+        if signals is not None or funding != "[]":
+            c.execute(
+                "INSERT INTO repo_money(ghr_id, funding, signals, readme_sha) VALUES (?, ?, ?, ?)",
+                (ghr_id, funding, json.dumps(signals or []), f"sha{ghr_id}"),
+            )
         next_id += 1
 
     # open theme (only name after '/' starting with open)
@@ -585,6 +591,14 @@ def _seed_discover_db(path):
     add("org/llm-two", ["chatgpt"])
     add("org/agent-one", ["mcp"])
     add("org/agent-two", ["ai-agents"])
+    # money theme (business-model signals, excluding sponsors-only and hidden repos)
+    add("org/money-one", ["misc"], signals=["hosted_cloud", "pricing"])
+    add("org/money-two", ["misc"], signals=["enterprise", "support_consulting"])
+    add("org/money-hidden", ["misc"], status="filtered", signals=["hosted_cloud"])
+    add("org/sponsors-only", ["misc"], signals=[], funding='[{"platform":"GITHUB","url":"https://github.com/sponsors/org"}]')
+    # finance theme
+    add("org/fin-one", ["trading"])
+    add("org/fin-two", ["bitcoin"])
     add("org/ml-one", ["pytorch"])
     add("org/ml-two", ["nlp"])
     add("org/dev-one", ["cli"])
@@ -601,7 +615,7 @@ def _seed_discover_db(path):
 
 def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
     _seed_discover_db(db_path)
-    hidden = {"gone/deleted", "old/archived-go", "acme/fork-py", "low/below-threshold", "org/open-hidden"}
+    hidden = {"gone/deleted", "old/archived-go", "acme/fork-py", "low/below-threshold", "org/open-hidden", "org/money-hidden"}
 
     db_facts = ReadDb(db_path)
     try:
@@ -609,6 +623,15 @@ def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
         open_ids = rq.theme_ids(db_facts, "open")
         open_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(open_ids))}
         assert open_names == {"org/open-alpha", "org/open-beta"}
+
+        money_ids = rq.theme_ids(db_facts, "money")
+        money_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(money_ids))}
+        assert money_names == {"org/money-one", "org/money-two"}
+        assert not (money_names & hidden)
+
+        finance_ids = rq.theme_ids(db_facts, "finance")
+        finance_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(finance_ids))}
+        assert finance_names == {"org/fin-one", "org/fin-two"}
 
         a1 = rq.discover(db_facts, seed=42, per=2)
         a2 = rq.discover(db_facts, seed=42, per=2)

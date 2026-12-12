@@ -1096,6 +1096,46 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         any_topics=("ai-agents", "agent", "agents", "mcp", "claude-code", "codex", "agent-skills"),
     ),
     Theme(
+        key="money",
+        title="Open source that makes money",
+        blurb="Projects with a hosted cloud, pricing page, enterprise plan or paid support: see how open source earns a living.",
+        rule="money",
+    ),
+    Theme(
+        key="finance",
+        title="Finance, trading & crypto",
+        blurb="Trading bots, quant research, fintech, payments, accounting and crypto.",
+        any_topics=(
+            "finance",
+            "fintech",
+            "trading",
+            "stock",
+            "stocks",
+            "stock-market",
+            "quant",
+            "quantitative-finance",
+            "algorithmic-trading",
+            "backtesting",
+            "investment",
+            "investing",
+            "personal-finance",
+            "accounting",
+            "budget",
+            "invoice",
+            "invoicing",
+            "billing",
+            "payments",
+            "payment",
+            "stripe",
+            "money",
+            "crypto",
+            "cryptocurrency",
+            "bitcoin",
+            "blockchain",
+            "defi",
+        ),
+    ),
+    Theme(
         key="ml",
         title="Machine learning",
         blurb="Deep learning, PyTorch, vision, NLP, and core ML tooling.",
@@ -1185,6 +1225,8 @@ def theme_ids(db: ReadDb, theme: Theme | str) -> tuple[int, ...]:
         else:
             f = RepoFilters(created_after=anchor - timedelta(days=365))
         ids = tuple(sorted(matching_ids(db, f)))
+    elif t.rule == "money":
+        ids = tuple(sorted(matching_ids(db, RepoFilters(money=["hosted_cloud", "pricing", "enterprise", "support_consulting"]))))
     elif t.rule == "random":
         ids = tuple(sorted(db.visible_ids()))
     else:

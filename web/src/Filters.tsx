@@ -726,7 +726,7 @@ function showingSaved(s: ListState, savedRepos: string[]): boolean {
 
 type OpenPopover = null | "topics" | "lists" | "language" | "advanced";
 
-/** The filter controls in the top bar: Topics, Lists, Language, Discover, Trending, Saved, Advanced and Sort. */
+/** The filter controls in the top bar: Discover, Topics, Lists, Language, Trending, Saved, Advanced and Sort. */
 export default function Filters(props: {
   state: ListState;
   facets: Facets | undefined;
@@ -763,6 +763,17 @@ export default function Filters(props: {
 
   return (
     <div className="topbar-filters" role="group" aria-label="Filters and sort">
+      <button
+        type="button"
+        className={`filter-pill ${inDiscover ? "active" : ""}`}
+        title="Discover themed repositories"
+        aria-pressed={inDiscover}
+        onClick={() => onChange({ view: "discover", theme: "" })}
+      >
+        <IconCompass size={13} />
+        <span className="topbar-filter-label">Discover</span>
+      </button>
+
       {!inTrending && (
         <>
           <FacetPill
@@ -810,17 +821,6 @@ export default function Filters(props: {
           />
         </>
       )}
-
-      <button
-        type="button"
-        className={`filter-pill ${inDiscover ? "active" : ""}`}
-        title="Discover random themed repositories"
-        aria-pressed={inDiscover}
-        onClick={() => onChange(inDiscover ? { view: "list" } : { view: "discover", theme: "" })}
-      >
-        <IconCompass size={13} />
-        <span className="topbar-filter-label">Discover</span>
-      </button>
 
       <button
         type="button"

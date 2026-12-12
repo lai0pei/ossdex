@@ -8,12 +8,12 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconExternal,
   IconFileText,
   IconLoader,
   IconRepo,
   IconSearch,
   IconShieldCheck,
+  IconSidebar,
 } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
 
@@ -228,6 +228,31 @@ export function OwnerAvatar({ owner, size = 36 }: { owner: string; size?: number
   );
 }
 
+export function DetailsButton(props: {
+  fullName: string;
+  onOpen: () => void;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  const { fullName, onOpen, disabled, compact } = props;
+  return (
+    <button
+      type="button"
+      className={`details-btn${compact ? " compact" : ""}`}
+      title="Show details"
+      aria-label={`Details for ${fullName}`}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+    >
+      <IconSidebar size={14} />
+      {!compact && <span className="details-btn-label">Details</span>}
+    </button>
+  );
+}
+
 /** A column header that sorts the list (every sort is "most first"). */
 function SortHeader(props: {
   label: string;
@@ -315,31 +340,16 @@ export function RepoRow(props: {
         <OwnerAvatar owner={owner} size={36} />
         <div className="rt-identity">
           <div className="rt-name-row">
-            {indexed ? (
-              <button
-                type="button"
-                className="rt-name"
-                title={r.full_name}
-                disabled={blocked}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  open();
-                }}
-              >
-                <HighlightedName fullName={r.full_name} q={hq} />
-              </button>
-            ) : (
-              <a
-                className="rt-name"
-                href={ghUrl}
-                target="_blank"
-                rel="noreferrer"
-                title={r.full_name}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <HighlightedName fullName={r.full_name} q={hq} />
-              </a>
-            )}
+            <a
+              className="rt-name"
+              href={ghUrl}
+              target="_blank"
+              rel="noreferrer"
+              title={r.full_name}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <HighlightedName fullName={r.full_name} q={hq} />
+            </a>
             {isReadme && (
               <span className="rt-badge-readme" title="Matched in README">
                 README
@@ -431,17 +441,9 @@ export function RepoRow(props: {
             <IconBookmark size={15} filled={props.saved} />
           </button>
         )}
-        <a
-          className="gh-ext-link"
-          href={ghUrl}
-          target="_blank"
-          rel="noreferrer"
-          title="Open on GitHub"
-          aria-label={`Open ${r.full_name} on GitHub`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <IconExternal size={15} />
-        </a>
+        {indexed && (
+          <DetailsButton fullName={r.full_name} onOpen={open} disabled={blocked} />
+        )}
       </div>
     </li>
   );

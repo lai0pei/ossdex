@@ -9,11 +9,10 @@ import {
   IconCompass,
   IconLoader,
   IconShuffle,
-  IconSparkles,
   IconStar,
 } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
-import { fmtStars } from "./RepoList";
+import { DetailsButton, fmtStars, OwnerAvatar } from "./RepoList";
 import type { ListState } from "./state";
 import type { DiscoverTheme, Repo } from "./types";
 
@@ -86,6 +85,8 @@ function DiscoverTile({
   onToggleSaved: (fullName: string) => void;
 }) {
   const topics = repo.topics.slice(0, 3);
+  const owner = repo.full_name.split("/")[0] || "";
+  const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
   return (
     <article
       className={`discover-tile${selected ? " active" : ""}`}
@@ -102,22 +103,37 @@ function DiscoverTile({
       }}
     >
       <div className="discover-tile-top">
-        <div className="discover-tile-name" title={repo.full_name}>
-          <RepoName fullName={repo.full_name} />
-        </div>
-        <button
-          type="button"
-          className={`gh-ext-link bookmark-btn discover-tile-save${saved ? " saved" : ""}`}
-          title={saved ? "Remove from saved" : "Save repository"}
-          aria-label={saved ? `Unsave ${repo.full_name}` : `Save ${repo.full_name}`}
-          aria-pressed={saved}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleSaved(repo.full_name);
-          }}
+        <OwnerAvatar owner={owner} size={28} />
+        <a
+          className="discover-tile-name"
+          href={ghUrl}
+          target="_blank"
+          rel="noreferrer"
+          title={repo.full_name}
+          onClick={(e) => e.stopPropagation()}
         >
-          <IconBookmark size={14} filled={saved} />
-        </button>
+          <RepoName fullName={repo.full_name} />
+        </a>
+        <div className="discover-tile-actions">
+          <DetailsButton
+            fullName={repo.full_name}
+            onOpen={() => onOpenRepo(repo.full_name)}
+            compact
+          />
+          <button
+            type="button"
+            className={`gh-ext-link bookmark-btn discover-tile-save${saved ? " saved" : ""}`}
+            title={saved ? "Remove from saved" : "Save repository"}
+            aria-label={saved ? `Unsave ${repo.full_name}` : `Save ${repo.full_name}`}
+            aria-pressed={saved}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSaved(repo.full_name);
+            }}
+          >
+            <IconBookmark size={14} filled={saved} />
+          </button>
+        </div>
       </div>
 
       {repo.description && (
@@ -165,7 +181,10 @@ function DiscoverTile({
 function SkeletonTile() {
   return (
     <div className="discover-tile discover-tile-skeleton" aria-hidden="true">
-      <div className="skeleton-line w-40" />
+      <div className="discover-tile-top">
+        <div className="skeleton-line rt-skel-avatar discover-skel-avatar" />
+        <div className="skeleton-line w-40" />
+      </div>
       <div className="skeleton-line w-85" />
       <div className="skeleton-line w-70" />
     </div>
@@ -195,10 +214,6 @@ export default function DiscoverView(props: {
       prevQuery?.queryKey[2] === state.theme ? prev : undefined,
   });
 
-  const [surpriseLoading, setSurpriseLoading] = useState(false);
-  const [surpriseError, setSurpriseError] = useState<string | null>(null);
-  const surpriseCtrlRef = useRef<AbortController | null>(null);
-
   const [shelfOverrides, setShelfOverrides] = useState<Record<string, DiscoverTheme>>({});
   const [shelfBusy, setShelfBusy] = useState<Record<string, boolean>>({});
   const [shelfError, setShelfError] = useState<Record<string, string>>({});
@@ -219,7 +234,6 @@ export default function DiscoverView(props: {
 
   useEffect(() => {
     return () => {
-      surpriseCtrlRef.current?.abort();
       for (const ctrl of Object.values(shelfCtrlsRef.current)) {
         ctrl.abort();
       }
@@ -237,36 +251,8 @@ export default function DiscoverView(props: {
       : null;
 
   const handleShuffleAll = () => {
-    setSurpriseError(null);
     const nextSeed = randomAutoSeed(seed % AUTO_SEED_BOUND);
     onChange({ seed: String(nextSeed) }, false);
-  };
-
-  const handleSurprise = async () => {
-    surpriseCtrlRef.current?.abort();
-    const ctrl = new AbortController();
-    surpriseCtrlRef.current = ctrl;
-    setSurpriseLoading(true);
-    setSurpriseError(null);
-    try {
-      const rand = Math.floor(Math.random() * MAX_SEED);
-      const res = await fetchDiscover(rand, { theme: "random", per: 1 }, ctrl.signal);
-      if (ctrl.signal.aborted) return;
-      const pick = res.themes[0]?.items[0];
-      if (!pick) {
-        setSurpriseError("No repositories available for Surprise me right now.");
-        return;
-      }
-      onOpenRepo(pick.full_name);
-    } catch (err) {
-      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      setSurpriseError(err instanceof Error ? err.message : "Could not pick a random repository.");
-    } finally {
-      if (surpriseCtrlRef.current === ctrl) {
-        surpriseCtrlRef.current = null;
-        if (!ctrl.signal.aborted) setSurpriseLoading(false);
-      }
-    }
   };
 
   const handleShuffleShelf = async (themeKey: string) => {
@@ -443,11 +429,6 @@ export default function DiscoverView(props: {
               ? `Not sure what to look for? Here's a random slice of ${totalRepos.toLocaleString()} repos.`
               : "Not sure what to look for? Here's a random slice of the catalog."}
           </p>
-          {surpriseError && (
-            <div className="discover-inline-error" role="alert">
-              {surpriseError}
-            </div>
-          )}
         </div>
 
         <div className="discover-hero-actions">
@@ -460,15 +441,6 @@ export default function DiscoverView(props: {
           <button type="button" className="btn" onClick={handleShuffleAll}>
             {delayedLoading ? <IconLoader size={14} /> : <IconShuffle size={14} />}
             <span>Shuffle all</span>
-          </button>
-          <button
-            type="button"
-            className="btn discover-surprise-btn"
-            onClick={handleSurprise}
-            disabled={surpriseLoading}
-          >
-            {surpriseLoading ? <IconLoader size={14} /> : <IconSparkles size={14} />}
-            <span>{surpriseLoading ? "Picking…" : "Surprise me"}</span>
           </button>
           <button
             type="button"

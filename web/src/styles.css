@@ -1290,7 +1290,7 @@ mark {
 
 .repo-table {
   /* # | repository | language | license | stars | gain | updated | created | actions */
-  --rt-cols: 36px minmax(0, 1fr) 112px 112px 64px 72px 100px 100px 60px;
+  --rt-cols: 36px minmax(0, 1fr) 112px 112px 64px 72px 100px 100px 114px;
   position: relative;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1649,8 +1649,9 @@ mark {
 
 .rt-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 6px;
 }
 
 .rt-skeleton {
@@ -1679,7 +1680,7 @@ mark {
 
 @media (max-width: 960px) {
   .repo-table {
-    --rt-cols: 28px minmax(0, 1fr) 96px 56px 68px 88px 88px 60px;
+    --rt-cols: 28px minmax(0, 1fr) 96px 56px 68px 88px 88px 114px;
   }
   .rt-license {
     display: none;
@@ -2405,6 +2406,55 @@ mark {
 
 .gh-ext-link:hover svg {
   transform: translate(1.5px, -1.5px);
+}
+
+.details-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.details-btn.compact {
+  width: 26px;
+  padding: 0;
+}
+
+.details-btn svg {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: color 0.15s ease;
+}
+
+.details-btn:hover:not(:disabled),
+.rt-row.active .details-btn:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.details-btn:hover:not(:disabled) svg,
+.rt-row.active .details-btn:not(:disabled) svg {
+  color: var(--accent);
+}
+
+.details-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 
 .pager {
@@ -4382,6 +4432,14 @@ mark {
     height: 34px;
     opacity: 0.9;
   }
+  .rt-actions .details-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+  }
+  .details-btn-label {
+    display: none;
+  }
 
   /* Full bleed repo detail drawer on mobile */
   .repo-modal {
@@ -5744,18 +5802,6 @@ mark {
   gap: 8px;
 }
 
-.discover-surprise-btn {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
-}
-
-.discover-surprise-btn:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: #ffffff;
-}
-
 .discover-browse-btn {
   color: var(--text-secondary);
 }
@@ -5902,18 +5948,31 @@ mark {
 .discover-tile-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }
 
+.discover-tile-top .owner-avatar,
+.discover-tile-top .avatar-fallback {
+  flex-shrink: 0;
+}
+
 .discover-tile-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
   line-height: 1.35;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.discover-tile-name:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .discover-tile-owner {
@@ -5926,8 +5985,15 @@ mark {
   font-weight: 650;
 }
 
-.discover-tile:hover .discover-tile-slug {
+.discover-tile-name:hover .discover-tile-slug {
   color: var(--accent);
+}
+
+.discover-tile-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .discover-tile-save {
@@ -6017,6 +6083,13 @@ mark {
   border-color: var(--line);
   background: var(--bg);
   box-shadow: none;
+}
+
+.discover-skel-avatar.skeleton-line {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 /* Expanded Theme */
