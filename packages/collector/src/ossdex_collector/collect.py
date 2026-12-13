@@ -454,14 +454,17 @@ class ReadmeReport:
 
 
 def fetch_readmes(gh: GitHub, conn: sqlite3.Connection, *, days: int = 30,
-                  limit: int | None = None, log: Log = lambda m: None) -> ReadmeReport:
-    """Fetch READMEs for visible repos that have none yet or whose copy is older than `days`."""
+                  limit: int | None = None, min_stars: int = 0,
+                  log: Log = lambda m: None) -> ReadmeReport:
+    """Fetch READMEs for visible repos that have none yet or whose copy is older than `days`.
+    Only repos with at least `min_stars` stars are fetched (0: all; see `Settings.readme_floor`)."""
     report = ReadmeReport()
     cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     sql = ("SELECT ghr_id, full_name, readme_sha FROM repos WHERE enrich_status = 'ok' "
            "AND full_name NOT LIKE '%~%' AND (readme_at IS NULL OR readme_at < ?) "
-           "ORDER BY stars DESC")
-    todo = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (cutoff,)).fetchall()
+           "AND COALESCE(stars, 0) >= ? ORDER BY stars DESC")
+    todo = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else ""),
+                        (cutoff, int(min_stars))).fetchall()
     report.due = len(todo)
     batches = [todo[i:i + README_BATCH] for i in range(0, len(todo), README_BATCH)]
 

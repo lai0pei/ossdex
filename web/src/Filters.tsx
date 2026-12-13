@@ -361,7 +361,7 @@ function AdvancedPanel(props: {
         : [...s.money, signal],
     });
   const trendedHint = facets?.trended != null
-    ? `On GitHub Trending in the last 30 days (${facets.trended.toLocaleString()} repos)`
+    ? `Appeared in trending in the last 30 days (${facets.trended.toLocaleString()} repos)`
     : "On GitHub Trending in the last 30 days";
   const matchedGainPreset = GAIN_PRESETS.some((p) => s.min_gain === String(p));
   const customGainText = s.min_gain && !matchedGainPreset ? `+${Number(s.min_gain).toLocaleString()}` : "";

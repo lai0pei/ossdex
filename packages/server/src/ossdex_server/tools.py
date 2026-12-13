@@ -105,8 +105,7 @@ class RisingArgs(_Filters):
 
 
 class TrendingArgs(BaseModel):
-    since: Literal["daily", "weekly", "monthly"] = Field("daily", description="Trending window on GitHub: daily, weekly or monthly.")
-    kind: Literal["repos", "developers"] = Field("repos", description="Whether to return trending repositories or trending developers.")
+    since: Literal["daily", "weekly", "monthly"] = Field("daily", description="Trending window: daily, weekly or monthly.")
     limit: int = Field(25, ge=1, le=50)
 
 
@@ -296,13 +295,14 @@ class Toolbox:
                  "Get rising repositories",
                  "Repositories gaining the most stars over the last 1, 7, or 30 days from daily "
                  "snapshots, with full filter support. Use when asked what is growing fastest by "
-                 "measured star gain across the index. Not for GitHub's own Trending page (use get_trending).",
+                 "measured star gain across the index. Not for newly created repos (use get_trending).",
                  RisingArgs, self._rising),
             Tool("get_trending",
-                 "Get GitHub Trending",
-                 "GitHub Trending repositories or developers (daily, weekly, or monthly) scraped from "
-                 "github.com/trending. Use when asked what is on GitHub Trending today, this week, or "
-                 "this month. Not for measured star growth across the whole index (use get_rising).",
+                 "Get trending repositories",
+                 "Trending repositories (daily, weekly, or monthly), ranked by measured star growth "
+                 "(ossdex daily snapshots) plus newly created repositories found through GitHub search. "
+                 "It is not GitHub's own Trending page. Use when asked what is new and gaining stars today, "
+                 "this week, or this month. Not for measured star growth across the whole index (use get_rising).",
                  TrendingArgs, self._trending),
             Tool("find_niches",
                  "Find growing niches",
@@ -526,8 +526,13 @@ class Toolbox:
         if row is None:
             return {"error": f"{a.full_name} is not in the database",
                     "suggest": not_found_suggest(a.full_name)}
+        info = self.db.one("SELECT full_name, license FROM repos WHERE ghr_id = ?", (row["ghr_id"],))
+        name = info["full_name"] if info else a.full_name
         secs = readme_sections(self.db, row["ghr_id"], a.query)
-        return {"repo": a.full_name, "sections": secs or [], "note": None if secs else "no README"}
+        return {"repo": name, "url": f"https://github.com/{name}#readme",
+                "license": (info["license"] if info else None) or "none (all rights reserved)",
+                "sections": secs or [], "note": None if secs else "no README",
+                "notice": "Excerpts of third-party README text, capped; read the full README at the url."}
 
     def _rising(self, a: RisingArgs) -> dict:
         langs = list(a.languages)
@@ -545,39 +550,18 @@ class Toolbox:
         return out
 
     def _trending(self, a: TrendingArgs) -> dict:
-        res = rq.trending(self.db, a.since, a.kind, a.limit)
-        if a.kind == "repos":
-            repos = []
-            for item in res["items"]:
-                row = llm_repo(item) | {
-                    "rank": item["rank"],
-                    "stars_gained": item["stars_gained"],
-                    "indexed": item["indexed"],
-                }
-                if item.get("built_by"):
-                    row["built_by"] = item["built_by"]
-                repos.append(row)
-            out: dict = {"day": res["day"], "since": res["since"], "kind": res["kind"], "repos": repos}
-        else:
-            devs = [
-                {
-                    k: v
-                    for k, v in {
-                        "rank": d["rank"],
-                        "login": d["login"],
-                        "name": d["name"],
-                        "url": d["url"],
-                        "popular_repo": d["popular_repo"],
-                        "popular_repo_desc": d["popular_repo_desc"],
-                        "popular_repo_indexed": d["popular_repo_indexed"],
-                    }.items()
-                    if v not in (None, "")
-                }
-                for d in res["items"]
-            ]
-            out = {"day": res["day"], "since": res["since"], "kind": res["kind"], "developers": devs}
-        if not res["items"]:
-            out["note"] = "no GitHub Trending data collected yet"
+        res = rq.trending(self.db, a.since, a.limit)
+        repos = [
+            llm_repo(item) | {
+                "rank": item["rank"],
+                "stars_gained": item["stars_gained"],
+                "indexed": item["indexed"],
+            }
+            for item in res["items"]
+        ]
+        out: dict = {"day": res["day"], "since": res["since"], "repos": repos}
+        if not repos:
+            out["note"] = "no trending data collected yet"
         return out
 
     def _niches(self, a: NichesArgs) -> dict:
@@ -684,7 +668,7 @@ class Toolbox:
 
 def cap(result: dict, max_chars: int = MAX_CHARS) -> dict:
     """Drop trailing list items until the JSON fits (keeps ranking order)."""
-    for key in ("repos", "developers", "sections"):
+    for key in ("repos", "sections"):
         items = result.get(key)
         if not isinstance(items, list):
             continue

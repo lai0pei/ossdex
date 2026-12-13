@@ -92,7 +92,7 @@ export function PosterCard({
               className="gh-ext-link poster-live"
               href={liveUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               title="Live site / demo"
               aria-label={`Open live site for ${repo.full_name}`}
               onClick={(e) => e.stopPropagation()}
@@ -109,7 +109,7 @@ export function PosterCard({
             className="gh-ext-link poster-github"
             href={ghUrl}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             title="View on GitHub"
             aria-label={`View ${repo.full_name} on GitHub`}
             onClick={(e) => e.stopPropagation()}

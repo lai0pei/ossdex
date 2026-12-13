@@ -1,7 +1,3 @@
-import plistlib
-
-import pytest
-from ossdex_collector import schedule
 from ossdex_collector.cli import app
 from ossdex_core.chunks import build_card, clean_readme, index_chunks, readme_chunks
 from ossdex_core.store import connect
@@ -53,47 +49,9 @@ def test_readme_cleaning_and_splitting():
 # ---- schedule ----
 
 
-def test_plist_runs_update_daily(tmp_path):
-    data = schedule.build_plist(uv="/usr/local/bin/uv", project=tmp_path, hour=3, minute=15,
-                                log=tmp_path / "u.log", path_env="/usr/bin")
-    p = plistlib.loads(data)
-    assert p["Label"] == "dev.ossdex.update"
-    assert p["ProgramArguments"] == ["/usr/local/bin/uv", "--directory", str(tmp_path), "run", "--package", "ossdex-collector",
-                                      "ossdex-collector", "update"]
-    assert p["StartCalendarInterval"] == {"Hour": 3, "Minute": 15} and p["RunAtLoad"] is False
-
-
-def test_install_and_remove_use_the_given_path_and_runner(tmp_path):
-    calls = []
-    target = tmp_path / "LaunchAgents" / "dev.ossdex.update.plist"
-    path = schedule.install(b"data", path=target, runner=lambda cmd: calls.append(cmd) or 0)
-    assert path == target and target.read_bytes() == b"data"
-    assert calls[0][:2] == ["launchctl", "bootout"] and calls[1][:2] == ["launchctl", "bootstrap"]
-    assert schedule.remove(path=target, runner=lambda cmd: calls.append(cmd) or 0) is True
-    assert not target.exists() and schedule.remove(path=target, runner=lambda cmd: 0) is False
-
-
-def test_install_without_load_never_calls_launchctl(tmp_path):
-    calls = []
-    schedule.install(b"x", path=tmp_path / "p.plist", load=False, runner=lambda cmd: calls.append(cmd) or 0)
-    assert calls == []
-
-
-def test_a_failing_launchctl_is_reported(tmp_path):
-    import pytest
-
-    def runner(cmd):
-        return 1 if cmd[1] == "bootstrap" else 0
-
-    with pytest.raises(RuntimeError, match="launchctl could not load"):
-        schedule.install(b"x", path=tmp_path / "p.plist", runner=runner)
-
-
-def test_schedule_install_off_macos_prints_a_cron_line(monkeypatch, tmp_path):
+def test_schedule_install_prints_a_cron_line():
     from ossdex_collector import cli
 
-    monkeypatch.setattr(cli.sys, "platform", "linux")
-    monkeypatch.setattr(schedule, "install", lambda *a, **k: pytest.fail("must not install"))
     res = CliRunner().invoke(cli.app, ["schedule", "install", "--hour", "3", "--minute", "15"])
     assert res.exit_code == 0, res.output
     assert "crontab -e" in res.output and "15 3 * * *" in res.output
@@ -184,7 +142,15 @@ def test_cli_status_and_prune(tmp_path, monkeypatch):
     monkeypatch.setenv("OSSDEX_DB", str(path))
     monkeypatch.setenv("GITHUB_TOKEN", "")
     runner = CliRunner()
+    conn = connect(path)
+    conn.execute("UPDATE repos SET readme_at = '2026-01-01T00:00:00Z', pushed_at = '2026-02-01T00:00:00Z' "
+                 "WHERE ghr_id = 2")
+    conn.execute("UPDATE repos SET readme_at = '2026-03-01T00:00:00Z', pushed_at = '2026-02-01T00:00:00Z' "
+                 "WHERE ghr_id = 3")
+    conn.commit()
+    conn.close()
     out = runner.invoke(app, ["status"]).output
+    assert "READMEs: 1 repos pushed since" in out
     assert "visible repos: 6" in out and "4 hidden" not in out
     assert "1 below threshold, 2 filtered, 1 gone" in out and "30 days of star history" in out
     assert "would delete 4 repos" in runner.invoke(app, ["prune"], input="n\n").output

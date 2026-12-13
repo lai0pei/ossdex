@@ -19,6 +19,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 import httpx
+from ossdex_core.config import load_settings, user_agent
 
 log = logging.getLogger("ossdex.github")
 
@@ -129,7 +130,7 @@ class GitHub:
             raise GithubError("a GitHub token is required: set GITHUB_TOKEN in .env "
                               "(or log in with `gh auth login`)")
         self.http = client or httpx.Client(
-            timeout=60, headers={"Authorization": f"Bearer {token}", "User-Agent": "ossdex",
+            timeout=60, headers={"Authorization": f"Bearer {token}", "User-Agent": user_agent(load_settings()),
                                  "Accept": "application/vnd.github+json"})
         self.sleep, self.now, self.min_interval = sleep, now, min_interval
         self.budget, self.base_url = budget, base_url.rstrip("/")

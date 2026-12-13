@@ -53,22 +53,6 @@
 
 /* ---------- repo card ---------- */
 
-.trending-dev-card {
-  --theme-accent: var(--c-trend);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  min-height: 220px;
-  padding: 16px 18px 16px;
-  overflow: hidden;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--paper-radius);
-  box-shadow: var(--shadow-sm), var(--shadow-md);
-}
-
 .trending-card-top {
   position: relative;
   z-index: 2;
@@ -185,133 +169,6 @@
   color: var(--text);
 }
 
-/* ---------- developer card ---------- */
-
-.trending-dev-card {
-  min-height: 200px;
-}
-
-.trending-dev-ext {
-  width: auto;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 12px;
-}
-
-.trending-dev-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.trending-dev-avatar {
-  flex-shrink: 0;
-  border-radius: 50%;
-}
-
-.trending-dev-id {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.trending-dev-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-family: var(--font-title);
-  font-weight: 700;
-  font-size: 23px;
-  letter-spacing: -0.025em;
-  text-decoration: none;
-}
-
-.trending-dev-name:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.trending-dev-login {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.trending-dev-repo-box {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  flex: 1;
-  padding: 12px 0 0;
-  background: transparent;
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: var(--paper-radius);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.trending-dev-repo-box:hover {
-  border-color: var(--c-trend);
-}
-
-.trending-dev-repo-box:focus-visible {
-  outline: 2px solid var(--c-trend);
-  outline-offset: 2px;
-}
-
-.trending-dev-repo-box.empty {
-  cursor: default;
-  color: var(--muted);
-  font-size: 12px;
-  justify-content: center;
-}
-
-.trending-dev-repo-box.empty:hover {
-  border-color: var(--line);
-}
-
-.trending-dev-repo-label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.trending-dev-repo-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text);
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.trending-dev-repo-name {
-  font: 17px var(--font-title);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.trending-dev-repo-desc {
-  margin: 0;
-  color: var(--muted);
-  font-family: var(--font-title);
-  font-size: 14px;
-  line-height: 1.4;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-}
-
 /* ---------- skeletons ---------- */
 
 .trending-skeleton {
@@ -337,12 +194,6 @@
   height: 38px;
   border-radius: 50%;
   flex-shrink: 0;
-}
-
-.trending-skel-avatar.dev.skeleton-line {
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
 }
 
 .trending-skel-box.skeleton-line {
@@ -422,7 +273,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .trending-dev-repo-box, .trending-chips button { transition: none; }
+  .trending-chips button { transition: none; }
   .trending-skeleton .skeleton-line {
     animation: none;
   }

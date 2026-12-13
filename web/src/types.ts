@@ -89,7 +89,7 @@ export interface RepoDetail extends Repo {
 }
 
 export interface Status {
-  db_path: string;
+  contact_email: string | null;
   repos: number;
   enriched: number; // repos with a README stored
   history_days: number; // days of star snapshots collected so far
@@ -126,32 +126,18 @@ export interface InferredHabit {
 }
 
 export type TrendingSince = "daily" | "weekly" | "monthly";
-export type TrendingKind = "repos" | "developers";
 
 export interface TrendingRepo extends Repo {
   rank: number;
   stars_gained: number | null;
   built_by: string[];
   indexed: boolean;
-  /** Missing means "github". */
-  source?: "github" | "ossdex";
-}
-
-export interface TrendingDev {
-  rank: number;
-  login: string;
-  name: string | null;
-  url: string;
-  avatar_url: string | null;
-  popular_repo: string | null;
-  popular_repo_desc: string | null;
-  popular_repo_indexed: boolean;
+  source?: "ossdex";
 }
 
 export interface TrendingResponse<T> {
   day: string | null;
   since: TrendingSince;
-  kind: TrendingKind;
   items: T[];
   gain_day?: string | null;
   backfill_pending?: boolean;

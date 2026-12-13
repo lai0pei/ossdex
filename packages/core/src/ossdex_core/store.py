@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -101,14 +101,9 @@ CREATE TABLE IF NOT EXISTS trending_repos (
   day TEXT NOT NULL, since TEXT NOT NULL, rank INTEGER NOT NULL,
   full_name TEXT NOT NULL, ghr_id INTEGER,          -- from record_id; NULL if unparsable
   description TEXT, language TEXT, stars INTEGER, forks INTEGER,
-  stars_gained INTEGER, built_by TEXT,              -- JSON ["login", ...]
+  stars_gained INTEGER, built_by TEXT,              -- legacy, always NULL now
   PRIMARY KEY (day, since, rank)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS trending_repos_repo ON trending_repos(ghr_id, day);
-CREATE TABLE IF NOT EXISTS trending_devs (
-  day TEXT NOT NULL, since TEXT NOT NULL, rank INTEGER NOT NULL,
-  login TEXT NOT NULL, name TEXT, avatar_url TEXT,
-  popular_repo TEXT, popular_repo_desc TEXT,
-  PRIMARY KEY (day, since, rank)) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS repo_facts (
   ghr_id INTEGER PRIMARY KEY,
@@ -148,6 +143,47 @@ CREATE TABLE IF NOT EXISTS repo_signals (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS repo_signals_repo ON repo_signals(ghr_id);
 
+-- Dirty set for the incremental facts rebuild: every write that can change a facts row notes the
+-- repo here (see rebuild_facts). Filled by triggers, so no write path can forget it.
+-- (`ON CONFLICT DO NOTHING`, not `OR IGNORE`: the outer statement's conflict policy would win.)
+CREATE TABLE IF NOT EXISTS facts_dirty (ghr_id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS facts_dirty_ins AFTER INSERT ON repos
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (new.ghr_id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS facts_dirty_del AFTER DELETE ON repos
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (old.ghr_id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS facts_dirty_upd AFTER UPDATE OF
+  ghr_id, full_name, description, stars, forks, language, license, created_at, pushed_at, topics,
+  enrich_status, readme ON repos
+WHEN old.ghr_id IS NOT new.ghr_id OR old.full_name IS NOT new.full_name
+  OR old.description IS NOT new.description OR old.stars IS NOT new.stars
+  OR old.forks IS NOT new.forks OR old.language IS NOT new.language
+  OR old.license IS NOT new.license OR old.created_at IS NOT new.created_at
+  OR old.pushed_at IS NOT new.pushed_at OR old.topics IS NOT new.topics
+  OR old.enrich_status IS NOT new.enrich_status
+  OR (old.readme IS NULL) IS NOT (new.readme IS NULL)
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (old.ghr_id) ON CONFLICT DO NOTHING;
+  INSERT INTO facts_dirty(ghr_id) VALUES (new.ghr_id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS facts_dirty_money_ins AFTER INSERT ON repo_money
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (new.ghr_id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS facts_dirty_money_del AFTER DELETE ON repo_money
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (old.ghr_id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS facts_dirty_money_upd AFTER UPDATE ON repo_money
+WHEN old.ghr_id IS NOT new.ghr_id OR old.funding IS NOT new.funding OR old.signals IS NOT new.signals
+BEGIN
+  INSERT INTO facts_dirty(ghr_id) VALUES (old.ghr_id) ON CONFLICT DO NOTHING;
+  INSERT INTO facts_dirty(ghr_id) VALUES (new.ghr_id) ON CONFLICT DO NOTHING;
+END;
+
 CREATE TABLE IF NOT EXISTS chunks_cjk (
   id INTEGER PRIMARY KEY
 );
@@ -181,126 +217,85 @@ def today_iso() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
-def rebuild_facts(conn: sqlite3.Connection) -> dict[str, int]:
-    """Atomically rebuild the narrow `repo_facts`, `repo_topics` and `repo_signals` lookup tables
-    for visible repos only. Readers under WAL see either the complete previous snapshot or the
-    complete new snapshot, never a half-built table."""
+FACTS_TRACK = "1"  # bump when the facts SQL changes: forces one full rebuild
+
+
+def _facts_columns_sql(target: str, where: str) -> str:
+    return f"""
+        INSERT INTO {target} (
+          ghr_id, full_name, full_name_lower, description, stars, forks, language, license,
+          license_lower, created_at, pushed_at, has_readme, topics
+        )
+        SELECT
+          ghr_id, full_name, lower(full_name), description, stars, forks, lower(language),
+          license, lower(license), created_at, pushed_at,
+          CASE WHEN readme IS NOT NULL THEN 1 ELSE 0 END, topics
+        FROM repos
+        WHERE {_VISIBLE_SQL}{where}"""
+
+
+def _topics_sql(target: str, facts: str, where: str) -> str:
+    return f"""
+        INSERT OR IGNORE INTO {target} (topic, ghr_id)
+        SELECT lower(t.value), f.ghr_id
+        FROM {facts} f,
+             json_each(CASE WHEN json_valid(f.topics) THEN f.topics ELSE '[]' END) t
+        WHERE t.value IS NOT NULL AND lower(t.value) <> ''{where}"""
+
+
+def _signals_sql(target: str, facts: str, where: str) -> list[str]:
+    return [f"""
+        INSERT OR IGNORE INTO {target} (signal, ghr_id)
+        SELECT j.value, m.ghr_id
+        FROM repo_money m
+        JOIN {facts} f ON f.ghr_id = m.ghr_id,
+             json_each(CASE WHEN json_valid(m.signals) THEN m.signals ELSE '[]' END) j
+        WHERE j.value IS NOT NULL AND j.value <> ''{where}""", f"""
+        INSERT OR IGNORE INTO {target} (signal, ghr_id)
+        SELECT 'sponsors', m.ghr_id
+        FROM repo_money m
+        JOIN {facts} f ON f.ghr_id = m.ghr_id
+        WHERE COALESCE(m.funding, '[]') NOT IN ('', '[]'){where}"""]
+
+
+def _can_rebuild_incrementally(conn: sqlite3.Connection) -> bool:
+    if get_meta(conn, "facts_ready") != "1" or get_meta(conn, "facts_track") != FACTS_TRACK:
+        return False
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return {"repo_facts", "repo_topics", "repo_signals", "facts_dirty", "repo_money"} <= have
+
+
+def rebuild_facts(conn: sqlite3.Connection, *, full: bool = False) -> dict[str, int]:
+    """Bring the narrow `repo_facts`, `repo_topics` and `repo_signals` lookup tables (visible repos
+    only) up to date, atomically: readers under WAL see either the complete previous state or the
+    complete new one.
+
+    Incremental by default: only the repos noted in `facts_dirty` (by triggers on `repos` and
+    `repo_money`) are deleted and re-derived, which yields exactly the rows a full rebuild would.
+    A full drop-and-rebuild happens when `full=True`, on the first run (or after a migration, or
+    when the facts SQL changed: `facts_track` mismatch), and whenever the tables are missing."""
     conn.commit()
     prev_iso = conn.isolation_level
     conn.isolation_level = None
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.execute("DROP TABLE IF EXISTS repo_facts_new")
-            conn.execute("DROP TABLE IF EXISTS repo_topics_new")
-            conn.execute("DROP TABLE IF EXISTS repo_signals_new")
-
-            conn.execute("""
-                CREATE TABLE repo_facts_new (
-                  ghr_id INTEGER PRIMARY KEY,
-                  full_name TEXT NOT NULL,
-                  full_name_lower TEXT NOT NULL,
-                  description TEXT,
-                  stars INTEGER,
-                  forks INTEGER,
-                  language TEXT,
-                  license TEXT,
-                  license_lower TEXT,
-                  created_at TEXT,
-                  pushed_at TEXT,
-                  has_readme INTEGER NOT NULL,
-                  topics TEXT
-                )
-            """)
-            conn.execute(f"""
-                INSERT INTO repo_facts_new (
-                  ghr_id, full_name, full_name_lower, description, stars, forks, language, license,
-                  license_lower, created_at, pushed_at, has_readme, topics
-                )
-                SELECT
-                  ghr_id,
-                  full_name,
-                  lower(full_name),
-                  description,
-                  stars,
-                  forks,
-                  lower(language),
-                  license,
-                  lower(license),
-                  created_at,
-                  pushed_at,
-                  CASE WHEN readme IS NOT NULL THEN 1 ELSE 0 END,
-                  topics
-                FROM repos
-                WHERE {_VISIBLE_SQL}
-            """)
-
-            conn.execute("""
-                CREATE TABLE repo_topics_new (
-                  topic TEXT NOT NULL,
-                  ghr_id INTEGER NOT NULL,
-                  PRIMARY KEY (topic, ghr_id)
-                ) WITHOUT ROWID
-            """)
-            conn.execute("""
-                INSERT OR IGNORE INTO repo_topics_new (topic, ghr_id)
-                SELECT lower(t.value), f.ghr_id
-                FROM repo_facts_new f,
-                     json_each(CASE WHEN json_valid(f.topics) THEN f.topics ELSE '[]' END) t
-                WHERE t.value IS NOT NULL AND lower(t.value) <> ''
-            """)
-
-            conn.execute("""
-                CREATE TABLE repo_signals_new (
-                  signal TEXT NOT NULL,
-                  ghr_id INTEGER NOT NULL,
-                  PRIMARY KEY (signal, ghr_id)
-                ) WITHOUT ROWID
-            """)
-            has_money = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_money'"
-            ).fetchone() is not None
-            if has_money:
-                conn.execute("""
-                    INSERT OR IGNORE INTO repo_signals_new (signal, ghr_id)
-                    SELECT j.value, m.ghr_id
-                    FROM repo_money m
-                    JOIN repo_facts_new f ON f.ghr_id = m.ghr_id,
-                         json_each(CASE WHEN json_valid(m.signals) THEN m.signals ELSE '[]' END) j
-                    WHERE j.value IS NOT NULL AND j.value <> ''
-                """)
-                conn.execute("""
-                    INSERT OR IGNORE INTO repo_signals_new (signal, ghr_id)
-                    SELECT 'sponsors', m.ghr_id
-                    FROM repo_money m
-                    JOIN repo_facts_new f ON f.ghr_id = m.ghr_id
-                    WHERE COALESCE(m.funding, '[]') NOT IN ('', '[]')
-                """)
-
-            conn.execute("DROP TABLE IF EXISTS repo_facts")
-            conn.execute("ALTER TABLE repo_facts_new RENAME TO repo_facts")
-            conn.execute("CREATE INDEX repo_facts_stars ON repo_facts(stars DESC, ghr_id)")
-            conn.execute("CREATE INDEX repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id)")
-            conn.execute("CREATE INDEX repo_facts_license_lower ON repo_facts(license_lower)")
-            conn.execute("CREATE INDEX repo_facts_license ON repo_facts(license)")
-            conn.execute("CREATE INDEX repo_facts_forks ON repo_facts(forks DESC, ghr_id)")
-            conn.execute("CREATE INDEX repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id)")
-            conn.execute("CREATE INDEX repo_facts_created ON repo_facts(created_at DESC, ghr_id)")
-            conn.execute("CREATE INDEX repo_facts_name ON repo_facts(full_name_lower)")
-
-            conn.execute("DROP TABLE IF EXISTS repo_topics")
-            conn.execute("ALTER TABLE repo_topics_new RENAME TO repo_topics")
-            conn.execute("CREATE INDEX repo_topics_repo ON repo_topics(ghr_id)")
-
-            conn.execute("DROP TABLE IF EXISTS repo_signals")
-            conn.execute("ALTER TABLE repo_signals_new RENAME TO repo_signals")
-            conn.execute("CREATE INDEX repo_signals_repo ON repo_signals(ghr_id)")
-
+            conn.execute("CREATE TABLE IF NOT EXISTS facts_dirty (ghr_id INTEGER PRIMARY KEY)")
+            incremental = not full and _can_rebuild_incrementally(conn)
+            dirty = conn.execute("SELECT COUNT(*) FROM facts_dirty").fetchone()[0]
+            if incremental:
+                _rebuild_incremental(conn)
+            else:
+                _rebuild_full(conn)
+            conn.execute("DELETE FROM facts_dirty")
             set_meta(conn, "facts_ready", "1")
+            set_meta(conn, "facts_track", FACTS_TRACK)
             counts = {
                 "repos": conn.execute("SELECT COUNT(*) FROM repo_facts").fetchone()[0],
                 "topics": conn.execute("SELECT COUNT(*) FROM repo_topics").fetchone()[0],
                 "signals": conn.execute("SELECT COUNT(*) FROM repo_signals").fetchone()[0],
+                "incremental": int(incremental),
+                "dirty": dirty if incremental else 0,
             }
             conn.execute("COMMIT")
             return counts
@@ -311,15 +306,103 @@ def rebuild_facts(conn: sqlite3.Connection) -> dict[str, int]:
         conn.isolation_level = prev_iso
 
 
-def finish(conn: sqlite3.Connection) -> bool:
-    """End-of-run housekeeping: rebuild narrow lookup tables, refresh the query planner's
+def _rebuild_incremental(conn: sqlite3.Connection) -> None:
+    ids = "(SELECT ghr_id FROM facts_dirty)"
+    for table in ("repo_facts", "repo_topics", "repo_signals"):
+        conn.execute(f"DELETE FROM {table} WHERE ghr_id IN {ids}")
+    conn.execute(_facts_columns_sql("repo_facts", f" AND ghr_id IN {ids}"))
+    conn.execute(_topics_sql("repo_topics", "repo_facts", f" AND f.ghr_id IN {ids}"))
+    for sql in _signals_sql("repo_signals", "repo_facts", f" AND m.ghr_id IN {ids}"):
+        conn.execute(sql)
+
+
+def _rebuild_full(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS repo_facts_new")
+    conn.execute("DROP TABLE IF EXISTS repo_topics_new")
+    conn.execute("DROP TABLE IF EXISTS repo_signals_new")
+    conn.execute("""
+        CREATE TABLE repo_facts_new (
+          ghr_id INTEGER PRIMARY KEY,
+          full_name TEXT NOT NULL,
+          full_name_lower TEXT NOT NULL,
+          description TEXT,
+          stars INTEGER,
+          forks INTEGER,
+          language TEXT,
+          license TEXT,
+          license_lower TEXT,
+          created_at TEXT,
+          pushed_at TEXT,
+          has_readme INTEGER NOT NULL,
+          topics TEXT
+        )
+    """)
+    conn.execute(_facts_columns_sql("repo_facts_new", ""))
+    conn.execute("""
+        CREATE TABLE repo_topics_new (
+          topic TEXT NOT NULL,
+          ghr_id INTEGER NOT NULL,
+          PRIMARY KEY (topic, ghr_id)
+        ) WITHOUT ROWID
+    """)
+    conn.execute(_topics_sql("repo_topics_new", "repo_facts_new", ""))
+    conn.execute("""
+        CREATE TABLE repo_signals_new (
+          signal TEXT NOT NULL,
+          ghr_id INTEGER NOT NULL,
+          PRIMARY KEY (signal, ghr_id)
+        ) WITHOUT ROWID
+    """)
+    has_money = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_money'"
+    ).fetchone() is not None
+    if has_money:
+        for sql in _signals_sql("repo_signals_new", "repo_facts_new", ""):
+            conn.execute(sql)
+
+    conn.execute("DROP TABLE IF EXISTS repo_facts")
+    conn.execute("ALTER TABLE repo_facts_new RENAME TO repo_facts")
+    conn.execute("CREATE INDEX repo_facts_stars ON repo_facts(stars DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_license_lower ON repo_facts(license_lower)")
+    conn.execute("CREATE INDEX repo_facts_license ON repo_facts(license)")
+    conn.execute("CREATE INDEX repo_facts_forks ON repo_facts(forks DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_created ON repo_facts(created_at DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_name ON repo_facts(full_name_lower)")
+
+    conn.execute("DROP TABLE IF EXISTS repo_topics")
+    conn.execute("ALTER TABLE repo_topics_new RENAME TO repo_topics")
+    conn.execute("CREATE INDEX repo_topics_repo ON repo_topics(ghr_id)")
+
+    conn.execute("DROP TABLE IF EXISTS repo_signals")
+    conn.execute("ALTER TABLE repo_signals_new RENAME TO repo_signals")
+    conn.execute("CREATE INDEX repo_signals_repo ON repo_signals(ghr_id)")
+
+
+def finish(conn: sqlite3.Connection, *, full_rebuild: bool = False) -> bool:
+    """End-of-run housekeeping: update narrow lookup tables (incrementally unless `full_rebuild`
+    or the dirty set is unknown, see `rebuild_facts`), refresh the query planner's
     statistics, then fold the write-ahead log back into the database and truncate it. Readers that
     never stop (the web server) would otherwise keep the WAL file growing. Returns False if readers
     held it up (it is retried on the next run)."""
-    rebuild_facts(conn)
+    rebuild_facts(conn, full=full_rebuild)
     conn.execute("PRAGMA optimize")
     busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     return not busy
+
+
+def cleanup_trending(conn: sqlite3.Connection) -> None:
+    """Idempotent: drop the retired developer data (`trending_devs` rows, `built_by` logins) that
+    older databases still hold, and prune trending rows older than TRENDING_KEEP_DAYS."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "trending_devs" in tables:
+        conn.execute("DELETE FROM trending_devs")
+    if "trending_repos" in tables:
+        conn.execute("UPDATE trending_repos SET built_by = NULL WHERE built_by IS NOT NULL")
+        conn.execute("DELETE FROM trending_repos WHERE day < date('now', ?)",
+                     (f"-{TRENDING_KEEP_DAYS} days",))
+    conn.commit()
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
@@ -346,6 +429,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.execute("CREATE INDEX IF NOT EXISTS repos_forks ON repos(forks)")
     conn.executescript(ENRICH_SCHEMA)
     conn.commit()
+    cleanup_trending(conn)
     return conn
 
 
@@ -396,6 +480,33 @@ def _free_name_clash(conn: sqlite3.Connection, name: str, ghr_id: int) -> None:
                      (clash[0],))
 
 
+STATS_CHECKPOINT_DAYS = 30
+
+
+def record_snapshot(conn: sqlite3.Connection, ghr_id: int, day: str, stars: int | None,
+                    forks: int | None) -> bool:
+    """Sparse star snapshots. Write `(ghr_id, day, stars, forks)` only when the repo has no row,
+    its latest row has other stars or forks, or its latest row is `STATS_CHECKPOINT_DAYS` or more
+    days old (a checkpoint). Readers take, for any target day, the latest row with day <= target."""
+    if stars is None:
+        return False
+    last = conn.execute("SELECT day, stars, forks FROM repo_stats WHERE ghr_id = ? "
+                        "ORDER BY day DESC LIMIT 1", (ghr_id,)).fetchone()
+    if last is not None and last[1] == stars and last[2] == forks:
+        try:
+            age = (date.fromisoformat(day) - date.fromisoformat(last[0])).days
+        except ValueError:
+            age = STATS_CHECKPOINT_DAYS
+        if age < STATS_CHECKPOINT_DAYS:
+            # The first skipped day makes the table sparse; tell the server (it forward-fills
+            # sparklines and history only when this marker is present).
+            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('repo_stats_sparse', '1')")
+            return False
+    conn.execute("INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
+                 (ghr_id, day, stars, forks))
+    return True
+
+
 def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> bool:
     """Insert or update one repo from a GraphQL node and record today's star snapshot.
     Returns True when the repo is new. README columns are never touched here."""
@@ -433,9 +544,7 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
         conn.execute("INSERT INTO repo_money(ghr_id, funding) VALUES (?, ?) "
                      "ON CONFLICT(ghr_id) DO UPDATE SET funding = excluded.funding",
                      (ghr_id, json.dumps(links)))
-    if stars is not None:
-        conn.execute("INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
-                     (ghr_id, day, stars, node.get("forkCount")))
+    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"))
     return not existed
 
 
@@ -467,11 +576,7 @@ def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> N
             "pushed": node.get("pushedAt"),
         },
     )
-    if stars is not None:
-        conn.execute(
-            "INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
-            (ghr_id, day, stars, node.get("forkCount")),
-        )
+    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"))
 
 
 def mark(conn: sqlite3.Connection, ghr_id: int, status: str, now: str) -> None:
@@ -497,6 +602,25 @@ def apply_threshold(conn: sqlite3.Connection, min_stars: int) -> None:
         (min_stars, window),
     )
     set_meta(conn, "min_stars", str(min_stars))
+
+
+def free_readmes_below(conn: sqlite3.Connection, min_stars: int) -> dict[str, int]:
+    """Drop stored READMEs (and their README search chunks) of repos under `min_stars`. The
+    file is not shrunk: run `VACUUM` by hand to give the space back. Does nothing for 0."""
+    out = {"readmes": 0, "chunks": 0}
+    if min_stars <= 0:
+        return out
+    below = "COALESCE(stars, 0) < ?"
+    out["chunks"] = conn.execute(
+        f"DELETE FROM chunks WHERE kind = 'readme' AND ghr_id IN "
+        f"(SELECT ghr_id FROM repos WHERE {below})", (min_stars,)).rowcount
+    out["readmes"] = conn.execute(
+        f"UPDATE repos SET readme = NULL, readme_sha = NULL, readme_at = NULL "
+        f"WHERE readme IS NOT NULL AND {below}", (min_stars,)).rowcount
+    if out["readmes"] or out["chunks"]:
+        touch_sync(conn)
+    conn.commit()
+    return out
 
 
 def prune(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict[str, int]:

@@ -101,8 +101,8 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
     def _status_payload() -> dict:
         meta = tb.meta()
         return {
-            "db_path": str(settings.db_path), **tb.stats(), "as_of": meta["as_of"],
-            "min_stars": db.meta("min_stars"),
+            **tb.stats(), "as_of": meta["as_of"],
+            "min_stars": db.meta("min_stars"), "contact_email": settings.contact_email,
         }
 
     def _search_payload(
@@ -303,11 +303,10 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
     @get("/api/trending")
     def trending(
         since: rq.TrendingSince = "daily",
-        kind: rq.TrendingKind = "repos",
         limit: int = Query(50, ge=1, le=50),
         backfill: bool = Query(False, description="top up repos to `limit` with ossdex star gainers"),
     ):
-        res = rq.trending(db, since, kind, limit, backfill)
+        res = rq.trending(db, since, limit, backfill)
         if res.get("backfill_pending"):
             # Cold gain cache: the client refetches soon, so this reply must not be cached.
             return JSONResponse(res, headers={"Cache-Control": "no-store"})

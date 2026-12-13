@@ -320,7 +320,7 @@ function SpotlightCard({
                 className="discover-spotlight-repo"
                 href={ghUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
               >
                 <RepoName fullName={repo.full_name} />

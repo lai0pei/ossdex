@@ -746,6 +746,16 @@ class NameCollisionArgs(BaseModel):
     category: str | None = Field(None, max_length=100, description="Target domain or category")
 
 
+NAME_DISCLAIMER = (
+    "Compared only against indexed GitHub repositories. A 'low' risk is not trademark clearance: "
+    "it does not cover trademark registries (USPTO, EUIPO, WIPO) or common-law marks."
+)
+LICENSE_DISCLAIMER = (
+    "Informational heuristic only, not legal advice. Verify the repository's LICENSE file and its "
+    "transitive dependencies before relying on this."
+)
+
+
 def check_name_collision(db: ReadDb, name: str, category: str | None = None) -> dict:
     clean = name.strip().lower()
     rows = db.query(
@@ -786,6 +796,7 @@ def check_name_collision(db: ReadDb, name: str, category: str | None = None) -> 
         "as_of": db.as_of or _now_iso(),
         "data_coverage": "complete",
         "sources": ["repos table"],
+        "disclaimer": NAME_DISCLAIMER,
     }
 
 
@@ -810,6 +821,7 @@ def license_audit(db: ReadDb, full_name: str) -> dict:
             "as_of": db.as_of or _now_iso(),
             "data_coverage": "missing",
             "sources": ["ossdex.db"],
+            "disclaimer": LICENSE_DISCLAIMER,
         }
 
     own_lic = repo.get("license") or "None"
@@ -880,6 +892,7 @@ def license_audit(db: ReadDb, full_name: str) -> dict:
         "as_of": db.as_of or _now_iso(),
         "data_coverage": "complete" if repo.get("readme") else "partial",
         "sources": ["repos.license", "README.md", "get_runtime_dependencies"],
+        "disclaimer": LICENSE_DISCLAIMER,
     }
 
 

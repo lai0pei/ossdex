@@ -1,6 +1,5 @@
 import PaperPicker from "./paper/SortPicker";
 import { useMemo, useState } from "react";
-import { Fragment } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchTrending, isTransient } from "./api";
 import { SimilarSheet } from "./DiscoverView";
@@ -8,23 +7,13 @@ import { IconBookmark, IconChevronDown, IconLoader, IconTrendingUp } from "./ico
 import { useDelayedFlag, useElapsed } from "./loading";
 import { RepoRow } from "./RepoList";
 import type { ListState } from "./state";
-import {
-  TrendingDevCard,
-  TrendingDevSkeleton,
-  TrendingRepoCard,
-  TrendingRepoSkeleton,
-} from "./TrendingCard";
-import type { Repo, TrendingDev, TrendingKind, TrendingRepo, TrendingSince } from "./types";
+import { TrendingRepoCard, TrendingRepoSkeleton } from "./TrendingCard";
+import type { Repo, TrendingRepo, TrendingSince } from "./types";
 
 const SINCE_OPTIONS: [TrendingSince, string, string][] = [
   ["daily", "Today", "Gain 1d"],
   ["weekly", "This week", "Gain 7d"],
   ["monthly", "This month", "Gain 30d"],
-];
-
-const KIND_OPTIONS: [TrendingKind, string][] = [
-  ["repos", "Repositories"],
-  ["developers", "Developers"],
 ];
 
 type SortKey = "rank" | "gain" | "stars" | "newest";
@@ -34,7 +23,6 @@ const SORT_OPTIONS: [SortKey, string][] = [
   ["stars", "Total stars"],
   ["newest", "Newest"],
 ];
-type SourceFilter = "all" | "github" | "ossdex";
 type ViewMode = "cards" | "table";
 
 const NEW_DAYS = 90;
@@ -68,14 +56,13 @@ export default function TrendingView(props: {
   const [permissive, setPermissive] = useState(false);
   const [moreFilters, setMoreFilters] = useState(false);
   const [fresh, setFresh] = useState(false);
-  const [source, setSource] = useState<SourceFilter>("all");
   const [sort, setSort] = useState<SortKey>("rank");
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [similarTarget, setSimilarTarget] = useState<Repo | null>(null);
 
   const q = useQuery({
-    queryKey: ["trending", s.tsince, s.tkind],
-    queryFn: ({ signal }) => fetchTrending(s.tsince, s.tkind, signal),
+    queryKey: ["trending", s.tsince],
+    queryFn: ({ signal }) => fetchTrending(s.tsince, signal),
     placeholderData: keepPreviousData,
     // ossdex rows are skipped while the server's gain cache is cold; poll until warm
     refetchInterval: (query) => (query.state.data?.backfill_pending ? 5000 : false),
@@ -84,7 +71,7 @@ export default function TrendingView(props: {
   const data = q.data;
   const retrying = q.isFetching && q.failureCount > 0 && isTransient(q.failureReason);
   const delayedLoading = useDelayedFlag(q.isFetching, 300);
-  const elapsed = useElapsed(q.isFetching, `${s.tsince}-${s.tkind}`);
+  const elapsed = useElapsed(q.isFetching, s.tsince);
   const waitLabel =
     !retrying && q.isFetching && elapsed >= 1.5
       ? elapsed >= 6
@@ -95,16 +82,7 @@ export default function TrendingView(props: {
   // labels follow the window of the rows on screen (keepPreviousData may still show the old period)
   const win = data?.since ?? s.tsince;
   const gainLabel = SINCE_OPTIONS.find(([v]) => v === win)?.[2] ?? "Gain 1d";
-  const gainWindowText = win === "daily" ? "today" : win === "weekly" ? "this week" : "this month";
-  const isRepos = s.tkind === "repos";
-  const repoItems = useMemo(
-    () => (data?.kind === "repos" ? (data.items as TrendingRepo[]) : []),
-    [data],
-  );
-  const firstOssdex = repoItems.findIndex((i) => i.source === "ossdex");
-  const hasOssdex = isRepos && firstOssdex >= 0;
-  // no GitHub rows at all (collector hasn't scraped yet): the list is purely ossdex's own gainers
-  const ossdexOnly = hasOssdex && firstOssdex === 0;
+  const repoItems = useMemo(() => data?.items ?? [], [data]);
   const measuredWindow = win === "daily" ? "the last day" : win === "weekly" ? "the last 7 days" : "the last 30 days";
 
   const hotLangs = useMemo(() => topCounts(repoItems, (r) => (r.language ? [r.language] : [])), [repoItems]);
@@ -114,15 +92,14 @@ export default function TrendingView(props: {
     [repoItems],
   );
 
-  const filtersActive = lang !== null || topic !== null || permissive || fresh || source !== "all";
+  const filtersActive = lang !== null || topic !== null || permissive || fresh;
   const shown = useMemo(() => {
     const list = repoItems.filter(
       (r) =>
         (lang === null || r.language === lang) &&
         (topic === null || (r.topics ?? []).includes(topic)) &&
         (!permissive || r.license_kind === "permissive") &&
-        (!fresh || isNew(r.created_at)) &&
-        (source === "all" || (r.source ?? "github") === source),
+        (!fresh || isNew(r.created_at)),
     );
     if (sort === "gain") return [...list].sort((a, b) => (b.stars_gained ?? -1) - (a.stars_gained ?? -1));
     if (sort === "stars") return [...list].sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1));
@@ -130,8 +107,7 @@ export default function TrendingView(props: {
       return [...list].sort((a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0));
     }
     return list;
-  }, [repoItems, lang, topic, permissive, fresh, source, sort]);
-  const shownFirstOssdex = sort === "rank" ? shown.findIndex((i) => i.source === "ossdex") : -1;
+  }, [repoItems, lang, topic, permissive, fresh, sort]);
 
   const savedLower = useMemo(() => new Set(savedRepos.map((r) => r.toLowerCase())), [savedRepos]);
   const isSaved = (name: string) => savedLower.has(name.toLowerCase());
@@ -145,7 +121,6 @@ export default function TrendingView(props: {
     setTopic(null);
     setPermissive(false);
     setFresh(false);
-    setSource("all");
   };
   const openLanguage = (language: string) => onChange({ view: "list", languages: [language] });
 
@@ -160,10 +135,6 @@ export default function TrendingView(props: {
     period: win,
   });
 
-  // Rank is local to each source. Other sorts combine both feeds.
-  const splitSections = sort === "rank";
-  const gridItems = splitSections ? shown.filter((i) => i.source !== "ossdex") : shown;
-  const ossdexShown = splitSections ? shown.filter((i) => i.source === "ossdex") : [];
   const stale = delayedLoading ? " stale" : "";
 
   const progress = (
@@ -183,35 +154,14 @@ export default function TrendingView(props: {
       <header className="chapter-head">
         <h1><IconTrendingUp /> Trending</h1>
         <p>
-          <span>{ossdexOnly ? "ossdex rising" : hasOssdex ? "GitHub Trending + ossdex rising" : "GitHub Trending"}</span>
-          {ossdexOnly ? (
-            data?.gain_day && <span> · as of <time>{data.gain_day}</time></span>
-          ) : (
-            <>
-              {data?.day && <span> · as of <time>{data.day}</time></span>}
-              {hasOssdex && data?.gain_day && data.gain_day !== data.day && (
-                <span> · ossdex as of {data.gain_day}</span>
-              )}
-            </>
-          )}
+          <span>
+            Ranked by measured star growth from daily ossdex snapshots, plus repositories found by
+            GitHub search. This is not the GitHub Trending page.
+          </span>
+          {data?.gain_day && <span> · as of <time>{data.gain_day}</time></span>}
         </p>
       </header>
       <div className="chapter-tools">
-        <div className="chapter-switch" role="tablist" aria-label="Trending category">
-          {KIND_OPTIONS.map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              role="tab"
-              aria-selected={s.tkind === val}
-              className={`seg-btn ${s.tkind === val ? "active" : ""}`}
-              onClick={() => onChange({ tkind: val }, false)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
         <div className="chapter-switch" role="radiogroup" aria-label="Trending period">
           {SINCE_OPTIONS.map(([val, label]) => (
             <button
@@ -227,7 +177,7 @@ export default function TrendingView(props: {
           ))}
         </div>
 
-        {isRepos && (
+        {(
           <div className="chapter-switch" role="radiogroup" aria-label="View mode">
             {(["cards", "table"] as ViewMode[]).map((m) => (
               <button
@@ -248,10 +198,10 @@ export default function TrendingView(props: {
       {retrying ? (
         <div className="error-banner" role="status">Server is busy, retrying…</div>
       ) : (
-        q.error && <div className="error-banner" role="alert">Could not load GitHub Trending: {q.error.message}</div>
+        q.error && <div className="error-banner" role="alert">Could not load trending repositories: {q.error.message}</div>
       )}
 
-      {isRepos && trendingSaved.length > 0 && (
+      {trendingSaved.length > 0 && (
         <div className="trending-watch" role="status">
           <IconBookmark size={14} />
           <span>
@@ -266,7 +216,7 @@ export default function TrendingView(props: {
         </div>
       )}
 
-      {isRepos && repoItems.length > 0 && (
+      {repoItems.length > 0 && (
         <>
           <div className="chapter-tools" role="group" aria-label="Filter trending repositories">
             <PaperPicker
@@ -276,7 +226,7 @@ export default function TrendingView(props: {
               onChange={(value) => setLang(value || null)}
             />
             <button type="button" className="trending-more" aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}>
-              More filters{(topic || fresh || permissive || source !== "all") && " (active)"} <IconChevronDown size={14} />
+              More filters{(topic || fresh || permissive) && " (active)"} <IconChevronDown size={14} />
             </button>
             <div className="chapter-switch" role="radiogroup" aria-label="Sort">
               {SORT_OPTIONS.map(([v, label]) => (
@@ -302,22 +252,6 @@ export default function TrendingView(props: {
                 <button type="button" className={`chip ${fresh ? "active" : ""}`} aria-pressed={fresh} onClick={() => setFresh((v) => !v)}>
                   New (&lt;{NEW_DAYS}d)
                 </button>
-                {hasOssdex && (
-                  <div className="chapter-switch" role="radiogroup" aria-label="Source">
-                    {([["all", "All"], ["github", "GitHub"], ["ossdex", "ossdex"]] as [SourceFilter, string][]).map(([v, label]) => (
-                      <button
-                        key={v}
-                        type="button"
-                        role="radio"
-                        aria-checked={source === v}
-                        className={`seg-btn ${source === v ? "active" : ""}`}
-                        onClick={() => setSource(v)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
                 {filtersActive && (
                   <button type="button" className="chip" onClick={resetFilters}>
                     Clear filters
@@ -348,7 +282,7 @@ export default function TrendingView(props: {
         </>
       )}
 
-      {isRepos && viewMode === "cards" ? (
+      {viewMode === "cards" ? (
         <div className={`trending-cards${stale}`} aria-busy={q.isFetching}>
           {progress}
           {q.isFetching && !data && (
@@ -356,31 +290,17 @@ export default function TrendingView(props: {
               {Array.from({ length: 12 }).map((_, i) => <TrendingRepoSkeleton key={i} />)}
             </div>
           )}
-          {gridItems.length > 0 && (
+          {shown.length > 0 && (
             <div className="trending-grid">
-              {gridItems.map((item) => (
+              {shown.map((item) => (
                 <TrendingRepoCard key={`${item.rank}-${item.full_name}`} {...cardProps(item)} />
               ))}
             </div>
           )}
-          {ossdexShown.length > 0 && (
-            <>
-              <div className="trending-section-band">
-                {ossdexOnly
-                  ? "No GitHub Trending snapshot yet — showing ossdex's top star gainers"
-                  : "More rising on ossdex · measured star gain"}
-              </div>
-              <div className="trending-grid">
-                {ossdexShown.map((item) => (
-                  <TrendingRepoCard key={`${item.rank}-${item.full_name}`} {...cardProps(item)} />
-                ))}
-              </div>
-            </>
-          )}
           {data && data.items.length === 0 && (
             <div className="empty">
               <div className="empty-icon"><IconTrendingUp size={24} /></div>
-              <div>No GitHub Trending snapshot collected yet.</div>
+              <div>No trending data yet. Star growth appears once ossdex has collected snapshots.</div>
             </div>
           )}
           {data && data.items.length > 0 && shown.length === 0 && (
@@ -390,7 +310,7 @@ export default function TrendingView(props: {
             </div>
           )}
         </div>
-      ) : isRepos ? (
+      ) : (
           <div className="repo-table repo-table--browse" role="table" aria-label="Trending repositories" aria-busy={q.isFetching}>
             {showHead ? (
               <div className="rt-head" role="row">
@@ -444,18 +364,9 @@ export default function TrendingView(props: {
                 </li>
               ))}
 
-              {shown.map((item, idx) => (
-                <Fragment key={`${item.rank}-${item.full_name}`}>
-                  {idx === shownFirstOssdex && (
-                    <li className="rt-divider" role="row">
-                      <span role="cell" aria-colspan={9}>
-                        {ossdexOnly
-                          ? "No GitHub Trending snapshot yet — showing ossdex's top star gainers"
-                          : "More rising on ossdex · measured star gain"}
-                      </span>
-                    </li>
-                  )}
-                  <RepoRow
+              {shown.map((item) => (
+                      <RepoRow
+                    key={`${item.rank}-${item.full_name}`}
                     r={item}
                     rank={item.rank}
                     s={s}
@@ -468,16 +379,13 @@ export default function TrendingView(props: {
                     gainOverride={item.stars_gained}
                     gainTitle={
                       item.stars_gained != null
-                        ? item.source === "ossdex"
-                          ? `${item.stars_gained.toLocaleString()} stars in ${measuredWindow} (measured from ossdex snapshots)`
-                          : `${item.stars_gained.toLocaleString()} stars ${gainWindowText}`
+                        ? `${item.stars_gained.toLocaleString()} stars in ${measuredWindow} (measured from ossdex snapshots)`
                         : undefined
                     }
                     highlightQuery=""
                     onChange={onChange}
                     onToggleSaved={onToggleSave}
                   />
-                </Fragment>
               ))}
 
               {data && data.items.length === 0 && (
@@ -485,33 +393,11 @@ export default function TrendingView(props: {
                   <div className="empty-icon">
                     <IconTrendingUp size={24} />
                   </div>
-                  <div>No GitHub Trending snapshot collected yet.</div>
+                  <div>No trending data yet. Star growth appears once ossdex has collected snapshots.</div>
                 </li>
               )}
             </ul>
           </div>
-      ) : (
-        <div className={`trending-cards${stale}`} aria-busy={q.isFetching}>
-          {progress}
-          {q.isFetching && !data && (
-            <div className="trending-grid">
-              {Array.from({ length: 8 }).map((_, i) => <TrendingDevSkeleton key={i} />)}
-            </div>
-          )}
-          {data?.kind === "developers" && data.items.length > 0 && (
-            <div className="trending-grid trending-dev-grid">
-              {(data.items as TrendingDev[]).map((dev) => (
-                <TrendingDevCard key={`${dev.rank}-${dev.login}`} dev={dev} rank={dev.rank} onOpenRepo={onOpenRepo} />
-              ))}
-            </div>
-          )}
-          {data && data.items.length === 0 && (
-            <div className="empty">
-              <div className="empty-icon"><IconTrendingUp size={24} /></div>
-              <div>No GitHub Trending developer snapshot collected yet.</div>
-            </div>
-          )}
-        </div>
       )}
 
       {similarTarget && (

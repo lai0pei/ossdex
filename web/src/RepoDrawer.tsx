@@ -289,13 +289,13 @@ export default function RepoDrawer({
                 <span>{isSaved ? "Saved" : "Save"}</span>
               </button>
             )}
-            <a className="btn-link" href={r.github_url} target="_blank" rel="noreferrer">
+            <a className="btn-link" href={r.github_url} target="_blank" rel="noopener noreferrer">
               <IconGitHub size={13} />
               <span>GitHub</span>
               <IconExternal size={11} />
             </a>
             {r.homepage && (
-              <a className="btn-link" href={r.homepage} target="_blank" rel="noreferrer">
+              <a className="btn-link" href={r.homepage} target="_blank" rel="noopener noreferrer">
                 <IconGlobe size={13} />
                 <span>Website</span>
                 <IconExternal size={11} />
@@ -778,7 +778,7 @@ export default function RepoDrawer({
                     className="chip clickable"
                     href={p.url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     title="The README links to this paper"
                   >
                     <IconFileText size={12} />
@@ -895,7 +895,7 @@ export default function RepoDrawer({
                 </ReactMarkdown>
               </div>
               {r.readme_truncated && (
-                <a className="readme-more" href={r.readme_url} target="_blank" rel="noreferrer noopener">
+                <a className="readme-more" href={r.readme_url} target="_blank" rel="noopener noreferrer">
                   Read the full README on GitHub →
                 </a>
               )}

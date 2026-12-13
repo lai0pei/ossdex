@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DiscoverProfileId, TrendingKind, TrendingSince } from "./types";
+import type { DiscoverProfileId, TrendingSince } from "./types";
 
 export const MAX_WITHIN = 8;
 export const MAX_WITHIN_LEN = 100;
@@ -9,7 +9,6 @@ export interface ListState {
   view: "discover" | "topics" | "lists" | "languages" | "list" | "trending";
   focus: string; // "" = directory home; a topic, owner/list or language when drilled into a hub
   tsince: TrendingSince;
-  tkind: TrendingKind;
   theme: string;
   seed: string;
   q: string;
@@ -65,7 +64,6 @@ export const DEFAULTS: ListState = {
   view: "discover",
   focus: "",
   tsince: "daily",
-  tkind: "repos",
   theme: "",
   seed: "",
   q: "",
@@ -141,8 +139,6 @@ export function parse(search: string): ListState {
     } else if (k === "tsince") {
       const v = p.get("tsince");
       s.tsince = v === "weekly" || v === "monthly" ? v : "daily";
-    } else if (k === "tkind") {
-      s.tkind = p.get("tkind") === "developers" ? "developers" : "repos";
     } else if (p.has(k)) {
       (s as unknown as Record<string, string>)[k] = p.get(k) ?? "";
     }
@@ -156,7 +152,7 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
     if (
       !withUi &&
-      (k === "repo" || k === "focus" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed" ||
+      (k === "repo" || k === "focus" || k === "page" || k === "view" || k === "tsince" || k === "theme" || k === "seed" ||
         k === "profile" || k === "dlanguages" || k === "dpermissive" || k === "dactive")
     ) {
       continue;
@@ -223,7 +219,6 @@ export function useListState(): [ListState, (patch: Partial<ListState>, resetPag
         next = {
           ...DEFAULTS,
           tsince: prev.tsince,
-          tkind: prev.tkind,
           seed: prev.seed,
           repo: prev.repo,
           profile: prev.profile,

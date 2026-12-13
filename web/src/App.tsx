@@ -14,6 +14,7 @@ import { useDelayedFlag } from "./loading";
 import DiscoverView from "./DiscoverView";
 import RepoList from "./RepoList";
 import GuideModal from "./GuideModal";
+import LegalModal from "./LegalModal";
 import TrendingView from "./TrendingView";
 import TopicsView from "./TopicsView";
 import ListsView from "./ListsView";
@@ -51,6 +52,7 @@ export default function App() {
     }
   });
   const [showGuide, setShowGuide] = useState(false);
+  const [showLegal, setShowLegal] = useState(false);
   const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
   const clearPendingFocus = useCallback(() => setPendingSearchFocus(false), []);
 
@@ -347,7 +349,13 @@ export default function App() {
       )}
 
       {/* Interactive Guide & MCP Setup Modal */}
-      <GuideModal isOpen={showGuide} onClose={() => setShowGuide(false)} />
+      <GuideModal
+        isOpen={showGuide}
+        onClose={() => setShowGuide(false)}
+        onOpenLegal={() => setShowLegal(true)}
+        legalOpen={showLegal}
+      />
+      <LegalModal isOpen={showLegal} onClose={() => setShowLegal(false)} />
     </div>
   );
 }

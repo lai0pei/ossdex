@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import sys
 
 import typer
 from ossdex_core.config import ROOT, Settings, load_settings, resolve_token
@@ -11,7 +10,7 @@ from ossdex_core.config import ROOT, Settings, load_settings, resolve_token
 app = typer.Typer(help="Collect notable open-source GitHub repos into a local SQLite database "
                        "(the web UI and MCP server are the separate ossdex-server)",
                   no_args_is_help=True)
-schedule_app = typer.Typer(help="Run `ossdex-collector update` every day with launchd")
+schedule_app = typer.Typer(help="Print the crontab line that runs `ossdex-collector update` every day")
 app.add_typer(schedule_app, name="schedule")
 
 
@@ -130,21 +129,26 @@ def readmes(limit: int = typer.Option(None, help="fetch at most this many README
     settings = load_settings()
     conn = connect(settings.db_path)
     r = _guard(lambda: fetch_readmes(_github(settings, budget), conn, days=days, limit=limit,
-                                     log=_log))
+                                     min_stars=settings.readme_floor, log=_log))
     typer.echo(f"readmes: {r.due} due, {r.stored} stored, {r.unchanged} unchanged, "
                f"{r.none} repos without a README" + (f", {r.failed} failed" if r.failed else ""))
 
 
 @app.command()
-def index(full: bool = typer.Option(False, "--full", help="rebuild the search chunks from scratch")) -> None:
+def index(full: bool = typer.Option(False, "--full", help="rebuild the search chunks from scratch"),
+          full_rebuild: bool = typer.Option(False, "--full-rebuild", help="rebuild the lookup tables and the CJK index from scratch instead of only the changed repos")) -> None:
     """Build the keyword-search chunks and narrow lookup tables (`update` already does this)."""
     from ossdex_core.chunks import index_chunks
     from ossdex_core.store import connect, rebuild_facts
 
-    conn = connect(load_settings().db_path)
+    settings = load_settings()
+    conn = connect(settings.db_path)
     try:
-        c = index_chunks(conn, full=full)
-        f = rebuild_facts(conn)
+        c = index_chunks(conn, full=full, readme_min_stars=settings.readme_floor)
+        if full_rebuild:
+            from ossdex_core.chunks import backfill_cjk_chunks
+            backfill_cjk_chunks(conn, force=True)
+        f = rebuild_facts(conn, full=full_rebuild or full)
         typer.echo(f"chunks: {c['written']} written, {c['removed']} removed, {c['chunks']} total; "
                    f"facts: {f['repos']} repos, {f['topics']} topics, {f['signals']} signals")
     finally:
@@ -153,7 +157,8 @@ def index(full: bool = typer.Option(False, "--full", help="rebuild the search ch
 
 @app.command()
 def trending(budget: int = typer.Option(None, "--budget", help="GraphQL points to spend in this run")) -> None:
-    """Collect today's GitHub Trending repos and developers (daily, weekly, monthly)."""
+    """Build today's trending lists (daily, weekly, monthly) from ossdex's measured star gains plus
+    GitHub search for brand-new viral repos."""
     from ossdex_core.store import connect
 
     from .trending import collect_trending
@@ -164,10 +169,9 @@ def trending(budget: int = typer.Option(None, "--budget", help="GraphQL points t
     try:
         r = _guard(lambda: collect_trending(gh, conn, settings, log=_log))
         typer.echo(
-            f"trending ({r.day}): {r.repos_stored} repos ({r.repo_pages} pages), "
-            f"{r.devs_stored} developers ({r.dev_pages} pages); "
-            f"{r.repos_upserted} repos upserted"
-            + (f", {r.page_errors} page errors" if r.page_errors else "")
+            f"trending ({r.day}): {r.repos_stored} rows ({r.windows} windows, "
+            f"{r.searches} searches); {r.repos_upserted} repos upserted"
+            + (f", {r.search_errors} search errors" if r.search_errors else "")
         )
     finally:
         conn.close()
@@ -178,6 +182,7 @@ def update(
     min_stars: int = typer.Option(None, "--min-stars"),
     budget: int = typer.Option(None, "--budget", help="GraphQL points to spend in this run"),
     full: bool = typer.Option(False, "--full", help="force the weekly full search instead of the daily light refresh"),
+    full_rebuild: bool = typer.Option(False, "--full-rebuild", help="rebuild the lookup tables and the CJK index from scratch instead of only the changed repos"),
 ) -> None:
     """The daily fetch: weekly full search (or daily recent search + light ID snapshot), trending,
     READMEs, then enrich (Awesome lists, arXiv papers) and rebuild the keyword-search chunks.
@@ -219,22 +224,31 @@ def update(
 
             tr = collect_trending(gh, conn, settings, log=_log)
             typer.echo(
-                f"trending: {tr.repos_stored} repos, {tr.devs_stored} developers, "
-                f"{tr.repos_upserted} upserted"
-                + (f", {tr.page_errors} page errors" if tr.page_errors else "")
+                f"trending: {tr.repos_stored} rows, {tr.repos_upserted} upserted"
+                + (f", {tr.search_errors} search errors" if tr.search_errors else "")
             )
         except Exception as e:  # noqa: BLE001 — trending must never abort the daily update
             typer.echo(f"trending failed (continuing update): {e}", err=True)
-        rd = _guard(lambda: fetch_readmes(gh, conn, log=_log))
+        floor = settings.readme_floor
+        if floor:
+            from ossdex_core.store import free_readmes_below
+            freed = free_readmes_below(conn, floor)
+            if freed["readmes"] or freed["chunks"]:
+                typer.echo(f"freed {freed['readmes']} READMEs and {freed['chunks']} README chunks "
+                           f"of repos under {floor} stars (run VACUUM to shrink the file)")
+        rd = _guard(lambda: fetch_readmes(gh, conn, min_stars=floor, log=_log))
         typer.echo(f"readmes: {rd.stored} stored, {rd.unchanged} unchanged, {rd.none} without one"
                    + (f", {rd.failed} failed" if rd.failed else ""))
         from .enrich import enrich_all
         _print_enrich(enrich_all(conn, log=_log))
         from ossdex_core.chunks import index_chunks
-        c = index_chunks(conn)
+        c = index_chunks(conn, readme_min_stars=floor)
         typer.echo(f"keyword search: {c['written']} chunks written, {c['removed']} removed")
+        if full_rebuild:
+            from ossdex_core.chunks import backfill_cjk_chunks
+            backfill_cjk_chunks(conn, force=True)
         from ossdex_core.store import finish
-        if not finish(conn):
+        if not finish(conn, full_rebuild=full_rebuild):
             typer.echo("note: readers held up the WAL checkpoint; it is retried on the next run",
                        err=True)
     finally:
@@ -313,17 +327,19 @@ def status() -> None:
     typer.echo(f"visible repos: {by.get('ok', 0):,} ({withreadme:,} with a README); "
                f"hidden: {by.get('below', 0):,} below threshold, {by.get('filtered', 0):,} filtered, "
                f"{by.get('gone', 0):,} gone")
+    pushed = scalar("SELECT COUNT(*) FROM repos WHERE enrich_status='ok' "
+                    "AND readme_at IS NOT NULL AND pushed_at > readme_at")
+    typer.echo(f"READMEs: {pushed:,} repos pushed since their README was last fetched")
     typer.echo(f"star threshold: {meta('min_stars') or 'not set'}; data as of {meta('last_sync')}; "
                f"{int(days)} days of star history")
     if has("repo_lists", "repo_papers"):
         typer.echo(f"enrichment: {scalar('SELECT COUNT(DISTINCT list_id) FROM repo_lists')} awesome "
                    f"lists, {scalar('SELECT COUNT(DISTINCT ghr_id) FROM repo_lists')} listed repos, "
                    f"{scalar('SELECT COUNT(DISTINCT ghr_id) FROM repo_papers')} repos mentioning papers")
-    if has("trending_repos", "trending_devs"):
-        tday = scalar("SELECT MAX(day) FROM trending_repos") or scalar("SELECT MAX(day) FROM trending_devs")
+    if has("trending_repos"):
+        tday = scalar("SELECT MAX(day) FROM trending_repos")
         trepos = scalar("SELECT COUNT(*) FROM trending_repos")
-        tdevs = scalar("SELECT COUNT(*) FROM trending_devs")
-        typer.echo(f"trending: {trepos:,} repo rows, {tdevs:,} developer rows"
+        typer.echo(f"trending: {trepos:,} repo rows"
                    + (f" (latest {tday})" if tday else " (empty)"))
     if meta("require_license") == "0":
         unlicensed = scalar("SELECT COUNT(*) FROM repos WHERE enrich_status='ok' AND license IS NULL")
@@ -333,31 +349,10 @@ def status() -> None:
 
 
 @schedule_app.command("install")
-def schedule_install(hour: int = 4, minute: int = 30,
-                     print_only: bool = typer.Option(False, "--print", help="show the plist only"),
-                     no_load: bool = typer.Option(False, "--no-load", help="write it but do not load it")) -> None:
-    """Install a launchd job that runs `ossdex-collector update` daily (macOS); elsewhere, print a cron line."""
+def schedule_install(hour: int = 4, minute: int = 30) -> None:
+    """Print the crontab line that runs `ossdex-collector update` daily. Add it with `crontab -e`."""
     from . import schedule
 
-    if sys.platform != "darwin":
-        uv = shutil.which("uv") or "uv"
-        typer.echo("launchd is macOS only. Add this line with `crontab -e`:\n")
-        typer.echo(schedule.cron_line(uv=uv, project=ROOT, hour=hour, minute=minute))
-        return
-    try:
-        data = schedule.default_plist(hour, minute)
-        if print_only:
-            typer.echo(data.decode())
-            return
-        path = schedule.install(data, load=not no_load)
-    except RuntimeError as e:
-        raise _fail(str(e)) from e
-    typer.echo(f"installed {path}: runs `ossdex-collector update` daily at {hour:02d}:{minute:02d}")
-
-
-@schedule_app.command("remove")
-def schedule_remove() -> None:
-    """Remove the daily launchd job."""
-    from . import schedule
-
-    typer.echo("removed" if schedule.remove() else "no schedule was installed")
+    uv = shutil.which("uv") or "uv"
+    typer.echo("Add this line with `crontab -e`:\n")
+    typer.echo(schedule.cron_line(uv=uv, project=ROOT, hour=hour, minute=minute))

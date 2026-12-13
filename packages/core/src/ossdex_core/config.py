@@ -33,6 +33,8 @@ DEFAULT_EXCLUDE_TOPICS = ("awesome-list", "awesome", "books", "tutorial", "inter
 DEFAULT_FETCH_WORKERS = 3
 DEFAULT_RECENT_DAYS = 30
 DEFAULT_FULL_SEARCH_DAYS = 7
+DEFAULT_PUBLIC_URL = "https://ossdex.julianlai.space"
+VERSION = "1.0"
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,22 @@ class Settings:
     fetch_workers: int = DEFAULT_FETCH_WORKERS  # concurrent GitHub requests in the collector
     recent_days: int = DEFAULT_RECENT_DAYS  # creation window for daily `discover_recent`
     full_search_days: int = DEFAULT_FULL_SEARCH_DAYS  # days between weekly full `discover` runs
+    contact_email: str | None = None  # public contact for takedowns and the collector User-Agent
+    public_url: str = DEFAULT_PUBLIC_URL  # shown in the collector User-Agent
+    # READMEs (and their search chunks) are kept only for repos at or above this many stars.
+    # 0 means "same as min_stars", i.e. every collected repo, which is the previous behaviour.
+    readme_min_stars: int = 0
+
+    @property
+    def effective_readme_min_stars(self) -> int:
+        """The README star threshold actually in force: `readme_min_stars`, or `min_stars` when 0."""
+        return self.readme_min_stars or self.min_stars
+
+    @property
+    def readme_floor(self) -> int:
+        """The extra star filter for README fetching/indexing/freeing. 0 (no filter, previous
+        behaviour) unless `readme_min_stars` is explicitly above `min_stars`."""
+        return self.readme_min_stars if self.readme_min_stars > self.min_stars else 0
 
 
 def _path(value: str | Path) -> Path:
@@ -78,7 +96,18 @@ def load_settings() -> Settings:
         fetch_workers=max(1, int(env("OSSDEX_FETCH_WORKERS", str(DEFAULT_FETCH_WORKERS)))),
         recent_days=max(1, int(env("OSSDEX_RECENT_DAYS", str(DEFAULT_RECENT_DAYS)))),
         full_search_days=max(1, int(env("OSSDEX_FULL_SEARCH_DAYS", str(DEFAULT_FULL_SEARCH_DAYS)))),
+        contact_email=(env("OSSDEX_CONTACT_EMAIL") or "").strip() or None,
+        public_url=(env("OSSDEX_PUBLIC_URL") or DEFAULT_PUBLIC_URL).strip().rstrip("/"),
+        readme_min_stars=max(0, int(env("OSSDEX_README_MIN_STARS", "0") or 0)),
     )
+
+
+def user_agent(settings: Settings | None = None) -> str:
+    """The identifiable User-Agent every collector HTTP client sends:
+    `ossdex/1.0 (+https://site; contact@example.com)`. The contact is left out when unset."""
+    s = settings or load_settings()
+    contact = f"; {s.contact_email}" if s.contact_email else ""
+    return f"ossdex/{VERSION} (+{s.public_url}{contact})"
 
 
 def resolve_token(settings: Settings) -> str | None:

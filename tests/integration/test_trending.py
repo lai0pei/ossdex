@@ -1,185 +1,165 @@
-from pathlib import Path
+import sqlite3
+from datetime import date, timedelta
 
-import httpx
-import pytest
 import respx
 from ossdex_collector import trending as tr
 from ossdex_collector.github import GitHub
-from ossdex_collector.trending import (
-    TrendingParseError,
-    collect_trending,
-    parse_developers,
-    parse_repos,
-)
+from ossdex_collector.trending import collect_trending
 from ossdex_core.config import Settings
 from ossdex_core.store import apply_threshold, connect, get_meta
 
 from testsupport.fake_github import BASE, FakeGitHub, make_repo
 
-FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+TODAY = "2099-01-10"
 
 
-def _repo_html(full_name: str, gid: int | None, stars_gained: int = 250) -> str:
-    hydro = (
-        f'{{"payload":{{"record_id":{gid}}}}}'
-        if gid is not None
-        else '{"payload":{}}'
-    )
-    return (
-        f'<article class="Box-row">'
-        f'<h2><a href="/{full_name}" data-hydro-click=\'{hydro}\'>{full_name}</a></h2>'
-        f'<p>A trending repo</p>'
-        f'<span itemprop="programmingLanguage">Python</span>'
-        f'<a href="/{full_name}/stargazers">120</a>'
-        f'<a href="/{full_name}/forks">12</a>'
-        f'<img alt="@alice" src="https://avatars.example/a.png" />'
-        f'<span class="float-sm-right">{stars_gained:,} stars today</span>'
-        f'</article>'
-    )
-
-
-def _dev_html(login: str, name: str | None = None, pop: str | None = None) -> str:
-    f4 = f'<p class="f4"><a href="/{login}">{login}</a></p>' if name else ""
-    pop_html = (
-        f'<article><h1 class="h4"><a href="/{pop}">{pop.split("/")[1]}</a></h1>'
-        f'<div class="f6 color-fg-muted mt-1">Popular description</div></article>'
-        if pop
-        else ""
-    )
-    return (
-        f'<article class="Box-row d-flex" id="pa-{login}">'
-        f'<a href="#pa-{login}">1</a>'
-        f'<img class="avatar-user" src="https://avatars.example/{login}.png" />'
-        f'<h1 class="h3"><a href="/{login}">{name or login}</a></h1>'
-        f'{f4}{pop_html}'
-        f'</article>'
-    )
-
-
-def test_parse_repos_fixture():
-    html = (FIXTURES / "trending_repos.html").read_text()
-    items = parse_repos(html)
-    assert len(items) == 5
-    first = items[0]
-    assert first.rank == 1
-    assert first.full_name == "elementalsouls/Claude-BugHunter"
-    assert first.ghr_id == 1229774092
-    assert first.language == "Python"
-    assert first.stars == 32606
-    assert first.forks == 3272
-    assert first.stars_gained == 1593
-    assert "claude" in first.built_by and "elementalsouls" in first.built_by
-
-
-def test_parse_developers_fixture():
-    html = (FIXTURES / "trending_devs.html").read_text()
-    devs = parse_developers(html)
-    assert len(devs) == 4
-    first = devs[0]
-    assert first.rank == 1
-    assert first.login == "pbakaus"
-    assert first.name == "Paul Bakaus"
-    assert first.avatar_url and "avatars.githubusercontent.com" in first.avatar_url
-    assert first.popular_repo == "pbakaus/impeccable"
-    assert first.popular_repo_desc and "design vocabulary" in first.popular_repo_desc
-    # Dev without popular repo
-    assert devs[1].login == "tiensonqin" and devs[1].popular_repo is None
-    # Dev without p.f4 login line
-    assert devs[3].login == "zhayujie" and devs[3].popular_repo == "zhayujie/CowAgent"
-
-
-def test_parsers_raise_on_empty_or_changed_html():
-    with pytest.raises(TrendingParseError):
-        parse_repos("<html><body><div>nothing</div></body></html>")
-    with pytest.raises(TrendingParseError):
-        parse_developers("<html><body><div>nothing</div></body></html>")
-
-
-def test_collect_trending_upserts_under_threshold_skips_forks_and_is_idempotent(tmp_path, monkeypatch):
-    monkeypatch.setattr(tr, "today_iso", lambda: "2099-01-01")
-    low = make_repo(501, stars=120)
-    low["name"] = "small/rising-star"
-    fork = make_repo(502, stars=5000, fork=True)
-    fork["name"] = "someone/forked-trending"
-    fake = FakeGitHub([low, fork])
-
+def _setup(tmp_path, monkeypatch, repos, *, min_stars=1000):
+    monkeypatch.setattr(tr, "today_iso", lambda: TODAY)
+    monkeypatch.setattr("ossdex_core.store.today_iso", lambda: TODAY, raising=False)
+    fake = FakeGitHub(repos)
     mock = respx.mock(base_url=BASE, assert_all_called=False)
     mock.route().mock(side_effect=fake.handler)
     mock.start()
     conn = connect(tmp_path / "ossdex.db")
+    gh = GitHub("t", base_url=BASE, sleep=lambda s: None, min_interval=0)
+    settings = Settings(db_path=tmp_path / "ossdex.db", min_stars=min_stars)
+    return fake, mock, conn, gh, settings
+
+
+def _track(conn, gid, name, stars_by_day, status="ok"):
+    last = max(stars_by_day)
+    conn.execute(
+        "INSERT INTO repos (ghr_id, full_name, url, stars, forks, language, description, "
+        "enrich_status) VALUES (?,?,?,?,?,?,?,?)",
+        (gid, name, f"https://github.com/{name}", stars_by_day[last], 5, "Python", f"d{gid}", status))
+    conn.executemany("INSERT INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,5)",
+                     [(gid, d, s) for d, s in stars_by_day.items()])
+    conn.commit()
+
+
+def _ago(n: int) -> str:
+    return (date.fromisoformat(TODAY) - timedelta(days=n)).isoformat()
+
+
+def test_ranks_tracked_repos_by_measured_gain(tmp_path, monkeypatch):
+    _fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [])
     try:
-        gh = GitHub("t", base_url=BASE, sleep=lambda s: None, min_interval=0)
-        settings = Settings(db_path=tmp_path / "ossdex.db", min_stars=1000)
-
-        repos_page = (
-            _repo_html("small/rising-star", 501, 1593)
-            + _repo_html("someone/forked-trending", 502, 420)
-            + _repo_html("ghost/unparsable", None, 10)
-        )
-        devs_page = _dev_html("alice", "Alice", "small/rising-star")
-
-        def http_handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/trending/developers":
-                return httpx.Response(200, text=devs_page)
-            return httpx.Response(200, text=repos_page)
-
-        http = httpx.Client(transport=httpx.MockTransport(http_handler))
-        rep = collect_trending(gh, conn, settings, http=http, delay=0)
-        assert rep.repo_pages == 3 and rep.dev_pages == 3
-        assert rep.repos_stored == 9 and rep.devs_stored == 3
-        assert rep.repos_upserted == 1 and rep.repos_skipped == {"fork": 1}
-        assert get_meta(conn, "trending_day") == "2099-01-01"
-
-        # Under-threshold trending repo is visible and protected from apply_threshold()
-        # even when another trending_repos row has ghr_id IS NULL!
-        apply_threshold(conn, 1000)
-        row = conn.execute("SELECT enrich_status FROM repos WHERE ghr_id = 501").fetchone()
-        assert row["enrich_status"] == "ok"
-
-        # Fork stays in trending_repos but did not enter repos
-        assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 502").fetchone() is None
-        assert conn.execute("SELECT COUNT(*) FROM trending_repos WHERE ghr_id = 502").fetchone()[0] == 3
-
-        # Re-running on the same day replaces rows rather than duplicating
-        collect_trending(gh, conn, settings, http=http, delay=0)
-        assert conn.execute("SELECT COUNT(*) FROM trending_repos").fetchone()[0] == 9
-        assert conn.execute("SELECT COUNT(*) FROM trending_devs").fetchone()[0] == 3
-
-        # Once the 30-day window expires, apply_threshold hides it again
-        conn.execute("UPDATE trending_repos SET day = '2020-01-01'")
-        apply_threshold(conn, 1000)
-        row = conn.execute("SELECT enrich_status FROM repos WHERE ghr_id = 501").fetchone()
-        assert row["enrich_status"] == "below"
+        _track(conn, 1, "a/slow", {_ago(1): 1000, TODAY: 1010})
+        _track(conn, 2, "b/fast", {_ago(1): 1000, TODAY: 1300})
+        _track(conn, 3, "c/hidden", {_ago(1): 1000, TODAY: 5000}, status="below")
+        _track(conn, 4, "d/flat", {_ago(1): 1000, TODAY: 1000})
+        rep = collect_trending(gh, conn, settings)
+        rows = conn.execute("SELECT rank, full_name, stars_gained, built_by FROM trending_repos "
+                            "WHERE since = 'daily' ORDER BY rank").fetchall()
+        assert [(r["rank"], r["full_name"], r["stars_gained"]) for r in rows] == [
+            (1, "b/fast", 300), (2, "a/slow", 10)]
+        assert all(r["built_by"] is None for r in rows)
+        # a 7-day baseline does not exist yet, so no weekly/monthly list from snapshots
+        assert conn.execute("SELECT COUNT(*) FROM trending_repos WHERE since != 'daily'").fetchone()[0] == 0
+        assert rep.windows == 1 and rep.searches == 3 and rep.search_errors == 0
+        assert get_meta(conn, "trending_day") == TODAY
     finally:
         mock.stop()
         conn.close()
 
 
-def test_one_failing_trending_page_does_not_stop_others(tmp_path):
-    fake = FakeGitHub([make_repo(1, stars=2000)])
-    mock = respx.mock(base_url=BASE, assert_all_called=False)
-    mock.route().mock(side_effect=fake.handler)
-    mock.start()
-    conn = connect(tmp_path / "ossdex.db")
+def test_search_results_stored_unindexed_below_threshold(tmp_path, monkeypatch):
+    viral = make_repo(10, stars=300, created=_ago(0))
+    viral["name"] = "new/viral"
+    big = make_repo(11, stars=1500, created=_ago(0))
+    big["name"] = "new/big"
+    fork = make_repo(12, stars=400, created=_ago(0), fork=True)
+    fork["name"] = "new/forked"
+    old = make_repo(13, stars=9000, created="2020-01-01")  # not new: never found by search
+    _fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [viral, big, fork, old])
     try:
-        gh = GitHub("t", base_url=BASE, sleep=lambda s: None, min_interval=0)
-        settings = Settings(db_path=tmp_path / "ossdex.db", min_stars=1000)
-        repos_page = _repo_html("org1/repo1", 1, 100)
-        devs_page = _dev_html("alice", "Alice", "org1/repo1")
-
-        def http_handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/trending" and request.url.params.get("since") == "weekly":
-                return httpx.Response(503)
-            if request.url.path == "/trending/developers":
-                return httpx.Response(200, text=devs_page)
-            return httpx.Response(200, text=repos_page)
-
-        http = httpx.Client(transport=httpx.MockTransport(http_handler))
-        rep = collect_trending(gh, conn, settings, http=http, delay=0)
-        assert rep.page_errors == 1
-        assert rep.repo_pages == 2 and rep.dev_pages == 3
+        rep = collect_trending(gh, conn, settings)
+        rows = conn.execute("SELECT full_name, ghr_id, stars, stars_gained FROM trending_repos "
+                            "WHERE since = 'daily' ORDER BY rank").fetchall()
+        assert [(r["full_name"], r["ghr_id"], r["stars_gained"]) for r in rows] == [
+            ("new/big", 11, 1500), ("new/viral", 10, 300)]
+        # only the repo at or above min_stars was indexed; the viral one is a plain row
+        assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 11 AND enrich_status = 'ok'").fetchone()
+        assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 10").fetchone() is None
+        assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 12").fetchone() is None
+        assert rep.repos_upserted >= 1 and rep.repos_unindexed >= 1
+        assert rep.repos_skipped.get("fork", 0) >= 1
+        # weekly (>=200 stars) and monthly (>=500) floors apply
+        weekly = {r[0] for r in conn.execute("SELECT full_name FROM trending_repos WHERE since='weekly'")}
+        monthly = {r[0] for r in conn.execute("SELECT full_name FROM trending_repos WHERE since='monthly'")}
+        assert weekly == {"new/big", "new/viral"} and monthly == {"new/big"}
+        # a rerun replaces rows instead of duplicating them
+        before = conn.execute("SELECT COUNT(*) FROM trending_repos").fetchone()[0]
+        collect_trending(gh, conn, settings)
+        assert conn.execute("SELECT COUNT(*) FROM trending_repos").fetchone()[0] == before
     finally:
         mock.stop()
+        conn.close()
+
+
+def test_search_failure_is_not_fatal_and_keeps_snapshot_ranking(tmp_path, monkeypatch):
+    fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [])
+    try:
+        _track(conn, 2, "b/fast", {_ago(1): 1000, TODAY: 1300})
+        fake.statuses = [400] * 30  # every request fails
+        rep = collect_trending(gh, conn, settings)
+        assert rep.search_errors == 3 and rep.searches == 0
+        assert conn.execute("SELECT COUNT(*) FROM trending_repos WHERE since='daily'").fetchone()[0] == 1
+    finally:
+        mock.stop()
+        conn.close()
+
+
+def test_no_developer_rows_and_old_developer_data_is_cleaned(tmp_path, monkeypatch):
+    _fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [])
+    try:
+        recent = date.today().isoformat()
+        conn.execute("CREATE TABLE trending_devs (day TEXT, since TEXT, rank INTEGER, login TEXT, "
+                     "name TEXT, avatar_url TEXT, popular_repo TEXT, popular_repo_desc TEXT)")
+        conn.execute("INSERT INTO trending_devs VALUES (?, 'daily', 1, 'alice', 'Alice', NULL, NULL, NULL)",
+                     (recent,))
+        conn.execute("INSERT INTO trending_repos VALUES (?, 'daily', 1, 'x/y', 1, 'd', 'Go', 5, 1, 2, "
+                     "'[\"alice\"]')", (recent,))
+        conn.execute("INSERT INTO trending_repos VALUES ('2020-01-01', 'daily', 1, 'old/row', 2, "
+                     "'d', 'Go', 5, 1, 2, NULL)")
+        conn.commit()
+        collect_trending(gh, conn, settings)
+        assert conn.execute("SELECT COUNT(*) FROM trending_devs").fetchone()[0] == 0
+        assert conn.execute("SELECT built_by FROM trending_repos WHERE full_name = 'x/y'"
+                            ).fetchone()[0] is None
+        # retention: rows older than TRENDING_KEEP_DAYS are pruned on every run
+        assert conn.execute("SELECT 1 FROM trending_repos WHERE full_name = 'old/row'").fetchone() is None
+    finally:
+        mock.stop()
+        conn.close()
+
+
+def test_new_database_has_no_developer_table_and_reopen_cleans_old_one(tmp_path):
+    path = tmp_path / "ossdex.db"
+    conn = connect(path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "trending_devs" not in names
+    conn.execute("CREATE TABLE trending_devs (day TEXT, login TEXT)")
+    conn.execute("INSERT INTO trending_devs VALUES ('2099-01-01', 'bob')")
+    conn.commit()
+    conn.close()
+    conn = connect(path)
+    assert conn.execute("SELECT COUNT(*) FROM trending_devs").fetchone()[0] == 0
+    conn.close()
+
+
+def test_trending_row_protects_under_threshold_repo_until_it_expires(tmp_path):
+    conn = connect(tmp_path / "ossdex.db")
+    try:
+        _track(conn, 501, "small/rising", {date.today().isoformat(): 120})
+        conn.execute("INSERT INTO trending_repos (day, since, rank, full_name, ghr_id) "
+                     "VALUES (date('now'), 'daily', 1, 'small/rising', 501)")
+        apply_threshold(conn, 1000)
+        assert conn.execute("SELECT enrich_status FROM repos WHERE ghr_id = 501").fetchone()[0] == "ok"
+        conn.execute("UPDATE trending_repos SET day = '2020-01-01'")
+        apply_threshold(conn, 1000)
+        assert conn.execute("SELECT enrich_status FROM repos WHERE ghr_id = 501").fetchone()[0] == "below"
+    finally:
         conn.close()
 
 
@@ -190,16 +170,14 @@ def test_cli_status_prints_trending_counts(tmp_path, monkeypatch):
     from testsupport.helpers import build_fixture_db
 
     path = build_fixture_db(tmp_path / "ossdex.db")
-    conn = connect(path)
-    conn.execute(
-        "INSERT INTO trending_repos VALUES ('2026-10-27','daily',1,'acme/golang-api',1,'d','Go',5000,400,50,'[]')"
-    )
-    conn.execute(
-        "INSERT INTO trending_devs VALUES ('2026-10-27','daily',1,'alice','Alice',NULL,'acme/golang-api',NULL)"
-    )
+    conn = sqlite3.connect(path)
+    day = date.today().isoformat()
+    conn.execute("INSERT INTO trending_repos VALUES (?,'daily',1,'acme/golang-api',1,'d','Go',5000,400,50,NULL)",
+                 (day,))
     conn.commit()
     conn.close()
     monkeypatch.setenv("OSSDEX_DB", str(path))
     res = CliRunner().invoke(app, ["status"])
     assert res.exit_code == 0
-    assert "trending: 1 repo rows, 1 developer rows (latest 2026-10-27)" in res.output
+    assert f"trending: 1 repo rows (latest {day})" in res.output
+    assert "developer" not in res.output

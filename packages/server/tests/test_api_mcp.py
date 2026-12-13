@@ -20,6 +20,8 @@ def test_status(client):
     assert s["history_days"] == 30 and s["require_license"] is True
     assert "index" not in s and s["as_of"].startswith("2026-10-27")
     assert "providers" not in s
+    assert "db_path" not in s and s["contact_email"] is None or isinstance(s["contact_email"], str)
+    assert "contact_email" in s and "db_path" not in s
 
 
 def test_repos_list_mode_with_filters(client):
@@ -393,7 +395,7 @@ def test_trending_api_and_mcp(client, tb, db_path):
 
     # Empty when no trending snapshot exists yet
     empty = client.get("/api/trending").json()
-    assert empty == {"day": None, "since": "daily", "kind": "repos", "items": []}
+    assert empty == {"day": None, "since": "daily", "items": []}
     # ...but the web UI's backfill still fills the list with measured gainers
     filled = client.get("/api/trending", params={"backfill": 1, "limit": 30}).json()
     assert filled["day"] is None and filled["items"]
@@ -401,49 +403,46 @@ def test_trending_api_and_mcp(client, tb, db_path):
 
     c = sqlite3.connect(db_path)
     c.executescript("""
-        INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, description, language, stars, forks, stars_gained, built_by)
+        INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, description, language, stars, forks, stars_gained)
         VALUES
-          ('2026-10-27', 'daily', 1, 'acme/langchain-agent', 2, 'desc', 'Python', 9000, 900, 320, '["alice"]'),
-          ('2026-10-27', 'daily', 2, 'someone/unindexed', 9999, 'not in repos', 'Rust', 42, 3, 19, '["bob"]');
-        INSERT INTO trending_devs(day, since, rank, login, name, avatar_url, popular_repo, popular_repo_desc)
-        VALUES
-          ('2026-10-27', 'daily', 1, 'alice', 'Alice', 'https://avatars.example/1', 'acme/langchain-agent', 'AI agents'),
-          ('2026-10-27', 'daily', 2, 'bob', NULL, NULL, 'other/unindexed', 'Unindexed');
+          ('2026-10-27', 'daily', 1, 'acme/langchain-agent', 2, 'desc', 'Python', 9000, 900, 320),
+          ('2026-10-27', 'daily', 2, 'someone/unindexed', 9999, 'not in repos', 'Rust', 42, 3, 19);
     """)
     c.commit()
     c.close()
 
-    r = client.get("/api/trending", params={"since": "daily", "kind": "repos"}).json()
+    r = client.get("/api/trending", params={"since": "daily"}).json()
     assert r["day"] == "2026-10-27" and len(r["items"]) == 2
-    assert [i["source"] for i in r["items"]] == ["github", "github"]
+    assert [i["source"] for i in r["items"]] == ["ossdex", "ossdex"]
     assert r["items"][0]["indexed"] is True and r["items"][0]["stars_gained"] == 320
     assert r["items"][0]["gain_7d"] == 300
     assert r["items"][1]["indexed"] is False and r["items"][1]["full_name"] == "someone/unindexed"
+    assert "kind" not in r and all("built_by" not in i for i in r["items"])
 
     # Warm the app's own 1-day gain snapshot (the backfill never builds it inside the request).
     client.get("/api/repos", params={"sort": "gain_1d"})
     filled = client.get("/api/trending", params={"since": "daily", "backfill": 1, "limit": 30}).json()
     assert filled["gain_day"] == "2026-10-27" and filled["backfill_pending"] is False
-    assert [i["source"] for i in filled["items"][:2]] == ["github", "github"]
+    assert [i["source"] for i in filled["items"][:2]] == ["ossdex", "ossdex"]
     assert len(filled["items"]) > 2 and all(i["source"] == "ossdex" for i in filled["items"][2:])
     assert [i["rank"] for i in filled["items"]] == list(range(1, len(filled["items"]) + 1))
 
-    devs = client.get("/api/trending", params={"since": "daily", "kind": "developers", "backfill": 1}).json()
-    assert len(devs["items"]) == 2 and "source" not in devs["items"][0]
-    assert devs["items"][0]["popular_repo_indexed"] is True
-    assert devs["items"][1]["popular_repo_indexed"] is False
+    # the Developers kind is gone: the parameter is ignored and never changes the shape
+    legacy = client.get("/api/trending", params={"since": "daily", "kind": "developers"}).json()
+    assert "kind" not in legacy and all("login" not in i for i in legacy["items"])
 
     assert client.get("/api/trending", params={"since": "hourly"}).status_code == 422
 
     # MCP tool
     mcp = create_mcp(tb)
-    res_repos = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "repos"}))
+    res_repos = asyncio.run(mcp.call_tool("get_trending", {"since": "daily"}))
     assert "acme/langchain-agent" in str(res_repos)
-    # MCP stays pure GitHub Trending: no backfilled gainers, no `source` field
+    # MCP lists only the snapshot: no backfilled gainers, no `source` field
     assert "golang-api" not in str(res_repos) and '"source"' not in str(res_repos)
     assert "gain_day" not in str(res_repos) and "backfill_pending" not in str(res_repos)
-    res_devs = asyncio.run(mcp.call_tool("get_trending", {"since": "daily", "kind": "developers"}))
-    assert "alice" in str(res_devs)
+    props = {t.name: t for t in asyncio.run(mcp.list_tools())}["get_trending"].inputSchema["properties"]
+    assert set(props) == {"since", "limit"}
+    assert "built_by" not in str(res_repos) and "GitHub Trending" not in str(res_repos)
 
     # trended filter over HTTP and MCP list_repos
     tr_http = client.get("/api/repos", params={"trended": "true"}).json()
@@ -501,8 +500,8 @@ def test_mcp_trending_without_snapshot_has_note_and_no_backfill(tb):
 
     from ossdex_server.mcp import create_mcp
 
-    res = asyncio.run(create_mcp(tb).call_tool("get_trending", {"since": "weekly", "kind": "repos"}))
-    assert "no GitHub Trending data collected yet" in str(res)
+    res = asyncio.run(create_mcp(tb).call_tool("get_trending", {"since": "weekly"}))
+    assert "no trending data collected yet" in str(res)
     assert "golang-api" not in str(res)
 
 
@@ -512,15 +511,14 @@ def test_trending_old_db_without_tables(settings, db_path):
     from ossdex_server.db import ReadDb
 
     c = sqlite3.connect(db_path)
-    c.executescript("DROP TABLE trending_repos; DROP TABLE trending_devs;")
+    c.executescript("DROP TABLE trending_repos; DROP TABLE IF EXISTS trending_devs;")
     c.close()
     old_db = ReadDb(db_path)
     try:
         client = TestClient(create_app(settings, toolbox=Toolbox(old_db, settings)))
-        assert client.get("/api/trending").json() == {"day": None, "since": "daily", "kind": "repos", "items": []}
+        assert client.get("/api/trending").json() == {"day": None, "since": "daily", "items": []}
         res = client.get("/api/trending", params={"backfill": 1}).json()
         assert res["day"] is None and res["items"] and all(i["source"] == "ossdex" for i in res["items"])
-        assert client.get("/api/trending", params={"kind": "developers"}).json()["items"] == []
     finally:
         old_db.close()
 

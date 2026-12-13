@@ -167,7 +167,7 @@ function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Prop
         </button>
         <div className="explore-hero-row">
           <h1><IconHash size={18} /> {name}</h1>
-          <a className="chapter-back" href={`https://github.com/${name}`} target="_blank" rel="noreferrer">
+          <a className="chapter-back" href={`https://github.com/${name}`} target="_blank" rel="noopener noreferrer">
             <IconGitHub size={13} /> GitHub
           </a>
           <span className="explore-spacer" />

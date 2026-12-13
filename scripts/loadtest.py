@@ -9,6 +9,8 @@ is the worst case; `--cached` draws from a small fixed pool instead, to see the 
 
 Scenarios:
   mix  60% list, 25% text search, 15% repo detail / MCP tool call   (the web UI plus some MCP)
+  api  25% each: /api/repos list, /api/facets, /api/discover, keyword search (the scale benchmark;
+       pair it with scripts/make_synthetic_db.py)
   mcp  100% MCP tools/call (search_repos, list_repos, get_repo, find_similar, count_repos)
 """
 
@@ -91,7 +93,17 @@ def make_requests(pools: Pools, rng: random.Random, scenario: str, cached: bool)
             return search_req()
         return detail_req() if r < 0.925 else mcp_req()
 
-    return mcp_req if scenario == "mcp" else mix
+    def facets_req():
+        f = {"languages": pick(pools.languages)} if rng.random() < 0.5 else {}
+        return ("facets", "GET", "/api/facets", f | {"min_stars": stars()}, None)
+
+    def discover_req():
+        return ("discover", "GET", "/api/discover", {"seed": rng.randint(1, 5 if cached else 10**6)}, None)
+
+    def api():
+        return rng.choice([list_req, facets_req, discover_req, search_req])()
+
+    return {"mcp": mcp_req, "api": api}.get(scenario, mix)
 
 
 async def user(client, pools, scenario, cached, seed, deadline, results, host_header):
@@ -140,7 +152,7 @@ def report(results, elapsed: float, label: str) -> dict:
 async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-url", default="http://127.0.0.1:8200")
-    ap.add_argument("--scenario", choices=["mix", "mcp"], default="mix")
+    ap.add_argument("--scenario", choices=["mix", "mcp", "api"], default="mix")
     ap.add_argument("-c", "--concurrency", type=int, default=20)
     ap.add_argument("-d", "--duration", type=float, default=30.0, help="seconds")
     ap.add_argument("--cached", action="store_true", help="draw from a small pool (cache-friendly)")

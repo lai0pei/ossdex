@@ -28,7 +28,6 @@ Sort = Literal["relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", 
 SORTS = ("relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest")
 GainDays = Literal[1, 7, 30]
 TrendingSince = Literal["daily", "weekly", "monthly"]
-TrendingKind = Literal["repos", "developers"]
 
 
 class RepoFilters(BaseModel):
@@ -51,10 +50,33 @@ class RepoFilters(BaseModel):
     in_lists: list[str] = Field(default_factory=list, max_length=50, description="Only repos listed in any of these Awesome lists (owner/repo of the list, e.g. ['vinta/awesome-python']). Use facets() 'lists' to see the ones present.")
     money: list[str] = Field(default_factory=list, max_length=50, description="Only repos with any of these business-model hints: hosted_cloud, enterprise, pricing, support_consulting (from the README) or sponsors (lists funding links). They show companies already pay for services around the project. See facets() 'money'.")
     mentions_paper: bool = Field(False, description="Only repos whose README links to an arXiv paper. This means the README mentions a paper, not that the repo implements it.")
-    trended: bool = Field(False, description="Only repos that appeared on GitHub Trending (any of daily, weekly or monthly) in the last 30 days.")
+    trended: bool = Field(False, description="Only repos that appeared in the trending list (any of daily, weekly or monthly) in the last 30 days.")
 
     def to_filters(self) -> RepoFilters:
         return RepoFilters(**{k: getattr(self, k) for k in RepoFilters.model_fields})
+
+
+def fill_daily(points: list[tuple[str, object]], last_day: str | None) -> list[tuple[str, object]]:
+    """Expand sparse `repo_stats` rows (a row only when stars/forks changed, or as a 30-day
+    checkpoint) to one point per day by carrying each value forward until the next row, and from
+    the last row to `last_day`. A dense series (one row per day, ending on `last_day`) comes back
+    unchanged, so old databases behave exactly as before."""
+    if not points:
+        return points
+    out: list[tuple[str, object]] = []
+    one = timedelta(days=1)
+    for i, (day, val) in enumerate(points):
+        out.append((day, val))
+        nxt = points[i + 1][0] if i + 1 < len(points) else (last_day or day)
+        try:
+            cur = date.fromisoformat(day) + one
+            end = date.fromisoformat(nxt)
+        except ValueError:
+            continue
+        while cur < end or (i + 1 == len(points) and cur <= end):
+            out.append((cur.isoformat(), val))
+            cur += one
+    return out
 
 
 def gain_expr(days: int) -> str:
@@ -323,11 +345,16 @@ def enrich_dtos(db: ReadDb, dtos: list[dict]) -> list[dict]:
     # 1. Sparkline points: recent star history per repo (up to 14 latest snapshots)
     sparklines: dict[int, list[int]] = {gid: [] for gid in gids}
     rows = db.query(
-        f"SELECT ghr_id, stars FROM repo_stats WHERE ghr_id IN ({marks}) AND stars IS NOT NULL ORDER BY day ASC",
+        f"SELECT ghr_id, day, stars FROM repo_stats WHERE ghr_id IN ({marks}) AND stars IS NOT NULL ORDER BY day ASC",
         gids,
     )
+    series: dict[int, list[tuple[str, object]]] = {gid: [] for gid in gids}
     for r in rows:
-        sparklines[r["ghr_id"]].append(r["stars"])
+        series[r["ghr_id"]].append((r["day"], r["stars"]))
+    sparse, last_day = db.sparse_stats, db.latest_day()
+    for gid, pts in series.items():
+        # sparse snapshots (rows only on change) are carried forward to one point per day
+        sparklines[gid] = [v for _, v in (fill_daily(pts, last_day) if sparse else pts)]
     # Cap to the latest 14 points
     for gid in sparklines:
         if len(sparklines[gid]) > 14:
@@ -709,8 +736,11 @@ def repo_detail(db: ReadDb, full_name: str) -> dict | None:
     if row is None:
         return None
     dto = rows_to_dtos([row])[0]
-    history = [{"day": h["day"], "stars": h["stars"], "forks": h["forks"]} for h in db.query(
-        "SELECT day, stars, forks FROM repo_stats WHERE ghr_id = ? ORDER BY day", (row["ghr_id"],))]
+    hist_rows = db.query(
+        "SELECT day, stars, forks FROM repo_stats WHERE ghr_id = ? ORDER BY day", (row["ghr_id"],))
+    pts = [(h["day"], (h["stars"], h["forks"])) for h in hist_rows]
+    filled = fill_daily(pts, db.latest_day()) if db.sparse_stats else pts
+    history = [{"day": d, "stars": v[0], "forks": v[1]} for d, v in filled]
     card = db.one("SELECT text FROM chunks WHERE ghr_id = ? AND kind = 'card'", (row["ghr_id"],))
     lists, papers = [], []
     if db.has_enrich:
@@ -929,7 +959,7 @@ def _gain_backfill(
     out: list[dict] = []
     for d in enrich_dtos(db, dtos_for_ids(db, ids)):
         rank += 1
-        out.append(d | {"rank": rank, "stars_gained": snap.gains[d["ghr_id"]], "built_by": [],
+        out.append(d | {"rank": rank, "stars_gained": snap.gains[d["ghr_id"]],
                         "indexed": True, "source": "ossdex"})
     return out, False
 
@@ -937,127 +967,94 @@ def _gain_backfill(
 def trending(
     db: ReadDb,
     since: TrendingSince = "daily",
-    kind: TrendingKind = "repos",
     limit: int = 50,
     backfill: bool = False,
 ) -> dict:
-    """Latest GitHub Trending snapshot for `since` (`daily`|`weekly`|`monthly`) and `kind`.
+    """Latest trending snapshot for `since` (`daily`|`weekly`|`monthly`).
 
-    With `backfill=True` (web UI only) a `kind="repos"` list is topped up to `limit` with ossdex's
-    measured top star gainers for the same window. Items carry `source`: "github" | "ossdex"."""
-    backfill = backfill and kind == "repos"
+    The collector ranks repos by measured ossdex star gain and adds newly created repos found
+    through GitHub search (no scraping of github.com/trending). With `backfill=True` (web UI only)
+    the list is topped up to `limit` with the measured top star gainers for the same window.
+    Every item has `source` "ossdex"."""
     day = None
     if db.has_trending:
-        table = "trending_repos" if kind == "repos" else "trending_devs"
-        day = db.scalar(f"SELECT MAX(day) FROM {table} WHERE since = ?", (since,))
+        day = db.scalar("SELECT MAX(day) FROM trending_repos WHERE since = ?", (since,))
     if day is None:
         items, pending = _gain_backfill(db, since, [], limit) if backfill else ([], False)
-        res = {"day": None, "since": since, "kind": kind, "items": items}
+        res = {"day": None, "since": since, "items": items}
         if backfill:
-            res |= {"gain_day": db.latest_day(), "backfill_pending": pending}
-        return res
-
-    if kind == "repos":
-        rows = db.query(
-            "SELECT rank, full_name, ghr_id, description, language, stars, forks, "
-            "stars_gained, built_by FROM trending_repos "
-            "WHERE day = ? AND since = ? ORDER BY rank ASC LIMIT ?",
-            (day, since, limit),
-        )
-        gids = [r["ghr_id"] for r in rows if r["ghr_id"] is not None]
-        visible_ids: set[int] = set()
-        if gids:
-            marks = ",".join("?" * len(gids))
-            visible_ids = {
-                r[0] for r in db.query(
-                    f"SELECT ghr_id FROM repos WHERE ghr_id IN ({marks}) AND {VISIBLE}", gids
-                )
-            }
-        name_to_gid: dict[str, int] = {}
-        missing_names = [r["full_name"].lower() for r in rows if r["ghr_id"] is None]
-        if missing_names:
-            marks = ",".join("?" * len(missing_names))
-            for r in db.query(
-                f"SELECT ghr_id, lower(full_name) FROM repos WHERE lower(full_name) IN ({marks}) AND {VISIBLE}",
-                missing_names,
-            ):
-                name_to_gid[r[1]] = r[0]
-                visible_ids.add(r[0])
-
-        hydrated = {
-            d["ghr_id"]: d
-            for d in enrich_dtos(db, dtos_for_ids(db, sorted(visible_ids)))
-        }
-        items = []
-        for r in rows:
-            gid = r["ghr_id"] if r["ghr_id"] is not None else name_to_gid.get(r["full_name"].lower())
-            extra = {
-                "rank": r["rank"],
-                "stars_gained": r["stars_gained"],
-                "built_by": _json_list(r["built_by"]),
-            }
-            if gid is not None and gid in hydrated:
-                items.append(hydrated[gid] | extra | {"indexed": True, "source": "github"})
-            else:
-                items.append({
-                    "ghr_id": r["ghr_id"],
-                    "full_name": r["full_name"],
-                    "url": f"https://github.com/{r['full_name']}",
-                    "description": r["description"],
-                    "language": r["language"],
-                    "topics": [],
-                    "stars": r["stars"],
-                    "forks": r["forks"],
-                    "license": None,
-                    "license_kind": None,
-                    "homepage": None,
-                    "open_issues": None,
-                    "pushed_at": None,
-                    "created_at": None,
-                    "has_readme": False,
-                    "gain_1d": None,
-                    "gain_7d": None,
-                    "gain_30d": None,
-                    "indexed": False,
-                    "source": "github",
-                    **extra,
-                })
-        res = {"day": day, "since": since, "kind": kind, "items": items}
-        if backfill:
-            extra_rows, pending = _gain_backfill(db, since, items, limit)
-            items.extend(extra_rows)
             res |= {"gain_day": db.latest_day(), "backfill_pending": pending}
         return res
 
     rows = db.query(
-        "SELECT rank, login, name, avatar_url, popular_repo, popular_repo_desc "
-        "FROM trending_devs WHERE day = ? AND since = ? ORDER BY rank ASC LIMIT ?",
+        "SELECT rank, full_name, ghr_id, description, language, stars, forks, "
+        "stars_gained FROM trending_repos "
+        "WHERE day = ? AND since = ? ORDER BY rank ASC LIMIT ?",
         (day, since, limit),
     )
-    pop_names = [r["popular_repo"].lower() for r in rows if r["popular_repo"]]
-    indexed_pops: dict[str, str] = {}
-    if pop_names:
-        marks = ",".join("?" * len(pop_names))
+    gids = [r["ghr_id"] for r in rows if r["ghr_id"] is not None]
+    visible_ids: set[int] = set()
+    if gids:
+        marks = ",".join("?" * len(gids))
+        visible_ids = {
+            r[0] for r in db.query(
+                f"SELECT ghr_id FROM repos WHERE ghr_id IN ({marks}) AND {VISIBLE}", gids
+            )
+        }
+    name_to_gid: dict[str, int] = {}
+    missing_names = [r["full_name"].lower() for r in rows if r["ghr_id"] is None]
+    if missing_names:
+        marks = ",".join("?" * len(missing_names))
         for r in db.query(
-            f"SELECT lower(full_name), full_name FROM repos WHERE lower(full_name) IN ({marks}) AND {VISIBLE}",
-            pop_names,
+            f"SELECT ghr_id, lower(full_name) FROM repos WHERE lower(full_name) IN ({marks}) AND {VISIBLE}",
+            missing_names,
         ):
-            indexed_pops[r[0]] = r[1]
+            name_to_gid[r[1]] = r[0]
+            visible_ids.add(r[0])
+
+    hydrated = {
+        d["ghr_id"]: d
+        for d in enrich_dtos(db, dtos_for_ids(db, sorted(visible_ids)))
+    }
     items = []
     for r in rows:
-        pop = r["popular_repo"]
-        canonical_pop = indexed_pops.get(pop.lower()) if pop else None
-        items.append({
+        gid = r["ghr_id"] if r["ghr_id"] is not None else name_to_gid.get(r["full_name"].lower())
+        extra = {
             "rank": r["rank"],
-            "login": r["login"],
-            "name": r["name"],
-            "url": f"https://github.com/{r['login']}",
-            "avatar_url": r["avatar_url"],
-            "popular_repo": canonical_pop or pop,
-            "popular_repo_desc": r["popular_repo_desc"],
-            "popular_repo_indexed": canonical_pop is not None,
-        })
-    return {"day": day, "since": since, "kind": kind, "items": items}
+            "stars_gained": r["stars_gained"],
+        }
+        if gid is not None and gid in hydrated:
+            items.append(hydrated[gid] | extra | {"indexed": True, "source": "ossdex"})
+        else:
+            items.append({
+                "ghr_id": r["ghr_id"],
+                "full_name": r["full_name"],
+                "url": f"https://github.com/{r['full_name']}",
+                "description": r["description"],
+                "language": r["language"],
+                "topics": [],
+                "stars": r["stars"],
+                "forks": r["forks"],
+                "license": None,
+                "license_kind": None,
+                "homepage": None,
+                "open_issues": None,
+                "pushed_at": None,
+                "created_at": None,
+                "has_readme": False,
+                "gain_1d": None,
+                "gain_7d": None,
+                "gain_30d": None,
+                "indexed": False,
+                "source": "ossdex",
+                **extra,
+            })
+    res = {"day": day, "since": since, "items": items}
+    if backfill:
+        extra_rows, pending = _gain_backfill(db, since, items, limit)
+        items.extend(extra_rows)
+        res |= {"gain_day": db.latest_day(), "backfill_pending": pending}
+    return res
 
 
 @dataclass(frozen=True)

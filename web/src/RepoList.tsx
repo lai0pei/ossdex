@@ -18,7 +18,13 @@ import {
 import { useDelayedFlag, useElapsed } from "./loading";
 
 export const fmtStars = (n: number | null | undefined) =>
-  n == null ? "–" : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+  n == null
+    ? "–"
+    : n >= 1_000_000
+      ? `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
+      : n >= 1000
+        ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`
+        : String(n);
 
 const signed = (n: number) => `${n > 0 ? "+" : ""}${fmtStars(n)}`;
 
@@ -223,6 +229,7 @@ export function OwnerAvatar({ owner, size = 36 }: { owner: string; size?: number
       width={size}
       height={size}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
     />
   );
@@ -345,7 +352,7 @@ export function RepoRow(props: {
               className="rt-name"
               href={ghUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               title={r.full_name}
               onClick={(e) => e.stopPropagation()}
             >

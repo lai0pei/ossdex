@@ -12,6 +12,8 @@ import {
 interface GuideModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenLegal: () => void;
+  legalOpen: boolean;
 }
 
 function CopyCodeBlock({ text, title }: { text: string; title?: string }) {
@@ -152,6 +154,8 @@ const CAN_DO: { ask: string; tool: string }[] = [
 export default function GuideModal({
   isOpen,
   onClose,
+  onOpenLegal,
+  legalOpen,
 }: GuideModalProps) {
   const [activeTab, setActiveTab] = useState<"connect" | "site" | "can-do">("connect");
   const [app, setApp] = useState<AppId>("claude");
@@ -162,7 +166,7 @@ export default function GuideModal({
   const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || legalOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
@@ -175,7 +179,7 @@ export default function GuideModal({
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, legalOpen]);
 
   if (!isOpen) return null;
 
@@ -246,6 +250,9 @@ export default function GuideModal({
             >
               <IconFileText size={13} />
               <span>What you can ask</span>
+            </button>
+            <button type="button" className="guide-nav-tab guide-nav-legal" onClick={onOpenLegal}>
+              <span>Privacy &amp; Terms</span>
             </button>
           </div>
         </div>
@@ -826,7 +833,7 @@ export default function GuideModal({
                     <tr>
                       <td><code>fork_and_rebrand_audit</code></td>
                       <td>Architecture</td>
-                      <td>Checklist for trademark stripping, white-labeling, and git upstream tracking.</td>
+                      <td>Checklist for keeping license notices, checking trademark rules, white-labeling, and git upstream tracking.</td>
                     </tr>
                     <tr>
                       <td><code>competitive_moat_analysis</code></td>
@@ -855,6 +862,12 @@ export default function GuideModal({
               </details>
             </div>
           )}
+          <p className="guide-legal-foot muted small">
+            <button type="button" className="guide-legal-link" onClick={onOpenLegal}>
+              Privacy &amp; Terms
+            </button>
+            {" "}· as-is service, informational data, not legal advice.
+          </p>
         </div>
       </article>
     </div>

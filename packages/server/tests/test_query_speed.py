@@ -39,12 +39,14 @@ def _build_rich_db(path: Path) -> Path:
         "(2, '[]', '[\"pricing\",\"enterprise\"]'), "
         "(5, '[{\"platform\":\"GITHUB\",\"url\":\"https://github.com/sponsors/old\"}]', '[\"enterprise\"]')"
     )
-    conn.execute(
-        "INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, stars) VALUES "
-        "('2026-10-27', 'daily', 1, 'acme/langchain-agent', 2, 9000)"
-    )
     conn.commit()
     index_chunks(conn)
+    # dated today: finish() prunes trending rows older than the real-clock retention window
+    conn.execute(
+        "INSERT INTO trending_repos(day, since, rank, full_name, ghr_id, stars) VALUES "
+        "(date('now'), 'daily', 1, 'acme/langchain-agent', 2, 9000)"
+    )
+    conn.commit()
     conn.close()
     return path
 

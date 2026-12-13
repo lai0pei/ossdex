@@ -22,7 +22,9 @@ MAX_CODE_LINES = 30
 
 _BADGE = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)")
 _IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)  # an unterminated comment hides the rest
+# zero-width, bidi override/isolate, BOM, soft hyphen, word joiner and tag characters (U+E0000..E007F)
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\U000e0000-\U000e007f]")
 _HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -81,6 +83,7 @@ def clean_readme(text: str) -> str:
     out: list[str] = []
     block: list[str] = []
     in_code = False
+    text = _INVISIBLE.sub("", text)  # first, so it cannot split a "<!--" marker
     text = _HTML_COMMENT.sub("", text)
     for line in text.splitlines():
         if _FENCE.match(line):
@@ -226,9 +229,11 @@ def backfill_cjk_chunks(conn: sqlite3.Connection, *, force: bool = False) -> int
     return indexed
 
 
-def index_chunks(conn: sqlite3.Connection, full: bool = False) -> dict[str, int]:
+def index_chunks(conn: sqlite3.Connection, full: bool = False,
+                 readme_min_stars: int = 0) -> dict[str, int]:
     """Bring the chunks table in line with the repos: only changed chunks are rewritten.
-    Hidden repos (gone, filtered, below the threshold) keep no chunks."""
+    Hidden repos (gone, filtered, below the threshold) keep no chunks. README chunks exist only
+    for repos with at least `readme_min_stars` stars (0: all); cards cover every repo."""
     cjk_enabled = _has_cjk_tables(conn)
     if full:
         if cjk_enabled:
@@ -252,7 +257,7 @@ def index_chunks(conn: sqlite3.Connection, full: bool = False) -> dict[str, int]
         repo = conn.execute("SELECT * FROM repos WHERE ghr_id = ?", (ghr_id,)).fetchone()
         card = build_card(repo, card_extras(conn, ghr_id))
         desired = [Pending(repo["ghr_id"], "card", 0, None, card, _hash(card))]
-        if repo["readme"]:
+        if repo["readme"] and (repo["stars"] or 0) >= readme_min_stars:
             for i, (heading, text) in enumerate(readme_chunks(repo["full_name"], repo["readme"])):
                 desired.append(Pending(repo["ghr_id"], "readme", i, heading or None, text,
                                        _hash(text)))

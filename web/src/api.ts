@@ -14,8 +14,6 @@ import type {
   RepoDetail,
   RepoPage,
   Status,
-  TrendingDev,
-  TrendingKind,
   TrendingRepo,
   TrendingResponse,
   TrendingSince,
@@ -79,15 +77,8 @@ export const fetchFacets = (params: URLSearchParams, signal?: AbortSignal) =>
 export const fetchRepo = (fullName: string) => getJson<RepoDetail>(`/api/repos/${fullName}`);
 export const fetchSimilar = (fullName: string) =>
   getJson<{ repos: Repo[]; note?: string }>(`/api/repos/${fullName}/similar`);
-export const fetchTrending = <K extends TrendingKind>(
-  since: TrendingSince,
-  kind: K,
-  signal?: AbortSignal,
-) =>
-  getJson<TrendingResponse<K extends "repos" ? TrendingRepo : TrendingDev>>(
-    `/api/trending?since=${since}&kind=${kind}&limit=50&backfill=1`,
-    signal,
-  );
+export const fetchTrending = (since: TrendingSince, signal?: AbortSignal) =>
+  getJson<TrendingResponse<TrendingRepo>>(`/api/trending?since=${since}&limit=50&backfill=1`, signal);
 export interface DiscoverOpts {
   theme?: string;
   themes?: string[];

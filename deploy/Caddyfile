@@ -11,7 +11,42 @@ ossdex.example.com {
 	reverse_proxy 127.0.0.1:8200
 
 	encode zstd gzip
+
+	# Security headers. All search filters live in the URL, so never send them to other sites in
+	# the Referer header.
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		Strict-Transport-Security "max-age=31536000"
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+		# Report-only: it logs violations in the browser console without blocking anything. The
+		# sha256 is the inline theme script in web/index.html (recompute it if that script changes:
+		# base64 of the SHA-256 of the text between <script> and </script>). Owner avatars come from
+		# github.com and redirect to avatars.githubusercontent.com. Enforce it by renaming the header
+		# to Content-Security-Policy once the console stays quiet.
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'sha256-HjSETh9gi4M325zXa2+M0VMzrOynPEdyg2CURZDH5iM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://github.com https://avatars.githubusercontent.com; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	}
+
+	# Access log: rotated, kept for 7 days, and without visitor IPs, cookies or search queries
+	# (the query string is replaced). Check with `caddy validate --config /etc/caddy/Caddyfile`.
 	log {
-		output file /var/log/caddy/ossdex.log
+		output file /var/log/caddy/ossdex.log {
+			roll_size 50MiB
+			roll_keep 7
+			roll_keep_for 168h
+		}
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>client_ip delete
+				request>headers>Cf-Connecting-Ip delete
+				request>headers>X-Forwarded-For delete
+				request>headers>Cookie delete
+				request>uri regexp "\?.*" "?redacted"
+			}
+		}
 	}
 }

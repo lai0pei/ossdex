@@ -10,11 +10,10 @@ There are two programs. They share one SQLite file, `data/ossdex.db`:
 
 | program | what it does |
 |---|---|
-| `ossdex-collector` | Talks to GitHub. Finds repos, reads READMEs, saves daily star counts and GitHub Trending. **Writes** the database. |
+| `ossdex-collector` | Talks to GitHub. Finds repos, reads READMEs, saves daily star counts and a trending list. **Writes** the database. |
 | `ossdex-server` | Serves MCP (`/mcp`), a website and a JSON API (`/api`). **Only reads** the database. Never needs a token, and never calls GitHub or an LLM. |
 
-A third package, `ossdex-core`, holds code both use. All data comes from GitHub (the API, plus the
-github.com/trending page).
+A third package, `ossdex-core`, holds code both use. All data comes from the official GitHub API. Nothing is scraped from github.com.
 
 ```
 GitHub API ─► ossdex-collector ─► data/ossdex.db (SQLite, WAL) ─► search chunks (FTS5)
@@ -123,14 +122,14 @@ codex mcp add ossdex --url http://127.0.0.1:8200/mcp                 # Codex CLI
 |---|---|
 | `ossdex-collector discover [--min-stars N] [--dry-run] [--budget P]` | Search GitHub for matching repos and save them. The run can be resumed. `--budget P` stops after P GraphQL points (GitHub allows 5,000 per hour), so one run never uses your whole quota. |
 | `ossdex-collector refresh [--limit N] [--budget P]` | Re-check repos that discovery did not return: deleted, now a fork, archived or renamed. |
-| `ossdex-collector trending [--budget P]` | Save today's GitHub Trending repos and developers (daily, weekly, monthly). |
+| `ossdex-collector trending [--budget P]` | Save the trending lists (daily, weekly, monthly): the biggest measured star gains from our snapshots, plus new repos found with three GitHub searches. |
 | `ossdex-collector readmes [--limit N] [--days D]` | Download READMEs, biggest repos first. Refetch ones older than D days (default 30). |
 | `ossdex-collector enrich [--offline]` | Tag repos with the Awesome lists they appear in and the arXiv papers they link to. |
-| `ossdex-collector index [--full]` | Rebuild the keyword-search index. |
-| `ossdex-collector update [--min-stars N] [--budget P] [--full]` | Daily run: recent-repos search + light ID star snapshot on normal days, full search once a week (or with `--full` / when filters change), then trending → READMEs → enrich → index. Waits out hourly rate limits. Safe to stop and run again. |
+| `ossdex-collector index [--full] [--full-rebuild]` | Rebuild the keyword-search index. `--full-rebuild` also rebuilds the lookup tables from scratch instead of only the repos that changed. |
+| `ossdex-collector update [--min-stars N] [--budget P] [--full] [--full-rebuild]` | Daily run: recent-repos search + light ID star snapshot on normal days, full search once a week (or with `--full` / when filters change), then trending → READMEs → enrich → index. Waits out hourly rate limits. Safe to stop and run again. |
 | `ossdex-collector prune [--yes]` | Delete hidden repos (asks first). |
 | `ossdex-collector status` | Show what is in the database. |
-| `ossdex-collector schedule install` / `remove` | Run `update` daily (launchd on macOS; on Linux it prints a crontab line). |
+| `ossdex-collector schedule install` | Run `update` daily (prints the crontab line to add with `crontab -e`). |
 | `ossdex-server serve [--workers N]` | MCP + website + API on port 8200. |
 | `ossdex-server mcp [--transport stdio\|sse\|streamable-http]` | MCP only (stdio by default, for local clients). |
 | `ossdex-server claude-config [--install]` | Connect Claude Desktop to this computer's ossdex. |
@@ -176,7 +175,8 @@ The public server:
   A failed slice is retried on the next run. On Linux, cron wraps `update` in `flock -n -E 0` so a long weekly run never overlaps the next day's trigger.
 - **First run is big:** about 60,000 repos at 1,000+ stars (counted in October 2026) and roughly 2,500 README requests. Expect it to take under an hour, though that is an estimate.
 - **`--dry-run` is an upper bound.** License and other filters apply later, so fewer repos are saved.
-- **No past star history.** It starts the day you first run it.
+- **No past star history.** It starts the day you first run it. To keep the table small, a repo's star count is saved only on days it changed (and at least every 30 days); growth numbers read the latest saved value on or before each date.
+- **Daily rebuild is incremental.** After each run only the repos that changed are re-derived into the lookup tables. The first run after an upgrade, or `--full-rebuild`, rebuilds everything.
 
 ## Settings
 
@@ -191,6 +191,9 @@ Collector, in `.env`:
 | `OSSDEX_FETCH_WORKERS` | `3` | concurrent GitHub requests in the collector (auto-drops to 1 on secondary limits) |
 | `OSSDEX_RECENT_DAYS` | `30` | creation window (days) for daily recent-repo search |
 | `OSSDEX_FULL_SEARCH_DAYS` | `7` | days between weekly full GitHub searches |
+| `OSSDEX_CONTACT_EMAIL` | none | public address for takedown requests; sent in the collector User-Agent and shown on the website's Privacy & Terms page (use a dedicated address) |
+| `OSSDEX_PUBLIC_URL` | `https://ossdex.julianlai.space` | site address sent in the collector User-Agent |
+| `OSSDEX_README_MIN_STARS` | `0` | keep READMEs and their search chunks only for repos with at least this many stars; `0` keeps them for every collected repo |
 | `OSSDEX_DATA`, `OSSDEX_DB` | `data`, `data/ossdex.db` | where files are stored |
 | `OSSDEX_HOME` | nearest workspace root | folder with `.env`, `data/`, `web/` |
 

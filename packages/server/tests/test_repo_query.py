@@ -298,7 +298,7 @@ def test_trended_filter_respects_30_day_window_and_missing_table(db_path):
 
     # Old database without trending_repos returns empty, not an error
     conn = sqlite3.connect(db_path)
-    conn.executescript("DROP TABLE trending_repos; DROP TABLE trending_devs;")
+    conn.executescript("DROP TABLE trending_repos;")
     conn.close()
     old = ReadDb(db_path)
     try:
@@ -437,30 +437,28 @@ def test_trending_backfill(db_path):
     db = ReadDb(db_path)
     try:
         # Cold gain cache: GitHub rows only, flagged pending, nothing built inside the request.
-        cold = rq.trending(db, "daily", "repos", 30, backfill=True)
-        assert [i["source"] for i in cold["items"]] == ["github", "github"]
+        cold = rq.trending(db, "daily", 30, backfill=True)
+        assert [i["source"] for i in cold["items"]] == ["ossdex", "ossdex"]
         assert cold["backfill_pending"] is True and cold["gain_day"] == day
-        assert "backfill_pending" not in rq.trending(db, "daily", "repos", 30)
+        assert "backfill_pending" not in rq.trending(db, "daily", 30)
 
         rq.gain_snapshot(db, 1)
-        res = rq.trending(db, "daily", "repos", 30, backfill=True)
+        res = rq.trending(db, "daily", 30, backfill=True)
         assert res["backfill_pending"] is False and res["gain_day"] == day
         items = res["items"]
         assert len(items) == 30
         assert [i["rank"] for i in items] == list(range(1, 31))
-        assert [i["source"] for i in items[:2]] == ["github", "github"]
+        assert [i["source"] for i in items[:2]] == ["ossdex", "ossdex"]
         assert all(i["source"] == "ossdex" and i["indexed"] for i in items[2:])
         names_l = [i["full_name"].lower() for i in items]
         assert len(set(names_l)) == 30  # no duplicates (fill/repo39 only once)
         gains = [i["stars_gained"] for i in items[2:]]
         assert all(g > 0 for g in gains) and gains == sorted(gains, reverse=True)
-        # without the flag only GitHub rows come back
-        plain = rq.trending(db, "daily", "repos", 30)["items"]
-        assert [i["source"] for i in plain] == ["github", "github"]
-        # developers are not backfilled
-        assert rq.trending(db, "daily", "developers", 30, backfill=True)["items"] == []
+        # without the flag only snapshot rows come back
+        plain = rq.trending(db, "daily", 30)["items"]
+        assert [i["source"] for i in plain] == ["ossdex", "ossdex"]
         # limit smaller than github rows: no backfill
-        assert [i["source"] for i in rq.trending(db, "daily", "repos", 1, backfill=True)["items"]] == ["github"]
+        assert [i["source"] for i in rq.trending(db, "daily", 1, backfill=True)["items"]] == ["ossdex"]
     finally:
         db.close()
 
@@ -498,7 +496,7 @@ def test_trending_backfill_skips_hidden_repos(db_path, monkeypatch):
             gains={**{g: 99999 for g in hidden}, **real.gains},
         )
         monkeypatch.setattr(rq, "gain_snapshot", lambda *a, **k: stale)
-        items = rq.trending(db, "daily", "repos", 5, backfill=True)["items"]
+        items = rq.trending(db, "daily", 5, backfill=True)["items"]
         assert not any(i["full_name"].startswith("hid/") for i in items)
         real_pos = [g for g, v in real.gains.items() if v > 0]
         assert len(items) == 1 + len(real_pos)  # every visible gainer made it in despite hidden leaders
@@ -514,14 +512,14 @@ def test_trending_backfill_timeout_without_github_rows(db, monkeypatch):
         raise QueryTimeout("budget spent")
 
     monkeypatch.setattr(rq, "gain_snapshot", boom)
-    res = rq.trending(db, "weekly", "repos", 30, backfill=True)
+    res = rq.trending(db, "weekly", 30, backfill=True)
     assert res["items"] == [] and res["backfill_pending"] is False
 
 
 def test_trending_no_snapshot_falls_back_to_gainers(db):
-    res = rq.trending(db, "weekly", "repos", 30)
-    assert res == {"day": None, "since": "weekly", "kind": "repos", "items": []}
-    res = rq.trending(db, "weekly", "repos", 30, backfill=True)
+    res = rq.trending(db, "weekly", 30)
+    assert res == {"day": None, "since": "weekly", "items": []}
+    res = rq.trending(db, "weekly", 30, backfill=True)
     assert res["day"] is None
     assert res["items"] and all(i["source"] == "ossdex" for i in res["items"])
     assert [i["rank"] for i in res["items"]] == list(range(1, len(res["items"]) + 1))
@@ -539,9 +537,9 @@ def test_trending_missing_gain_data_returns_github_only(db_path):
     conn.close()
     db = ReadDb(db_path)
     try:
-        res = rq.trending(db, "daily", "repos", 30, backfill=True)
-        assert [i["source"] for i in res["items"]] == ["github"]
-        assert rq.trending(db, "monthly", "repos", 30, backfill=True)["items"] == []
+        res = rq.trending(db, "daily", 30, backfill=True)
+        assert [i["source"] for i in res["items"]] == ["ossdex"]
+        assert rq.trending(db, "monthly", 30, backfill=True)["items"] == []
     finally:
         db.close()
 

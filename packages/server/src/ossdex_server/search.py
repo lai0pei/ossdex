@@ -357,6 +357,21 @@ def _snippets(db: ReadDb, keys: dict[int, str]) -> dict[int, str]:
     return out
 
 
+README_SECTION_MAX = 3  # chunks returned per get_readme_section call
+README_SECTION_CHARS = 1500  # characters per returned chunk
+
+
+def _clip(text: str, limit: int) -> str:
+    """Cut at a whitespace boundary within `limit` characters, marking the cut."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sp = max(cut.rfind(" "), cut.rfind("\n"))
+    if sp > limit * 0.6:
+        cut = cut[:sp]
+    return cut.rstrip() + " …"
+
+
 def readme_sections(db: ReadDb, ghr_id: int, query: str, n: int = 3) -> list[dict]:
     """Best README chunks of one repo for a query, ranked by keyword overlap."""
     chunks = db.query("SELECT id, heading, text FROM chunks WHERE ghr_id = ? AND kind = 'readme' "
@@ -365,7 +380,8 @@ def readme_sections(db: ReadDb, ghr_id: int, query: str, n: int = 3) -> list[dic
         return []
     terms = {_fold_diacritics(t) for t in query_terms(query)}
     ranked = sorted(chunks, key=lambda c: -sum(t in _fold_diacritics(c["text"]) for t in terms))
-    return [{"heading": c["heading"], "text": c["text"]} for c in ranked[:n]]
+    return [{"heading": c["heading"], "text": _clip(c["text"], README_SECTION_CHARS)}
+            for c in ranked[:min(n, README_SECTION_MAX)]]
 
 
 def similar(db: ReadDb, full_name: str, filters: RepoFilters | None = None,

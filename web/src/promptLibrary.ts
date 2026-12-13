@@ -4,6 +4,17 @@ import {
   type SingleRepoAnalysis,
 } from "./ideaAnalysis";
 
+/** Visible warning for generated prompts when the repo has no usable open-source license. */
+function licenseWarning(repo: { license?: string | null; license_kind?: string | null }): string {
+  if (!repo.license || repo.license_kind === "none") {
+    return "> **Warning: this repository has no license.** All rights are reserved by default. Do not copy, fork for distribution or build on it without the owner's written permission.";
+  }
+  if (repo.license_kind === "other") {
+    return `> **Warning: custom or unrecognised license (${repo.license}).** Read the LICENSE file yourself and confirm the terms with counsel before commercial use.`;
+  }
+  return "";
+}
+
 export interface PromptTemplate<TContext> {
   id: string;
   title: string;
@@ -761,7 +772,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     badge: "Rebrand",
     fits: ["app_service"],
     summary:
-      "Create a white-label derivative product by safely forking, stripping upstream branding, and setting up merge sync.",
+      "Plan a branded derivative of a project: fork it, rename it where the license allows, keep every required copyright and license notice, and set up merge sync.",
     toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, draft }) => {
       const a = analysis || analyzeSingleRepo(repo);
@@ -770,6 +781,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `**Upstream Repository**: https://github.com/${repo.full_name} (${repo.license || "No license"} - ${a.licensePosture.badge})`,
         `**New Product Identity**: ${draft?.title || "White-labeled Derivative Product"}`,
         `**Target Buyer**: ${draft?.targetUser || "B2B customers requiring customized branded portals"}`,
+        licenseWarning(repo),
         "",
         "## Legal & Maintenance Posture",
         `- **License Verdict**: ${a.licensePosture.summary}`,
@@ -780,8 +792,8 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `2. Run \`get_readme_section(full_name="${repo.full_name}", query="contributing license trademark building")\` to check for trademark guidelines and build instructions.`,
         "",
         "## Output Deliverables",
-        "- **Trademark & Copyright Compliance**: How to preserve required copyright notices while renaming and removing upstream trademarks/logos.",
-        "- **Codebase Rebranding Checklist**: Front-end assets, UI color schemes, API endpoints, package names, and telemetry/analytics stripping.",
+        "- **Trademark & Copyright Compliance**: How to keep every required copyright and license notice intact (never remove them) while renaming the product. Renaming does not clear trademarks: check the upstream trademark policy and get the owner's written permission where the repo has no license. This is an informational plan, not legal advice.",
+        "- **Codebase Rebranding Checklist**: Front-end assets, UI color schemes, API endpoints, package names, and telemetry/analytics settings (review them; do not alter license or attribution files).",
         "- **Upstream Merge Maintenance Strategy**: Git branching strategy (upstream tracking branch) to pull security patches without breaking customizations.",
       ]
         .filter(Boolean)
@@ -796,7 +808,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     badge: "Compliance",
     fits: ["library", "app_service"],
     summary:
-      "Architect a clean microservice/API boundary to safely consume copyleft/AGPL or restrictive components without source disclosure.",
+      "Plan how to use copyleft/AGPL or restrictive components in a product while meeting their license obligations; confirm the boundary design with counsel.",
     toolsUsed: ["get_repo", "find_similar"],
     generate: ({ repo, analysis, draft }) => {
       const a = analysis || analyzeSingleRepo(repo);
@@ -805,6 +817,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `**Component Repository**: https://github.com/${repo.full_name} (${repo.license || "None"})`,
         `**License Posture**: ${a.licensePosture.level.toUpperCase()} - ${a.licensePosture.badge}`,
         `**Rule**: ${a.licensePosture.summary}`,
+        licenseWarning(repo),
         draft?.notes ? `\n## Integration Context\n${draft.notes}\n` : "",
         "## MCP Client Instructions",
         `1. Run \`get_repo(full_name="${repo.full_name}")\` to review license kind and dependency structure.`,
@@ -812,7 +825,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         "",
         "## Output Deliverables",
         "- **Architectural Isolation Boundary**: Network protocol (gRPC / REST / message queue / CLI sub-process) isolating this component from proprietary code.",
-        "- **Distribution vs. Network SaaS Risk Analysis**: Exact triggers for copyleft obligations and how the proposed boundary mitigates them.",
+        "- **Distribution vs. Network SaaS Risk Analysis**: The triggers for copyleft obligations and how the proposed boundary relates to them. Keep all required copyright and license notices, and confirm every copyleft question with qualified counsel before relying on it; this is not legal advice.",
         "- **Permissive Alternative Comparison**: Tradeoffs of keeping this component behind a boundary vs. switching to a permissive alternative.",
       ]
         .filter(Boolean)

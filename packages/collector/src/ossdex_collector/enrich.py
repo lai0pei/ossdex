@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 
 import httpx
+from ossdex_core.config import load_settings, user_agent
 from ossdex_core.store import now_iso, touch_sync
 
 LIST_TOPICS = ("awesome-list", "awesome")
@@ -185,7 +186,7 @@ def fetch_paper_titles(conn: sqlite3.Connection, *, client: httpx.Client | None 
         "SELECT DISTINCT arxiv_id FROM repo_papers WHERE arxiv_id NOT IN (SELECT arxiv_id FROM papers) "
         "ORDER BY arxiv_id")]
     own = client is None
-    client = client or httpx.Client(timeout=30, headers={"User-Agent": "ossdex"})
+    client = client or httpx.Client(timeout=30, headers={"User-Agent": user_agent(load_settings())})
     fetched = unknown = 0
     try:
         for i in range(0, len(todo), ARXIV_BATCH):

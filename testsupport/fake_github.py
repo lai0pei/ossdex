@@ -63,8 +63,13 @@ def _matches(r: dict, q: str) -> bool:
             if not ok:
                 return False
         elif tok.startswith("created:"):
-            a, b = tok[8:].split("..")
-            if not (a <= r["created"] <= b):
+            v = tok[8:]
+            if v.startswith(">="):
+                ok = r["created"] >= v[2:]
+            else:
+                a, b = v.split("..")
+                ok = a <= r["created"] <= b
+            if not ok:
                 return False
         elif tok.startswith("-topic:"):
             if tok[7:] in r["topics"]:

@@ -15,7 +15,7 @@ from ossdex_core.store import HIDDEN, SCHEMA_VERSION
 
 BUSY_RETRIES = 5
 MMAP_BYTES = 2_147_418_112  # SQLite's default ceiling; the database is mapped, not read()
-ENRICH_TABLES = r"repo_lists|repo_papers|papers|repo_money|trending_repos|trending_devs"
+ENRICH_TABLES = r"repo_lists|repo_papers|papers|repo_money|trending_repos"
 
 # `gone`, `filtered` and `below` (under the star threshold) repos are hidden everywhere.
 VISIBLE = "COALESCE(enrich_status, '') NOT IN (" + ",".join(f"'{s}'" for s in HIDDEN) + ")"
@@ -176,8 +176,14 @@ class ReadDb:
         return self._has("repo_money")
 
     @property
-    def has_trending(self) -> bool:  # GitHub Trending snapshots
-        return self._has("trending_repos", "trending_devs")
+    def sparse_stats(self) -> bool:
+        """`repo_stats` holds rows only when stars/forks changed (meta `repo_stats_sparse` = 1,
+        set by the collector). Without the marker the table is dense and read as stored."""
+        return self.meta("repo_stats_sparse") == "1"
+
+    @property
+    def has_trending(self) -> bool:  # trending_repos snapshots
+        return self._has("trending_repos")
 
     @property
     def has_facts(self) -> bool:  # narrow visible-only lookup tables (repo_facts/topics/signals)
