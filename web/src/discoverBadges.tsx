@@ -125,42 +125,6 @@ export function themeVisual(key: string): ThemeVisual {
   return THEME_VISUALS[key] ?? DEFAULT_THEME_VISUAL;
 }
 
-/** Renders a normalized background sparkline wave; returns null for flat or short series. */
-export function CardWave({ points }: { points: number[] | undefined }) {
-  if (!points || points.length < 2) return null;
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return null;
-
-  const span = max - min;
-  const lastIdx = points.length - 1;
-  const coords = points.map((v, i) => {
-    const x = ((i / lastIdx) * 100).toFixed(1);
-    const y = (28 - ((v - min) / span) * 24).toFixed(1);
-    return `${x} ${y}`;
-  });
-  const linePath = `M ${coords.join(" L ")}`;
-  const areaPath = `${linePath} L 100 30 L 0 30 Z`;
-
-  return (
-    <svg
-      className="poster-wave"
-      viewBox="0 0 100 30"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <path d={areaPath} fill="currentColor" fillOpacity={0.15} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.5}
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
 /** Displays a permissive or copyleft license icon mark. */
 export function LicenseMark({
   kind,

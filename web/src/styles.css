@@ -5834,19 +5834,7 @@ mark {
     color-mix(in srgb, var(--theme-accent, var(--accent)) 10%, var(--panel)),
     var(--panel) 58%
   );
-  box-shadow: var(--shadow-sm);
-}
-
-.discover-spotlight-wave {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 52px;
-  color: var(--theme-accent, var(--accent));
-  opacity: 0.42;
-  pointer-events: none;
-  z-index: 0;
+  box-shadow: var(--shadow-sm), var(--shadow-md);
 }
 
 .discover-spotlight-top,
@@ -5989,8 +5977,9 @@ mark {
   font-size: 14px;
   line-height: 1.5;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 8;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -6126,8 +6115,8 @@ mark {
 .discover-shelf-band {
   padding: 10px 12px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--theme-accent, var(--accent)) 9%, var(--panel));
-  border-left: 3px solid var(--theme-accent, var(--accent));
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+  border-left: 3px solid var(--accent);
 }
 
 .discover-shelf-icon {
@@ -6137,8 +6126,8 @@ mark {
   width: 34px;
   height: 34px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--theme-accent, var(--accent)) 15%, transparent);
-  color: var(--theme-accent, var(--accent));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
@@ -6197,7 +6186,7 @@ mark {
 }
 
 .discover-more-btn {
-  color: var(--theme-accent, var(--accent));
+  color: var(--accent);
 }
 
 .discover-rail-wrap {
@@ -6209,11 +6198,12 @@ mark {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(256px, 276px);
-  gap: 12px;
+  gap: 14px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  scroll-padding-inline: 2px;
-  padding: 2px 2px 4px;
+  scroll-padding-inline: 6px;
+  padding: 6px 6px 20px;
+  margin: -4px -4px -12px;
   scrollbar-width: none;
   transition: opacity 0.15s ease;
 }
@@ -6319,7 +6309,7 @@ mark {
 .discover-expanded-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
-  gap: 12px;
+  gap: 14px;
   transition: opacity 0.15s ease;
 }
 

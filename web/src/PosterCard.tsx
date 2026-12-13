@@ -2,7 +2,6 @@ import "./poster.css";
 import { langColor } from "./ago";
 import {
   ActivityDot,
-  CardWave,
   LicenseMark,
   MoneyMark,
   ribbonFor,
@@ -61,10 +60,6 @@ export function PosterCard({
         }
       }}
     >
-      <div className="poster-wave-wrap" aria-hidden="true">
-        <CardWave points={repo.sparkline} />
-      </div>
-
       <div className="poster-top">
         <RibbonTag kind={ribbon} repo={repo} />
         <div className={`poster-actions${saved ? " saved" : ""}`}>
@@ -145,7 +140,7 @@ export function PosterCard({
   );
 }
 
-/** Loading placeholder matching the 196px editorial PosterCard dimensions. */
+/** Loading placeholder matching the editorial PosterCard dimensions. */
 export function PosterSkeleton() {
   return (
     <div className="poster-card poster-skeleton" aria-hidden="true">
@@ -158,9 +153,10 @@ export function PosterSkeleton() {
       </div>
       <div className="poster-skel-body">
         <div className="skeleton-line w-90" />
+        <div className="skeleton-line w-85" />
         <div className="skeleton-line w-70" />
       </div>
-      <div className="skeleton-line poster-skel-wave" />
+      <div className="skeleton-line w-40 poster-skel-meta" />
     </div>
   );
 }

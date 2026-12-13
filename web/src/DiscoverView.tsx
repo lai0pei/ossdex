@@ -12,7 +12,6 @@ import { langColor } from "./ago";
 import { fetchDiscover, isTransient } from "./api";
 import {
   ActivityDot,
-  CardWave,
   LicenseMark,
   MoneyMark,
   ribbonFor,
@@ -138,10 +137,6 @@ function SpotlightCard({
       style={{ "--theme-accent": visual.accent } as CSSProperties}
       aria-label={`Spotlight repository: ${repo.full_name}`}
     >
-      <div className="discover-spotlight-wave" aria-hidden="true">
-        <CardWave points={repo.sparkline} />
-      </div>
-
       <div className="discover-spotlight-top">
         <div className="discover-spotlight-kicker">
           <span className="discover-spotlight-badge">Spotlight</span>
