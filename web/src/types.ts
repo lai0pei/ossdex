@@ -130,7 +130,6 @@ export type TrendingSince = "daily" | "weekly" | "monthly";
 export interface TrendingRepo extends Repo {
   rank: number;
   stars_gained: number | null;
-  built_by: string[];
   indexed: boolean;
   source?: "ossdex";
 }

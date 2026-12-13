@@ -20,7 +20,7 @@ import {
   IconStar,
 } from "./icons";
 import { RepoInitial, RepoName } from "./PosterCard";
-import { DetailsButton, fmtStars, OwnerAvatar } from "./RepoList";
+import { DetailsButton, fmtStars } from "./RepoList";
 import type { TrendingRepo, TrendingSince } from "./types";
 
 const PERIOD_LABEL: Record<TrendingSince, string> = {
@@ -68,7 +68,6 @@ export function TrendingRepoCard({
   const ribbon = ribbonRaw === "hot" ? null : ribbonRaw;
   const liveUrl = item.homepage && /^https?:\/\//i.test(item.homepage) ? item.homepage : null;
   const tier = starTier(item.stars);
-  const builtBy = item.built_by.slice(0, 5);
 
   const open = () => (indexed ? onOpenRepo(item.full_name) : openExternal(ghUrl));
   const gainTitle =
@@ -197,17 +196,6 @@ export function TrendingRepoCard({
         <p className={`poster-summary${item.description ? "" : " empty"}`}>
           {item.description || "No description provided."}
         </p>
-
-        {builtBy.length > 0 && (
-          <div className="trending-built-by" title={`Built by ${item.built_by.map((l) => `@${l}`).join(", ")}`}>
-            <span className="trending-built-by-label">Built by</span>
-            <span className="built-by-stack">
-              {builtBy.map((login) => (
-                <OwnerAvatar key={login} owner={login} size={20} />
-              ))}
-            </span>
-          </div>
-        )}
 
         <div className="trending-card-meta">
           <div className="trending-card-meta-left">

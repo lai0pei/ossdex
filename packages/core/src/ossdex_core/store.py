@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, date, datetime
+from collections.abc import Iterable
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -481,6 +483,71 @@ def _free_name_clash(conn: sqlite3.Connection, name: str, ghr_id: int) -> None:
 
 
 STATS_CHECKPOINT_DAYS = 30
+STATS_KEEP_DAYS = 30  # the longest growth window; older snapshots are never read
+GAIN_WINDOWS = (1, 7, 30)
+GAIN_GAP_TOLERANCE = 2  # days between collector runs a growth window may span (one missed run)
+
+
+def prune_stats(conn: sqlite3.Connection, keep_days: int = STATS_KEEP_DAYS) -> int:
+    """Delete star snapshots older than `keep_days` before the newest snapshot day, keeping each
+    repo's newest row on or before that cutoff: it is the baseline the longest window reads.
+    Returns the number of rows deleted."""
+    latest = conn.execute("SELECT MAX(day) FROM repo_stats").fetchone()[0]
+    if not latest:
+        return 0
+    cutoff = (date.fromisoformat(latest) - timedelta(days=keep_days)).isoformat()
+    cur = conn.execute(
+        "DELETE FROM repo_stats WHERE day < :cutoff AND day < "
+        "(SELECT MAX(s.day) FROM repo_stats s WHERE s.ghr_id = repo_stats.ghr_id AND s.day <= :cutoff)",
+        {"cutoff": cutoff})
+    conn.commit()
+    return cur.rowcount
+
+
+def stats_run_days(conn: sqlite3.Connection, anchor: str) -> list[str]:
+    """Days (newest first) the collector ran, back to just before the longest growth window: days
+    with any snapshot row plus the days it noted in meta. One index seek per day, no table scan."""
+    since = (date.fromisoformat(anchor) - timedelta(days=max(GAIN_WINDOWS) + GAIN_GAP_TOLERANCE)).isoformat()
+    rows = conn.execute(
+        "WITH RECURSIVE d(day) AS (SELECT MAX(day) FROM repo_stats UNION ALL "
+        "SELECT (SELECT MAX(day) FROM repo_stats WHERE day < d.day) FROM d "
+        "WHERE d.day IS NOT NULL AND d.day > ?) SELECT day FROM d WHERE day IS NOT NULL", (since,))
+    meta = conn.execute("SELECT value FROM meta WHERE key = 'stats_run_days'").fetchone()
+    noted = [d for d in (meta[0].split(",") if meta and meta[0] else []) if d]
+    return sorted({r[0] for r in rows} | set(noted), reverse=True)
+
+
+def valid_gain_windows(run_days: Iterable[str], anchor: str,
+                       windows: Iterable[int] = GAIN_WINDOWS,
+                       tolerance: int = GAIN_GAP_TOLERANCE) -> frozenset[int]:
+    """The windows (in days) whose growth can be trusted. Snapshots are sparse per repo, so a gap
+    in the collector's runs looks like a quiet repo and would put weeks of growth into a one-day
+    number. A window is valid when a run day lies within `tolerance` days before its start and
+    no two consecutive run days from there to `anchor` are more than `tolerance` days apart."""
+    days = sorted({date.fromisoformat(d) for d in run_days})
+    end = date.fromisoformat(anchor)
+    ok = set()
+    for n in windows:
+        target = end - timedelta(days=n)
+        base = max((d for d in days if d <= target), default=None)
+        if base is None or (target - base).days > tolerance:
+            continue
+        span = [d for d in days if base <= d <= end]
+        if all((b - a).days <= tolerance for a, b in pairwise(span)):
+            ok.add(n)
+    return frozenset(ok)
+
+
+def _note_run_day(conn: sqlite3.Connection, day: str) -> None:
+    """Remember that the collector ran on `day` (meta `stats_run_days`, the last 45 days). Sparse
+    snapshots write no row for a repo that did not change, so a quiet day could otherwise look
+    like a day the collector did not run."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'stats_run_days'").fetchone()
+    days = row[0].split(",") if row and row[0] else []
+    if day in days:
+        return
+    days = sorted({*days, day})[-45:]
+    set_meta(conn, "stats_run_days", ",".join(days))
 
 
 def record_snapshot(conn: sqlite3.Connection, ghr_id: int, day: str, stars: int | None,
@@ -490,6 +557,7 @@ def record_snapshot(conn: sqlite3.Connection, ghr_id: int, day: str, stars: int 
     days old (a checkpoint). Readers take, for any target day, the latest row with day <= target."""
     if stars is None:
         return False
+    _note_run_day(conn, day)
     last = conn.execute("SELECT day, stars, forks FROM repo_stats WHERE ghr_id = ? "
                         "ORDER BY day DESC LIMIT 1", (ghr_id,)).fetchone()
     if last is not None and last[1] == stars and last[2] == forks:

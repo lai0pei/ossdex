@@ -11,7 +11,12 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from ossdex_core.store import HIDDEN, SCHEMA_VERSION
+from ossdex_core.store import (
+    GAIN_WINDOWS,
+    HIDDEN,
+    SCHEMA_VERSION,
+    valid_gain_windows,
+)
 
 BUSY_RETRIES = 5
 MMAP_BYTES = 2_147_418_112  # SQLite's default ceiling; the database is mapped, not read()
@@ -29,6 +34,26 @@ class DbError(RuntimeError):
 
 class QueryTimeout(DbError):
     """The request used up its time budget, or waited too long for a free query slot."""
+
+
+_RUN_DAYS_BACK = max(GAIN_WINDOWS) + 2  # same reach as `stats_run_days`
+
+
+class Anchor(str):
+    """The newest snapshot day. It also says which growth windows can be trusted: `valid` holds
+    the window sizes (days) with no collector gap in them. A plain string means all are valid."""
+
+    valid: frozenset[int] = frozenset(GAIN_WINDOWS)
+
+    def __new__(cls, day: str, valid: frozenset[int]):
+        self = super().__new__(cls, day)
+        self.valid = valid
+        return self
+
+
+def window_ok(anchor: str | None, days: int) -> bool:
+    """True when growth over `days` can be measured from `anchor`."""
+    return anchor is not None and days in getattr(anchor, "valid", GAIN_WINDOWS)
 
 
 class ReadDb:
@@ -81,6 +106,8 @@ class ReadDb:
         self._gain_lock = threading.Lock()
         self._gain_version: int | None = None
         self._gain_cache: dict[int, object] = {}
+        self._anchor_version: int | None = None
+        self._anchor: Anchor | None = None
         self._theme_version: int | None = None
         self._theme_cache: dict[str, tuple[int, ...]] = {}
         self._chunks_count_version: int | None = None
@@ -329,7 +356,23 @@ class ReadDb:
     def latest_day(self) -> str | None:
         """The newest star-snapshot day. Growth is measured back from it, not from the wall clock,
         so a few days without a collector run don't turn every gain into "no data"."""
-        return self.scalar("SELECT MAX(day) FROM repo_stats")
+        version = self.data_version()
+        with self._gain_lock:
+            if self._anchor_version == version:
+                return self._anchor
+        day = self.scalar("SELECT MAX(day) FROM repo_stats")
+        anchor = None
+        if day:
+            runs = [r[0] for r in self.query(
+                "WITH RECURSIVE d(day) AS (SELECT MAX(day) FROM repo_stats UNION ALL "
+                "SELECT (SELECT MAX(day) FROM repo_stats WHERE day < d.day) FROM d "
+                "WHERE d.day IS NOT NULL AND d.day > date(?, ?)) "
+                "SELECT day FROM d WHERE day IS NOT NULL", (day, f"-{_RUN_DAYS_BACK} days"))]
+            runs += [d for d in (self.meta("stats_run_days") or "").split(",") if d]
+            anchor = Anchor(day, valid_gain_windows(runs, day))
+        with self._gain_lock:
+            self._anchor_version, self._anchor = version, anchor
+        return anchor
 
     def history_days(self) -> int:
         """How many days of star snapshots exist (a growth window needs at least that many)."""

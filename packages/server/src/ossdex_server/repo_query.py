@@ -21,7 +21,7 @@ from ossdex_core.licenses import LicenseKind, ids_for, known_ids, license_kind
 from ossdex_core.store import TRENDING_KEEP_DAYS
 from pydantic import BaseModel, Field
 
-from .db import ENRICHED, VISIBLE, QueryTimeout, ReadDb
+from .db import ENRICHED, VISIBLE, QueryTimeout, ReadDb, window_ok
 from .repo_types import classify_repo_type
 
 Sort = Literal["relevance", "stars", "forks", "gain_1d", "gain_7d", "gain_30d", "pushed", "created", "oldest"]
@@ -131,7 +131,10 @@ def gain_snapshot(db: ReadDb, days: int, *, cached_only: bool = False) -> GainSn
     anchor = db.latest_day()
     if anchor is None:
         return None
-    rows = db.query(_gain_snapshot_sql(days, use_facts=db.has_facts), (anchor,))
+    # A window with a collector gap in it has no trustworthy baseline: a date before all history
+    # makes every gain NULL, so the repos rank by stars only.
+    rows = db.query(_gain_snapshot_sql(days, use_facts=db.has_facts),
+                    (anchor if window_ok(anchor, days) else "0001-01-01",))
     snap = GainSnapshot(
         ranked=tuple(r[0] for r in rows),
         gains={r[0]: r[1] for r in rows if r[1] is not None},
@@ -225,8 +228,8 @@ def where_clause(
     if f.licensed_only:
         parts.append("r.license_lower IS NOT NULL" if use_facts else "r.license IS NOT NULL")
     if f.min_gain is not None:
-        if anchor is None:
-            parts.append("0 = 1")  # no snapshots yet: no repo has a measurable gain
+        if anchor is None or not window_ok(anchor, f.gain_days):
+            parts.append("0 = 1")  # no snapshots (or a gap in this window): no measurable gain
         else:
             parts.append(f"{gain_expr(f.gain_days)} >= ?")
             params += [anchor, f.min_gain]
@@ -294,7 +297,8 @@ def _order_by(sort: str, anchor: str | None) -> tuple[str, list]:
         "oldest": ("r.created_at ASC", []),
     }
     for days in (1, 7, 30):
-        exprs[f"gain_{days}d"] = (f"{gain_expr(days)} DESC", [anchor]) if anchor else ("NULL", [])
+        ok = window_ok(anchor, days)
+        exprs[f"gain_{days}d"] = (f"{gain_expr(days)} DESC", [anchor]) if ok else ("NULL", [])
     expr, params = exprs.get(sort, exprs["stars"])
     return f"{expr} NULLS LAST, r.stars DESC, r.ghr_id", params
 
@@ -313,9 +317,14 @@ REPO_COLS = ("r.ghr_id, r.full_name, r.url, r.description, r.language, r.topics,
 
 
 def _select_cols(anchor: str | None) -> tuple[str, list]:
-    if anchor:
-        return f"{REPO_COLS}, {gain_expr(1)} AS g1, {gain_expr(7)} AS g7, {gain_expr(30)} AS g30", [anchor, anchor, anchor]
-    return f"{REPO_COLS}, NULL AS g1, NULL AS g7, NULL AS g30", []
+    cols, params = [REPO_COLS], []
+    for days in (1, 7, 30):
+        if window_ok(anchor, days):
+            cols.append(f"{gain_expr(days)} AS g{days}")
+            params.append(anchor)
+        else:
+            cols.append(f"NULL AS g{days}")
+    return ", ".join(cols), params
 
 
 def rows_to_dtos(rows) -> list[dict]:

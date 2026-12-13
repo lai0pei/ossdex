@@ -176,6 +176,8 @@ The public server:
 - **First run is big:** about 60,000 repos at 1,000+ stars (counted in October 2026) and roughly 2,500 README requests. Expect it to take under an hour, though that is an estimate.
 - **`--dry-run` is an upper bound.** License and other filters apply later, so fewer repos are saved.
 - **No past star history.** It starts the day you first run it. To keep the table small, a repo's star count is saved only on days it changed (and at least every 30 days); growth numbers read the latest saved value on or before each date.
+- **Star history is kept for 30 days.** Each `update` deletes older snapshots (keeping each repo's newest row on the cut-off day as its baseline). Run `VACUUM` once after the first prune to shrink the file.
+- **Collector gaps hide growth.** If the collector skipped days, growth windows (1d/7d/30d) that span the gap show nothing instead of a month of growth in one day; `ossdex-collector status` prints a warning, and the numbers return as the gap ages out. One missed day is tolerated.
 - **Daily rebuild is incremental.** After each run only the repos that changed are re-derived into the lookup tables. The first run after an upgrade, or `--full-rebuild`, rebuilds everything.
 
 ## Settings

@@ -159,8 +159,9 @@ def test_discover_twice_is_idempotent(world):
 
 
 def test_snapshots_on_different_days_give_star_growth(world, monkeypatch):
-    monkeypatch.setattr(collect, "today_iso", lambda: "2026-10-20")
-    discover(world.gh, world.conn, world.settings)
+    for d in range(20, 27):  # the collector runs every day; growth is not trusted across a gap
+        monkeypatch.setattr(collect, "today_iso", lambda d=d: f"2026-10-{d}")
+        discover(world.gh, world.conn, world.settings)
     world.fake.by_id[3]["stars"] += 250
     monkeypatch.setattr(collect, "today_iso", lambda: "2026-10-27")
     discover(world.gh, world.conn, world.settings)

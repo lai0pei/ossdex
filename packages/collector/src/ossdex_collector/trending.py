@@ -23,9 +23,11 @@ from ossdex_core.store import (
     now_iso,
     reject_reason,
     set_meta,
+    stats_run_days,
     today_iso,
     touch_sync,
     upsert_repo,
+    valid_gain_windows,
 )
 
 from .github import GitHub, GithubError
@@ -59,6 +61,8 @@ def _measured_gainers(conn: sqlite3.Connection, days: int) -> list[dict]:
     latest = conn.execute("SELECT MAX(day) FROM repo_stats").fetchone()[0]
     if not latest:
         return []
+    if days not in valid_gain_windows(stats_run_days(conn, latest), latest):
+        return []  # the collector missed days in this window: growth would be overstated
     cutoff = (date.fromisoformat(latest) - timedelta(days=days)).isoformat()
     rows = conn.execute(
         "SELECT r.ghr_id, r.full_name, r.description, r.language, cur.stars AS stars, "

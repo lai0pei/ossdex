@@ -10,7 +10,7 @@ import unicodedata
 from ossdex_core.text import UNSPACED_CLASS as _UNSPACED_CLASS
 from ossdex_core.text import has_unspaced as _has_unspaced
 
-from .db import VISIBLE, ReadDb
+from .db import VISIBLE, ReadDb, window_ok
 from .repo_query import (
     RepoFilters,
     dtos_for_ids,
@@ -619,7 +619,7 @@ def _sort_ids_covering(db: ReadDb, ids: list[int], sort: str) -> list[int]:
         gains = snap.gains
         return sorted(ids, key=lambda gid: (gid not in gains, -gains.get(gid, 0)))
     anchor = db.latest_day()
-    if not anchor:
+    if not window_ok(anchor, days):
         return ids
     expr = gain_expr(days)
     chunk_gains: dict[int, int | None] = {}

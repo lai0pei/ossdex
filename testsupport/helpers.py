@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 from ossdex_core.chunks import index_chunks
@@ -66,6 +67,11 @@ def build_fixture_db(path: Path) -> Path:
             snaps = {**SNAPSHOTS.get(gid, {}), LAST_DAY: stars}
             conn.executemany("INSERT INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
                              [(gid, d, n, forks) for d, n in snaps.items()])
+    # The collector ran every day of the window. Snapshots are written only on change, so a hidden
+    # repo's daily rows stand in for those runs (growth is not trusted across a collector gap).
+    first = date.fromisoformat(LAST_DAY) - timedelta(days=30)
+    conn.executemany("INSERT INTO repo_stats(ghr_id, day, stars, forks) VALUES (7, ?, 100, 5)",
+                     [((first + timedelta(days=i)).isoformat(),) for i in range(31)])
     conn.commit()
     index_chunks(conn)
     conn.execute("UPDATE meta SET value = '2026-10-27T06:13:21Z' WHERE key = 'last_sync'")

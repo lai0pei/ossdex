@@ -247,7 +247,10 @@ def update(
         if full_rebuild:
             from ossdex_core.chunks import backfill_cjk_chunks
             backfill_cjk_chunks(conn, force=True)
-        from ossdex_core.store import finish
+        from ossdex_core.store import finish, prune_stats
+        pruned = prune_stats(conn)
+        if pruned:
+            typer.echo(f"pruned {pruned:,} star snapshots older than the 30-day window")
         if not finish(conn, full_rebuild=full_rebuild):
             typer.echo("note: readers held up the WAL checkpoint; it is retried on the next run",
                        err=True)
@@ -332,6 +335,15 @@ def status() -> None:
     typer.echo(f"READMEs: {pushed:,} repos pushed since their README was last fetched")
     typer.echo(f"star threshold: {meta('min_stars') or 'not set'}; data as of {meta('last_sync')}; "
                f"{int(days)} days of star history")
+    latest = scalar("SELECT MAX(day) FROM repo_stats")
+    if latest:
+        from ossdex_core.store import GAIN_WINDOWS, stats_run_days, valid_gain_windows
+        runs = stats_run_days(conn, latest)
+        bad = sorted(set(GAIN_WINDOWS) - valid_gain_windows(runs, latest))
+        if bad:
+            typer.echo("warning: the collector missed days recently, so growth over "
+                       + ", ".join(f"{n}d" for n in bad)
+                       + " is hidden until the gap ages out (or more runs fill the history)")
     if has("repo_lists", "repo_papers"):
         typer.echo(f"enrichment: {scalar('SELECT COUNT(DISTINCT list_id) FROM repo_lists')} awesome "
                    f"lists, {scalar('SELECT COUNT(DISTINCT ghr_id) FROM repo_lists')} listed repos, "
