@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useFacetValues } from "./api";
 import type { Facet, Facets } from "./types";
@@ -21,7 +21,7 @@ import {
   IconX,
 } from "./icons";
 
-type Patch = (p: Partial<ListState>) => void;
+type Patch = (p: Partial<ListState>, resetPage?: boolean) => void;
 
 const LICENSE_KINDS = [
   { id: "permissive", label: "Permissive", hint: "MIT, Apache 2.0, BSD (business friendly)" },
@@ -155,101 +155,6 @@ function FacetMenu(props: {
         )}
       </ul>
     </div>
-  );
-}
-
-function FacetPill(props: {
-  label: string;
-  title: string;
-  icon: ReactNode;
-  tint?: "topic" | "list";
-  items: Facet[];
-  selected: string[];
-  kind?: "topics" | "lists";
-  showColorDot?: boolean;
-  state: ListState;
-  open: boolean;
-  onToggle: () => void;
-  onClose: () => void;
-  onChange: (v: string[]) => void;
-}) {
-  const { label, title, icon, tint, items, selected, kind, showColorDot, state, open, onToggle, onClose, onChange } = props;
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 60, left: 20 });
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const place = () => {
-      const rect = btnRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = 280;
-      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-      setPos({ top: rect.bottom + 6, left });
-    };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
-
-  const active = selected.length > 0;
-  const dotColor = showColorDot && active ? langColor(selected[0]) : null;
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        className={[
-          "filter-pill",
-          tint && `filter-pill--${tint}`,
-          open && "open",
-          active && "active",
-        ].filter(Boolean).join(" ")}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        title={title}
-        onClick={onToggle}
-      >
-        {dotColor ? <span className="lang-dot pill-lang-dot" style={{ backgroundColor: dotColor }} /> : icon}
-        <span className="topbar-filter-label">{label}</span>
-        {active && <span className="pill-badge">{selected.length}</span>}
-        <IconChevronDown size={12} className="chev" />
-      </button>
-
-      {open && createPortal(
-        <>
-          <div className="facet-backdrop" onClick={onClose} />
-          <div
-            className="facet-popover"
-            style={{ top: pos.top, left: pos.left }}
-            role="dialog"
-            aria-label={label}
-          >
-            <div className="popover-mobile-head">
-              <span className="popover-mobile-title">{label}</span>
-              <button type="button" className="popover-mobile-close" onClick={onClose} aria-label={`Close ${label.toLowerCase()}`}>
-                <IconX size={15} />
-              </button>
-            </div>
-            <FacetMenu
-              title={label}
-              items={items}
-              selected={selected}
-              showColorDot={showColorDot}
-              kind={kind}
-              state={state}
-              autoFocus={window.matchMedia("(pointer: fine) and (min-width: 721px)").matches}
-              onChange={onChange}
-            />
-          </div>
-        </>,
-        document.body,
-      )}
-    </>
   );
 }
 
@@ -439,6 +344,7 @@ function AdvancedPanel(props: {
   onClose: () => void;
 }) {
   const { state: s, facets, onChange } = props;
+  const [facetOpen, setFacetOpen] = useState<string | null>(null);
   const [showSpecificLicenses, setShowSpecificLicenses] = useState(s.licenses.length > 0);
   const toggleLicenseKind = (kind: string) =>
     onChange({
@@ -484,6 +390,41 @@ function AdvancedPanel(props: {
         <div className="adv-body">
           <div className="adv-grid">
             <div className="adv-col">
+              <section className="adv-section" aria-label="Topics, lists and language">
+                <h3 className="adv-legend">Topics, lists &amp; language</h3>
+                {([
+                  ["Topics", facets?.topics ?? [], s.topics, "topics", (topics: string[]) => onChange({ topics })],
+                  ["Lists", facets?.lists ?? [], s.in_lists, "lists", (in_lists: string[]) => onChange({ in_lists })],
+                  ["Language", facets?.languages ?? [], s.languages, undefined, (languages: string[]) => onChange({ languages })],
+                ] as const).map(([label, items, selected, kind, set]) => (
+                  <div className="adv-disclosure-wrap" key={label}>
+                    <button
+                      type="button"
+                      className={`adv-disclosure ${facetOpen === label ? "open" : ""}`}
+                      aria-expanded={facetOpen === label}
+                      onClick={() => setFacetOpen((v) => (v === label ? null : label))}
+                    >
+                      <span>
+                        {label}
+                        {selected.length > 0 && <span className="adv-disclosure-count"> ({selected.length})</span>}
+                      </span>
+                      <IconChevronDown size={12} className="chev" />
+                    </button>
+                    {facetOpen === label && (
+                      <FacetMenu
+                        title={label}
+                        items={items}
+                        selected={selected}
+                        kind={kind}
+                        state={s}
+                        showColorDot={label === "Language"}
+                        onChange={set}
+                      />
+                    )}
+                  </div>
+                ))}
+              </section>
+
               <section className="adv-section" aria-label="Quality">
                 <h3 className="adv-legend">Quality</h3>
                 <Toggle
@@ -710,21 +651,22 @@ function AdvancedPanel(props: {
   );
 }
 
-/** How many filters the Advanced panel holds (excludes top-bar Topics, Lists, Language and Saved). */
+/** How many filters the Advanced panel holds (excludes the top-bar page pills and Saved). */
 function advancedCount(s: ListState): number {
   return [
     s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended,
     s.pushed_after || s.pushed_before, s.created_after,
     s.with_readme, s.mentions_paper, s.licensed_only,
   ].filter(Boolean).length
-    + s.licenses.length + s.license_kinds.length + s.money.length;
+    + s.licenses.length + s.license_kinds.length + s.money.length
+    + s.topics.length + s.in_lists.length + s.languages.length;
 }
 
 function showingSaved(s: ListState, savedRepos: string[]): boolean {
   return savedRepos.length > 0 && s.names.length === savedRepos.length && savedRepos.every((r) => s.names.includes(r));
 }
 
-type OpenPopover = null | "topics" | "lists" | "language" | "advanced";
+type OpenPopover = null | "advanced";
 
 /** The filter controls in the top bar: Discover, Topics, Lists, Language, Trending, Saved, Advanced and Sort. */
 export default function Filters(props: {
@@ -753,10 +695,11 @@ export default function Filters(props: {
 
   const inTrending = s.view === "trending";
   const inDiscover = s.view === "discover";
+  const inExplore = s.view === "topics" || s.view === "lists" || s.view === "languages";
   const rawCount = advancedCount(s);
-  const count = inDiscover ? 0 : rawCount;
+  const count = inDiscover || inExplore ? 0 : rawCount;
   const isShowingSaved = showingSaved(s, savedRepos);
-  const savedActive = !inTrending && !inDiscover && isShowingSaved;
+  const savedActive = !inTrending && !inDiscover && !inExplore && isShowingSaved;
   const searching = s.q.trim() !== "" || s.within.length > 0;
   const currentSort = (s.sort === "relevance" && !searching ? "" : s.sort) || (searching ? "relevance" : "stars");
   const toggleOpen = (id: Exclude<OpenPopover, null>) => setOpen((cur) => (cur === id ? null : id));
@@ -768,66 +711,51 @@ export default function Filters(props: {
         className={`filter-pill ${inDiscover ? "active" : ""}`}
         title="Discover themed repositories"
         aria-pressed={inDiscover}
-        onClick={() => onChange({ view: "discover", theme: "" })}
+        onClick={() => onChange({ view: "discover", theme: "", focus: "" })}
       >
         <IconCompass size={13} />
         <span className="topbar-filter-label">Discover</span>
       </button>
 
-      {!inTrending && (
-        <>
-          <FacetPill
-            label="Topics"
-            title="Filter by GitHub topics"
-            icon={<IconHash size={13} />}
-            tint="topic"
-            items={facets?.topics ?? []}
-            selected={inDiscover ? [] : s.topics}
-            kind="topics"
-            state={inDiscover ? DEFAULTS : s}
-            open={open === "topics"}
-            onToggle={() => toggleOpen("topics")}
-            onClose={() => setOpen(null)}
-            onChange={(topics) => onChange({ topics })}
-          />
+      <button
+        type="button"
+        className={`filter-pill filter-pill--topic ${s.view === "topics" ? "active" : ""}`}
+        title="Browse topics"
+        aria-pressed={s.view === "topics"}
+        onClick={() => onChange({ view: "topics", focus: "" }, false)}
+      >
+        <IconHash size={13} />
+        <span className="topbar-filter-label">Topics</span>
+      </button>
 
-          <FacetPill
-            label="Lists"
-            title="Filter by curated Awesome lists"
-            icon={<IconAward size={13} />}
-            tint="list"
-            items={facets?.lists ?? []}
-            selected={inDiscover ? [] : s.in_lists}
-            kind="lists"
-            state={inDiscover ? DEFAULTS : s}
-            open={open === "lists"}
-            onToggle={() => toggleOpen("lists")}
-            onClose={() => setOpen(null)}
-            onChange={(in_lists) => onChange({ in_lists })}
-          />
+      <button
+        type="button"
+        className={`filter-pill filter-pill--list ${s.view === "lists" ? "active" : ""}`}
+        title="Browse curated Awesome lists"
+        aria-pressed={s.view === "lists"}
+        onClick={() => onChange({ view: "lists", focus: "" }, false)}
+      >
+        <IconAward size={13} />
+        <span className="topbar-filter-label">Lists</span>
+      </button>
 
-          <FacetPill
-            label="Language"
-            title="Filter by programming language"
-            icon={<IconCode size={13} />}
-            items={facets?.languages ?? []}
-            selected={inDiscover ? [] : s.languages}
-            showColorDot
-            state={inDiscover ? DEFAULTS : s}
-            open={open === "language"}
-            onToggle={() => toggleOpen("language")}
-            onClose={() => setOpen(null)}
-            onChange={(languages) => onChange({ languages })}
-          />
-        </>
-      )}
+      <button
+        type="button"
+        className={`filter-pill ${s.view === "languages" ? "active" : ""}`}
+        title="Browse programming languages"
+        aria-pressed={s.view === "languages"}
+        onClick={() => onChange({ view: "languages", focus: "" }, false)}
+      >
+        <IconCode size={13} />
+        <span className="topbar-filter-label">Languages</span>
+      </button>
 
       <button
         type="button"
         className={`filter-pill filter-pill--trend ${inTrending ? "active" : ""}`}
         title="GitHub Trending repositories and developers"
         aria-pressed={inTrending}
-        onClick={() => onChange({ view: inTrending ? "list" : "trending" })}
+        onClick={() => onChange({ view: inTrending ? "list" : "trending", focus: "" })}
       >
         <IconTrendingUp size={13} />
         <span className="topbar-filter-label">Trending</span>
@@ -846,7 +774,7 @@ export default function Filters(props: {
         </button>
       )}
 
-      {!inTrending && (
+      {!inTrending && !inExplore && (
         <>
           <button
             type="button"
@@ -884,7 +812,7 @@ export default function Filters(props: {
       )}
 
       {/* in <body>: the top bar's backdrop-filter would otherwise trap the fixed overlay inside it */}
-      {!inTrending && open === "advanced" && createPortal(
+      {!inTrending && !inExplore && open === "advanced" && createPortal(
         <AdvancedPanel
           state={inDiscover ? DEFAULTS : s}
           facets={facets}

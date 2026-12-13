@@ -1709,45 +1709,6 @@ mark {
   font-size: 12.5px;
 }
 
-.dev-table {
-  --rt-cols: 36px minmax(220px, 280px) minmax(0, 1fr) 48px;
-}
-
-@media (max-width: 960px) {
-  .dev-table {
-    --rt-cols: 28px minmax(180px, 230px) minmax(0, 1fr) 44px;
-  }
-}
-
-.dev-user,
-.dev-pop {
-  min-width: 0;
-}
-
-.dev-user {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.dev-login {
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dev-repo-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.dev-repo-btn svg {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-
 /* Segmented control: gain window */
 .segmented {
   display: inline-flex;
@@ -4381,17 +4342,13 @@ mark {
   }
   .rt-repo .owner-avatar,
   .rt-repo .avatar-fallback,
-  .dev-user .owner-avatar,
-  .dev-user .avatar-fallback,
   .rt-skel-avatar {
     position: absolute;
     left: 12px;
     top: 12px;
   }
-  .rt-repo,
-  .dev-user { order: 0; flex: 1 1 calc(100% - 90px); min-width: 0; }
+  .rt-repo { order: 0; flex: 1 1 calc(100% - 90px); min-width: 0; }
   .rt-actions { order: 1; align-self: flex-start; }
-  .dev-pop { order: 3; flex: 1 1 100%; min-width: 0; margin-top: 4px; }
   .rt-rank,
   .rt-lang,
   .rt-stars,

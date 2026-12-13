@@ -5,6 +5,10 @@ import type {
   DiscoverNiche,
   DiscoverResponse,
   Facet,
+  ExploreLanguagesResponse,
+  ExploreListCard,
+  ExploreListDetail,
+  ExploreTopicsResponse,
   Facets,
   Repo,
   RepoDetail,
@@ -81,7 +85,7 @@ export const fetchTrending = <K extends TrendingKind>(
   signal?: AbortSignal,
 ) =>
   getJson<TrendingResponse<K extends "repos" ? TrendingRepo : TrendingDev>>(
-    `/api/trending?since=${since}&kind=${kind}&limit=30&backfill=1`,
+    `/api/trending?since=${since}&kind=${kind}&limit=50&backfill=1`,
     signal,
   );
 export interface DiscoverOpts {
@@ -177,3 +181,50 @@ export function useFacetValues(
     placeholderData: keepPreviousData,
   });
 }
+
+export interface ExploreOpts {
+  q?: string;
+  sort?: string;
+  limit?: number;
+  focus?: string;
+}
+
+function exploreParams(opts: ExploreOpts): string {
+  const p = new URLSearchParams();
+  if (opts.q?.trim()) p.set("q", opts.q.trim());
+  if (opts.sort) p.set("sort", opts.sort);
+  if (opts.limit !== undefined) p.set("limit", String(opts.limit));
+  if (opts.focus) p.set("focus", opts.focus);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export const fetchExploreTopics = async (opts: ExploreOpts = {}, signal?: AbortSignal) => {
+  const body = await getJson<ExploreTopicsResponse | ExploreTopicsResponse["items"]>(
+    `/api/explore/topics${exploreParams(opts)}`,
+    signal,
+  );
+  if (Array.isArray(body)) return { total_topics: body.length, items: body } as ExploreTopicsResponse;
+  return { ...body, items: body.items ?? [] };
+};
+
+export const fetchExploreLists = async (opts: ExploreOpts = {}, signal?: AbortSignal) => {
+  const body = await getJson<{ items?: ExploreListCard[] } | ExploreListCard[]>(
+    `/api/explore/lists${exploreParams({ ...opts, focus: undefined })}`,
+    signal,
+  );
+  return Array.isArray(body) ? body : (body.items ?? []);
+};
+
+export const fetchExploreListDetail = async (fullName: string, signal?: AbortSignal) => {
+  const body = await getJson<ExploreListDetail>(`/api/explore/lists/${fullName}`, signal);
+  return { ...body, sections: body.sections ?? [], repos: body.repos ?? [] };
+};
+
+export const fetchExploreLanguages = async (opts: ExploreOpts = {}, signal?: AbortSignal) => {
+  const body = await getJson<ExploreLanguagesResponse>(
+    `/api/explore/languages${exploreParams({ ...opts, limit: undefined })}`,
+    signal,
+  );
+  return { ...body, items: body.items ?? [] };
+};

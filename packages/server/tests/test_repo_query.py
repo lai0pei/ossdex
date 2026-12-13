@@ -827,3 +827,132 @@ def test_discover_new_themes_survive_missing_enrich_and_history(db_path):
         assert rq.discover(db, seed=1)["themes"]
     finally:
         db.close()
+
+
+# ---- explore pages ----
+@pytest.fixture(params=[False, True], ids=["raw", "facts"])
+def xdb(request, db_path):
+    from ossdex_core.store import rebuild_facts
+
+    c = sqlite3.connect(db_path)
+    if request.param:
+        rebuild_facts(c)
+        c.commit()
+    c.close()
+    d = ReadDb(db_path)
+    assert d.has_facts is request.param
+    yield d
+    d.close()
+
+
+def test_explore_topics_shape_visibility_and_sorts(xdb):
+    res = rq.explore_topics(xdb)
+    by = {i["topic"]: i for i in res["items"]}
+    assert res["total_topics"] == len(res["items"]) == len(by)
+    assert "related_topics" not in res and "language_breakdown" not in res
+    assert set(by["llm"]) == {"topic", "repos", "total_stars", "gain_7d", "active_pct",
+                              "top_language", "top_repos"}
+    # hidden repos (gone/filtered/below) contribute nothing: only golang-api has the "go" topic
+    assert by["go"]["repos"] == 1 and by["go"]["total_stars"] == 5000
+    assert "python" not in by  # only the hidden fork carries it
+    assert by["llm"]["gain_7d"] == 300 and by["llm"]["top_language"] == "Python"
+    assert by["llm"]["top_repos"] == [{"full_name": "acme/langchain-agent", "stars": 9000, "gain_7d": 300}]
+    assert res["items"][0]["topic"] == "llm" or res["items"][0]["gain_7d"] == 300  # fastest first
+    assert [i["gain_7d"] for i in res["items"]] == sorted((i["gain_7d"] for i in res["items"]), reverse=True)
+    assert rq.explore_topics(xdb, sort="repos")["items"][0]["repos"] == 1
+    assert rq.explore_topics(xdb, sort="stars")["items"][0]["total_stars"] == 9000
+    assert [i["topic"] for i in rq.explore_topics(xdb, q="LANG")["items"]] == ["langchain"]
+    assert rq.explore_topics(xdb, q="LANG")["total_topics"] == 1
+    assert len(rq.explore_topics(xdb, limit=2)["items"]) == 2
+
+
+def test_explore_topics_focus(xdb):
+    res = rq.explore_topics(xdb, focus="AI", limit=1, q="zzz")
+    assert res["items"][0]["topic"] == "ai"  # the focus card is always present
+    assert res["related_topics"] == [{"topic": "langchain", "count": 1}, {"topic": "llm", "count": 1}]
+    assert res["language_breakdown"] == [{"language": "Python", "count": 1}]
+    none = rq.explore_topics(xdb, focus="nope")
+    assert none["related_topics"] == [] and none["language_breakdown"] == []
+
+
+def test_explore_languages(xdb):
+    res = rq.explore_languages(xdb)
+    assert (res["total_languages"], res["total_repos"]) == (3, 6)
+    assert res["total_gain_7d"] == 300 + 120 + 150
+    by = {i["language"]: i for i in res["items"]}
+    assert set(by) == {"Python", "Go", "Rust"}  # one display spelling per language
+    assert res["items"][0]["language"] == "Python"  # most repos first
+    py = by["Python"]
+    assert py["repos"] == 3 and py["total_stars"] == 12700 and py["gain_7d"] == 450
+    assert py["permissive_pct"] == 100 and py["active_pct"] == 100
+    assert py["top_repos"][0] == {"full_name": "acme/langchain-agent", "stars": 9000, "gain_7d": 300}
+    assert "python" not in py["top_topics"] and "langchain" in py["top_topics"]
+    assert rq.explore_languages(xdb, sort="gain_7d")["items"][0]["language"] == "Python"
+    assert rq.explore_languages(xdb, sort="stars")["items"][-1]["language"] == "Rust"
+    assert [i["language"] for i in rq.explore_languages(xdb, q="RU")["items"]] == ["Rust"]
+    hub = rq.explore_languages(xdb, focus="rust")
+    assert [i["language"] for i in hub["items"]] == ["Rust"] and hub["total_languages"] == 3
+    assert rq.explore_languages(xdb, focus="cobol")["items"] == []
+
+
+def test_explore_lists_and_detail(db_path):
+    from ossdex_core.store import rebuild_facts
+
+    c = sqlite3.connect(db_path)
+    c.executescript("""
+        INSERT INTO repo_lists VALUES (2, 4, 'Agents');
+        INSERT INTO repo_lists VALUES (3, 4, 'Agents');
+        INSERT INTO repo_lists VALUES (9, 4, 'Search');
+        INSERT INTO repo_lists VALUES (8, 4, 'Hidden');
+        INSERT INTO repo_lists VALUES (1, 4, NULL);
+        INSERT INTO repo_lists VALUES (2, 7, 'Gone list');
+        INSERT INTO repo_lists VALUES (2, 1, 'Not a list');
+    """)
+    c.commit()
+    results = []
+    for facts in (False, True):
+        if facts:
+            rebuild_facts(c)
+            c.commit()
+        db = ReadDb(db_path)
+        assert db.has_facts is facts
+        res = rq.explore_lists(db)
+        detail = rq.explore_list_detail(db, "ACME/rust-db")
+        results.append((res, detail))
+        db.close()
+    c.close()
+    assert results[0] == results[1]  # facts and raw agree
+    res, detail = results[0]
+    # list 7 is hidden (gone); acme/golang-api (1) has members only because of the 'Not a list' row
+    assert [i["full_name"] for i in res["items"]] == ["acme/rust-db", "acme/golang-api"]
+    assert res["total_lists"] == 2
+    card = res["items"][0]
+    assert card["curated_repos"] == 4  # the hidden member (8) is not counted
+    assert card["list_stars"] == 3000 and card["sections_count"] == 2
+    assert card["top_sections"] == [{"name": "Agents", "count": 2}, {"name": "Search", "count": 1}]
+    assert card["gain_7d"] == 300 + 150 + 120 and card["description"].startswith("Embedded")
+    assert card["sample_repos"][0]["full_name"] == "acme/langchain-agent"
+    assert detail["sections"] == card["top_sections"] and detail["full_name"] == "acme/rust-db"
+    got = {r["full_name"]: r["list_section"] for r in detail["repos"]}
+    assert got == {"acme/langchain-agent": "Agents", "acme/rag-kit": "Agents",
+                   "foo/vector-search": "Search", "acme/golang-api": None}
+    assert [r["stars"] for r in detail["repos"]] == sorted((r["stars"] for r in detail["repos"]),
+                                                           reverse=True)
+    assert "sparkline" in detail["repos"][0]
+    assert rq.explore_lists(ReadDb(db_path), q="embedded")["total_lists"] == 1
+    assert rq.explore_lists(ReadDb(db_path), q="nothing-here")["items"] == []
+    assert rq.explore_lists(ReadDb(db_path), sort="stars")["items"][0]["full_name"] == "acme/golang-api"
+    assert rq.explore_list_detail(ReadDb(db_path), "acme/rag-kit") is None
+    assert rq.explore_list_detail(ReadDb(db_path), "gone/deleted") is None
+
+
+def test_explore_without_enrichment_tables(db_path):
+    c = sqlite3.connect(db_path)
+    c.executescript("DROP TABLE repo_lists; DROP TABLE repo_papers; DROP TABLE papers;")
+    c.close()
+    db = ReadDb(db_path)
+    assert not db.has_enrich
+    assert rq.explore_lists(db) == {"total_lists": 0, "items": []}
+    assert rq.explore_list_detail(db, "acme/rust-db") is None
+    assert rq.explore_topics(db)["total_topics"] > 0 and rq.explore_languages(db)["total_languages"] == 3
+    db.close()

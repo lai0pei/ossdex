@@ -591,3 +591,46 @@ def test_discover_niches_api_contract(client):
     assert ok.status_code == 200 and isinstance(ok.json()["niches"], list)
     assert client.get("/api/discover/niches", params={"limit": 0}).status_code == 422
     assert client.get("/api/discover/niches", params={"limit": 17}).status_code == 422
+
+
+def test_explore_api_contract(client, db_path):
+    import sqlite3
+
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT INTO repo_lists(ghr_id, list_id, section) VALUES (2, 4, 'Agents')")
+    c.commit()
+    c.close()
+
+    topics = client.get("/api/explore/topics", params={"sort": "repos", "limit": 5}).json()
+    assert {"total_topics", "items"} <= set(topics) and len(topics["items"]) <= 5
+    assert "related_topics" not in topics
+    focused = client.get("/api/explore/topics", params={"focus": "llm"}).json()
+    assert focused["related_topics"] and focused["language_breakdown"]
+    assert client.get("/api/explore/topics", params={"sort": "bogus"}).status_code == 422
+    assert client.get("/api/explore/topics", params={"limit": 0}).status_code == 422
+
+    lists = client.get("/api/explore/lists").json()
+    assert [i["full_name"] for i in lists["items"]] == ["acme/rust-db"]
+    assert lists["total_lists"] == 1
+    assert client.get("/api/explore/lists", params={"sort": "pushed"}).status_code == 200
+    assert client.get("/api/explore/lists", params={"sort": "nope"}).status_code == 422
+    detail = client.get("/api/explore/lists/acme/rust-db").json()
+    assert detail["sections"] == [{"name": "Agents", "count": 1}]
+    assert detail["repos"][0]["full_name"] == "acme/langchain-agent"
+    assert detail["repos"][0]["list_section"] == "Agents"
+    assert client.get("/api/explore/lists/acme/rag-kit").status_code == 404
+    assert client.get("/api/explore/lists/no/such").status_code == 404
+
+    langs = client.get("/api/explore/languages").json()
+    assert set(langs) == {"total_languages", "total_repos", "total_gain_7d", "items"}
+    assert langs["total_languages"] == 3
+    one = client.get("/api/explore/languages", params={"focus": "go"}).json()
+    assert [i["language"] for i in one["items"]] == ["Go"]
+    assert client.get("/api/explore/languages", params={"sort": "x"}).status_code == 422
+
+
+def test_explore_warmup_fills_cache(client, tb):
+    tb.cache.snapshot()
+    client.app.state.warm_cache()
+    for path in ("/api/explore/topics", "/api/explore/lists", "/api/explore/languages"):
+        assert tb.cache.get(("api", path, ())) is not None

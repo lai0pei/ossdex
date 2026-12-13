@@ -6,7 +6,8 @@ export const MAX_WITHIN_LEN = 100;
 
 /** All list filters live in the URL so a view can be bookmarked. */
 export interface ListState {
-  view: "discover" | "list" | "trending";
+  view: "discover" | "topics" | "lists" | "languages" | "list" | "trending";
+  focus: string; // "" = directory home; a topic, owner/list or language when drilled into a hub
   tsince: TrendingSince;
   tkind: TrendingKind;
   theme: string;
@@ -62,6 +63,7 @@ function savedProfile(): DiscoverProfileId {
 
 export const DEFAULTS: ListState = {
   view: "discover",
+  focus: "",
   tsince: "daily",
   tkind: "repos",
   theme: "",
@@ -107,8 +109,9 @@ const LIST_PARAMS = [
   "created_after", "pushed_after", "pushed_before",
   "with_readme", "mentions_paper", "trended", "licensed_only", "min_gain", "gain_days",
 ] as const;
+export const EXPLORE_VIEWS: readonly ListState["view"][] = ["topics", "lists", "languages"];
 const DISCOVER_STAY_KEYS = new Set<keyof ListState>([
-  "repo", "theme", "seed", "view", "page", "profile", "dlanguages", "dpermissive", "dactive",
+  "focus", "repo", "theme", "seed", "view", "page", "profile", "dlanguages", "dpermissive", "dactive",
 ]);
 
 export function parse(search: string): ListState {
@@ -126,7 +129,9 @@ export function parse(search: string): ListState {
     } else if (k === "view") {
       if (p.has("view")) {
         const v = p.get("view");
-        s.view = v === "trending" ? "trending" : v === "list" ? "list" : "discover";
+        s.view = v === "trending" || v === "list" || v === "topics" || v === "lists" || v === "languages"
+          ? v
+          : "discover";
       } else {
         s.view = LIST_PARAMS.some((param) => p.has(param)) ? "list" : "discover";
       }
@@ -151,12 +156,13 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
     if (
       !withUi &&
-      (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed" ||
+      (k === "repo" || k === "focus" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed" ||
         k === "profile" || k === "dlanguages" || k === "dpermissive" || k === "dactive")
     ) {
       continue;
     }
     const v = s[k];
+    if (k === "focus" && !EXPLORE_VIEWS.includes(s.view)) continue;
     if (k === "profile") {
       if (v !== "all") p.set(k, v as string);
       continue;
@@ -180,14 +186,14 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
 
 export function useListState(): [ListState, (patch: Partial<ListState>, resetPage?: boolean) => void] {
   const [state, setState] = useState<ListState>(() => parse(window.location.search));
-  const prevNavRef = useRef({ view: state.view, theme: state.theme });
+  const prevNavRef = useRef({ view: state.view, theme: state.theme, focus: state.focus });
   const dirtyRef = useRef(false);
 
   useEffect(() => {
     const onPop = () => {
       dirtyRef.current = false;
       const next = parse(window.location.search);
-      prevNavRef.current = { view: next.view, theme: next.theme };
+      prevNavRef.current = { view: next.view, theme: next.theme, focus: next.focus };
       setState(next);
     };
     window.addEventListener("popstate", onPop);
@@ -196,12 +202,12 @@ export function useListState(): [ListState, (patch: Partial<ListState>, resetPag
 
   useEffect(() => {
     const prevNav = prevNavRef.current;
-    prevNavRef.current = { view: state.view, theme: state.theme };
+    prevNavRef.current = { view: state.view, theme: state.theme, focus: state.focus };
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     const qs = serialize(state, true).toString();
     const url = qs ? `?${qs}` : window.location.pathname;
-    if (state.view !== prevNav.view || state.theme !== prevNav.theme) {
+    if (state.view !== prevNav.view || state.theme !== prevNav.theme || state.focus !== prevNav.focus) {
       window.history.pushState(null, "", url);
     } else {
       window.history.replaceState(null, "", url);

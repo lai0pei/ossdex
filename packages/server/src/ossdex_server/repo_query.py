@@ -8,9 +8,11 @@ it is NULL until the collector has run for that long.
 
 from __future__ import annotations
 
+import heapq
 import json
 import random
 import statistics
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
@@ -1439,3 +1441,243 @@ def discover_niches(
         })
     niches.sort(key=lambda n: (-n["gain_7d"], -n["repos"], n["topic"]))
     return {"niches": niches[:limit]}
+
+
+# ---- explore pages: topics, curated lists, languages ----
+EXPLORE_ACTIVE_DAYS = 90  # "active" = pushed to within this many days of the newest snapshot
+EXPLORE_DETAIL_REPOS = 500  # a list detail hydrates at most this many repos (the most starred)
+OTHER_SECTION = "Other"
+
+
+def _explore_data(db: ReadDb) -> dict:
+    """Per-database-version aggregates behind the explore pages: every visible repo's narrow facts,
+    plus per-topic, per-language and per-list roll-ups. Built from `repo_facts` when it is ready,
+    else from `repos` (old databases); `repo_lists` only when the enrichment tables exist."""
+    version = db.data_version()
+    with db._gain_lock:
+        cached = getattr(db, "_explore_cache", None)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+    data = _build_explore(db)
+    if db.data_version() == version:
+        with db._gain_lock:
+            db._explore_cache = (version, data)
+    return data
+
+
+def _build_explore(db: ReadDb) -> dict:
+    if db.has_facts:
+        sql = "SELECT ghr_id, full_name, stars, language, topics, pushed_at, license FROM repo_facts"
+    else:
+        sql = ("SELECT ghr_id, full_name, stars, lower(language), topics, pushed_at, license "
+               f"FROM repos WHERE {VISIBLE}")
+    day = db.latest_day()
+    anchor = date.fromisoformat(day) if day else date.today()
+    cutoff = (anchor - timedelta(days=EXPLORE_ACTIVE_DAYS)).isoformat()
+    snap = gain_snapshot(db, 7)
+    gains = snap.gains if snap else {}
+    # id -> (name, stars, language (lowercase), topics, active, permissive, gain_7d)
+    rows: dict[int, tuple] = {}
+    for gid, name, stars, lang, topics, pushed, lic in db.query(sql):
+        rows[gid] = (
+            name, stars or 0, lang or None,
+            tuple(sorted({t.lower() for t in _topics(topics) if t})),
+            bool(pushed) and pushed[:10] >= cutoff, license_kind(lic) == "permissive",
+            gains.get(gid, 0),
+        )
+    # canonical display casing: the most frequent spelling per lowercase language
+    spellings: dict[str, Counter] = {}
+    for lang, n in db.query(
+        f"SELECT language, COUNT(*) FROM repos WHERE {VISIBLE} AND language IS NOT NULL "
+        "AND language <> '' GROUP BY language"
+    ):
+        spellings.setdefault(lang.lower(), Counter())[lang] += n
+    display = {k: min(c, key=lambda s: (-c[s], s.isupper(), s)) for k, c in spellings.items()}
+
+    def top_repos(ids, n):
+        best = heapq.nlargest(n, ids, key=lambda g: (rows[g][6], rows[g][1], -g))
+        return [{"full_name": rows[g][0], "stars": rows[g][1], "gain_7d": rows[g][6]} for g in best]
+
+    def rollup(ids: list[int]) -> dict:
+        n = len(ids)
+        return {
+            "repos": n, "total_stars": sum(rows[g][1] for g in ids),
+            "gain_7d": sum(rows[g][6] for g in ids),
+            "active_pct": round(100 * sum(rows[g][4] for g in ids) / n) if n else 0,
+            "permissive_pct": round(100 * sum(rows[g][5] for g in ids) / n) if n else 0,
+        }
+
+    def dominant(ids) -> str | None:
+        c = Counter(rows[g][2] for g in ids if rows[g][2])
+        if not c:
+            return None
+        best = min(c, key=lambda k: (-c[k], k))
+        return display.get(best, best)
+
+    by_topic: dict[str, list[int]] = {}
+    by_lang: dict[str, list[int]] = {}
+    for gid, r in rows.items():
+        for t in r[3]:
+            by_topic.setdefault(t, []).append(gid)
+        if r[2]:
+            by_lang.setdefault(r[2], []).append(gid)
+
+    topic_cards = []
+    for topic, ids in by_topic.items():
+        roll = rollup(ids)
+        topic_cards.append({
+            "topic": topic, "repos": roll["repos"], "total_stars": roll["total_stars"],
+            "gain_7d": roll["gain_7d"], "active_pct": roll["active_pct"],
+            "top_language": dominant(ids), "top_repos": top_repos(ids, 3),
+        })
+
+    lang_cards = []
+    for lang, ids in by_lang.items():
+        roll = rollup(ids)
+        topics = Counter(t for g in ids for t in rows[g][3] if t != lang)
+        lang_cards.append({
+            "language": display.get(lang, lang), **roll,
+            "top_topics": [t for t, _ in sorted(topics.items(), key=lambda kv: (-kv[1], kv[0]))[:5]],
+            "top_repos": top_repos(ids, 3),
+        })
+
+    lists = _build_lists(db, rows, top_repos, rollup) if db.has_enrich else {}
+    return {"rows": rows, "display": display, "by_topic": by_topic, "by_lang": by_lang,
+            "topic_cards": topic_cards, "lang_cards": lang_cards, "lists": lists,
+            "top_repos": top_repos, "rollup": rollup}
+
+
+def _build_lists(db: ReadDb, rows: dict, top_repos, rollup) -> dict[str, dict]:
+    """Directory card + member sections per visible Awesome list, keyed by lowercase full_name."""
+    members: dict[int, list[tuple[int, str | None]]] = {}
+    for list_id, gid, section in db.query("SELECT list_id, ghr_id, section FROM repo_lists"):
+        if gid in rows:
+            members.setdefault(list_id, []).append((gid, (section or "").strip() or None))
+    ids = list(members)
+    meta: dict[int, tuple] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in db.query(
+            "SELECT ghr_id, full_name, description, stars, pushed_at, url FROM repos "
+            f"WHERE {VISIBLE} AND ghr_id IN ({','.join('?' * len(part))})", part,
+        ):
+            meta[r[0]] = tuple(r)
+    out: dict[str, dict] = {}
+    for list_id, mem in members.items():
+        if list_id not in meta:
+            continue
+        _, name, desc, stars, pushed, url = meta[list_id]
+        gids = [g for g, _ in mem]
+        sections = Counter(s for _, s in mem if s)
+        ordered = [{"name": n, "count": c}
+                   for n, c in sorted(sections.items(), key=lambda kv: (-kv[1], kv[0]))]
+        roll = rollup(gids)
+        best = heapq.nlargest(4, gids, key=lambda g: (rows[g][1], -g))
+        out[name.lower()] = {
+            "card": {
+                "full_name": name, "description": desc, "list_stars": stars or 0,
+                "pushed_at": pushed, "curated_repos": len(gids), "sections_count": len(ordered),
+                "gain_7d": roll["gain_7d"], "active_pct": roll["active_pct"],
+                "top_sections": ordered[:4],
+                "sample_repos": [{"full_name": rows[g][0], "stars": rows[g][1]} for g in best],
+            },
+            "url": url, "sections": ordered, "members": mem,
+        }
+    return out
+
+
+def explore_topics(db: ReadDb, *, q: str = "", sort: str = "gain_7d", limit: int = 60,
+                   focus: str | None = None) -> dict:
+    """Topic directory: one card per topic over visible repos. With `focus`, also the co-occurring
+    topics and language mix of that topic (its card is always among the items)."""
+    d = _explore_data(db)
+    needle = q.strip().lower()
+    cards = [c for c in d["topic_cards"] if needle in c["topic"]] if needle else d["topic_cards"]
+    keys = {
+        "gain_7d": lambda c: (-c["gain_7d"], -c["repos"], c["topic"]),
+        "repos": lambda c: (-c["repos"], -c["total_stars"], c["topic"]),
+        "stars": lambda c: (-c["total_stars"], c["topic"]),
+    }
+    cards = sorted(cards, key=keys.get(sort, keys["gain_7d"]))
+    items = cards[:max(limit, 0)]
+    out: dict = {"total_topics": len(cards), "items": items}
+    topic = (focus or "").strip().lower()
+    if topic:
+        members = d["by_topic"].get(topic, [])
+        if members and not any(c["topic"] == topic for c in items):
+            out["items"] = [next(c for c in d["topic_cards"] if c["topic"] == topic), *items]
+        rows = d["rows"]
+        related = Counter(t for g in members for t in rows[g][3] if t != topic)
+        out["related_topics"] = [{"topic": t, "count": n} for t, n in
+                                 sorted(related.items(), key=lambda kv: (-kv[1], kv[0]))[:12]]
+        langs = Counter(d["display"].get(rows[g][2], rows[g][2]) for g in members if rows[g][2])
+        out["language_breakdown"] = [{"language": k, "count": n} for k, n in
+                                     sorted(langs.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return out
+
+
+def explore_lists(db: ReadDb, *, q: str = "", sort: str = "repos", limit: int = 60) -> dict:
+    """Awesome-list directory: one card per list that has visible curated repos."""
+    needle = q.strip().lower()
+    cards = [v["card"] for v in _explore_data(db)["lists"].values()
+             if not needle or needle in v["card"]["full_name"].lower()
+             or needle in (v["card"]["description"] or "").lower()]
+    keys = {
+        "repos": lambda c: (-c["curated_repos"], -c["list_stars"], c["full_name"]),
+        "stars": lambda c: (-c["list_stars"], c["full_name"]),
+        "gain_7d": lambda c: (-c["gain_7d"], -c["curated_repos"], c["full_name"]),
+    }
+    if sort == "pushed":
+        cards = sorted(cards, key=lambda c: c["full_name"])
+        cards.sort(key=lambda c: c["pushed_at"] or "", reverse=True)
+    else:
+        cards = sorted(cards, key=keys.get(sort, keys["repos"]))
+    return {"total_lists": len(cards), "items": cards[:max(limit, 0)]}
+
+
+def explore_list_detail(db: ReadDb, full_name: str) -> dict | None:
+    """One Awesome list: its card, chapters (`sections`) and its most starred curated repos, each
+    with `list_section`. `None` when `full_name` is not a (visible) list."""
+    entry = _explore_data(db)["lists"].get(full_name.strip().lower())
+    if entry is None:
+        return None
+    rows = _explore_data(db)["rows"]
+    mem = sorted(entry["members"], key=lambda m: (-rows[m[0]][1], m[0]))[:EXPLORE_DETAIL_REPOS]
+    section_of = dict(mem)
+    dtos = enrich_dtos(db, dtos_for_ids(db, [g for g, _ in mem]))
+    for dto in dtos:
+        dto["list_section"] = section_of.get(dto["ghr_id"])
+    return {**entry["card"], "url": entry["url"], "sections": entry["sections"], "repos": dtos}
+
+
+def explore_languages(db: ReadDb, *, q: str = "", sort: str = "repos",
+                      focus: str | None = None) -> dict:
+    """Language directory over visible repos. With `focus`, only that language's card, with more
+    top topics and repos for a hub page. Totals always cover every language."""
+    d = _explore_data(db)
+    all_cards = d["lang_cards"]
+    out_totals = {
+        "total_languages": len(all_cards),
+        "total_repos": sum(c["repos"] for c in all_cards),
+        "total_gain_7d": sum(c["gain_7d"] for c in all_cards),
+    }
+    lang = (focus or "").strip().lower()
+    if lang:
+        cards = [c for c in all_cards if c["language"].lower() == lang]
+        if cards:
+            ids = d["by_lang"][lang]
+            rows = d["rows"]
+            topics = Counter(t for g in ids for t in rows[g][3] if t != lang)
+            cards = [{**cards[0],
+                      "top_topics": [t for t, _ in
+                                     sorted(topics.items(), key=lambda kv: (-kv[1], kv[0]))[:20]],
+                      "top_repos": d["top_repos"](ids, 12)}]
+        return {**out_totals, "items": cards}
+    needle = q.strip().lower()
+    cards = [c for c in all_cards if needle in c["language"].lower()] if needle else all_cards
+    keys = {
+        "repos": lambda c: (-c["repos"], -c["total_stars"], c["language"]),
+        "gain_7d": lambda c: (-c["gain_7d"], -c["repos"], c["language"]),
+        "stars": lambda c: (-c["total_stars"], c["language"]),
+    }
+    return {**out_totals, "items": sorted(cards, key=keys.get(sort, keys["repos"]))}

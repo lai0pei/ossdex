@@ -179,3 +179,67 @@ export interface DiscoverNiche {
   median_gain: number;
   top_repo: string | null;
 }
+
+export interface ExploreTopRepo {
+  full_name: string;
+  stars: number | null;
+  gain_7d?: number | null;
+}
+
+export interface ExploreTopicCard {
+  topic: string;
+  repos: number;
+  total_stars: number;
+  gain_7d: number;
+  active_pct: number;
+  top_language: string | null;
+  top_repos: ExploreTopRepo[];
+}
+
+export interface ExploreTopicsResponse {
+  total_topics: number;
+  items: ExploreTopicCard[];
+  related_topics?: { topic: string; count: number }[];
+  language_breakdown?: { language: string; count: number }[];
+}
+
+export interface ExploreListCard {
+  full_name: string;
+  description: string | null;
+  list_stars: number | null;
+  pushed_at: string | null;
+  curated_repos: number;
+  sections_count: number;
+  gain_7d: number;
+  active_pct: number;
+  top_sections: { name: string; count: number }[];
+  sample_repos: { full_name: string; stars: number | null }[];
+}
+
+export interface ExploreListsResponse {
+  items: ExploreListCard[];
+}
+
+export interface ExploreListDetail extends Partial<ExploreListCard> {
+  full_name: string;
+  sections: { name: string; count: number }[];
+  repos: (Repo & { list_section?: string | null })[];
+}
+
+export interface ExploreLanguageCard {
+  language: string;
+  repos: number;
+  total_stars: number;
+  gain_7d: number;
+  active_pct: number;
+  permissive_pct: number;
+  top_topics: string[];
+  top_repos: ExploreTopRepo[];
+}
+
+export interface ExploreLanguagesResponse {
+  total_languages: number;
+  total_repos: number;
+  total_gain_7d: number;
+  items: ExploreLanguageCard[];
+}

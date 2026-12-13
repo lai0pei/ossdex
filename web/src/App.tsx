@@ -17,6 +17,9 @@ import DiscoverView from "./DiscoverView";
 import RepoList from "./RepoList";
 import GuideModal from "./GuideModal";
 import TrendingView from "./TrendingView";
+import TopicsView from "./TopicsView";
+import ListsView from "./ListsView";
+import LanguagesView from "./LanguagesView";
 import { DEFAULTS, MAX_WITHIN, MAX_WITHIN_LEN, serialize, useListState, type ListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
@@ -126,12 +129,13 @@ export default function App() {
 
   const inTrending = state.view === "trending";
   const inDiscover = state.view === "discover";
+  const inExplore = state.view === "topics" || state.view === "lists" || state.view === "languages";
   const api = serialize(state, false);
   const listParams = new URLSearchParams(api);
   listParams.set("page", String(state.page));
   listParams.set("page_size", String(PAGE_SIZE));
-  const facetParams = inDiscover ? new URLSearchParams() : new URLSearchParams(api);
-  if (!inDiscover) {
+  const facetParams = inDiscover || inExplore ? new URLSearchParams() : new URLSearchParams(api);
+  if (!inDiscover && !inExplore) {
     facetParams.delete("q");
     facetParams.delete("within");
     facetParams.delete("readme");
@@ -146,14 +150,14 @@ export default function App() {
     const t = setTimeout(() => setDebouncedFacetKey(facetKey), 250);
     return () => clearTimeout(t);
   }, [facetKey, debouncedFacetKey]);
-  const effectiveFacetKey = inDiscover ? "" : debouncedFacetKey;
+  const effectiveFacetKey = inDiscover || inExplore ? "" : debouncedFacetKey;
 
   const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000 });
   const repos = useQuery({
     queryKey: ["repos", listKey],
     queryFn: ({ signal }) => fetchRepos(listParams, signal),
     placeholderData: keepPreviousData,
-    enabled: !inTrending && !inDiscover,
+    enabled: !inTrending && !inDiscover && !inExplore,
   });
   const facets = useQuery({
     queryKey: ["facets", effectiveFacetKey],
@@ -179,7 +183,7 @@ export default function App() {
     try { localStorage.removeItem("ossdex.recentRepos"); } catch { /* ignore */ }
   }, []);
   const searchBusy = useDelayedFlag(
-    !inTrending && !inDiscover && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
+    !inTrending && !inDiscover && !inExplore && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
     250,
   );
   const toggleReadme = () => {
@@ -332,22 +336,22 @@ export default function App() {
             onChange={update}
             unlicensedKept={st ? !st.require_license : false}
             savedRepos={savedRepos}
-            resultCount={!inTrending && !inDiscover ? repos.data?.total : undefined}
+            resultCount={!inTrending && !inDiscover && !inExplore ? repos.data?.total : undefined}
           />
 
           <div className="topbar-actions">
-            {(st || (!inTrending && !inDiscover && repos.data?.total !== undefined)) && (
+            {(st || (!inTrending && !inDiscover && !inExplore && repos.data?.total !== undefined)) && (
               <div
                 className="status-pill muted small font-mono"
                 title={
-                  !inTrending && !inDiscover && repos.data?.total !== undefined && st
+                  !inTrending && !inDiscover && !inExplore && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} matching repositories out of ${st.repos.toLocaleString()} total in database.${st.as_of ? ` Fresh as of ${st.as_of}` : ""}`
                     : `Database has ${(st?.repos ?? repos.data?.total)?.toLocaleString()} repositories.`
                 }
               >
                 <span className="status-dot online" />
                 <span>
-                  {!inTrending && !inDiscover && repos.data?.total !== undefined && st
+                  {!inTrending && !inDiscover && !inExplore && repos.data?.total !== undefined && st
                     ? `${repos.data.total.toLocaleString()} / ${st.repos.toLocaleString()} repos`
                     : `${(st?.repos ?? repos.data?.total)?.toLocaleString()} repos`}
                 </span>
@@ -382,6 +386,31 @@ export default function App() {
               <TrendingView
                 state={state}
                 onChange={update}
+                onOpenRepo={openRepo}
+                savedRepos={savedRepos}
+                onToggleSave={toggleSaved}
+              />
+            ) : state.view === "topics" ? (
+              <TopicsView
+                state={state}
+                onChange={update}
+                onOpenRepo={openRepo}
+                savedRepos={savedRepos}
+                onToggleSaved={toggleSaved}
+              />
+            ) : state.view === "lists" ? (
+              <ListsView
+                state={state}
+                onChange={update}
+                onOpenRepo={openRepo}
+                savedRepos={savedRepos}
+                onToggleSaved={toggleSaved}
+              />
+            ) : state.view === "languages" ? (
+              <LanguagesView
+                state={state}
+                onChange={update}
+                onOpenRepo={openRepo}
                 savedRepos={savedRepos}
                 onToggleSaved={toggleSaved}
               />

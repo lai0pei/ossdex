@@ -694,7 +694,7 @@ function PersonalShelf({
   );
 }
 
-function SimilarSheet({
+export function SimilarSheet({
   repo,
   selectedLower,
   isSaved,

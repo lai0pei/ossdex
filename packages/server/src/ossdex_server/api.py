@@ -140,6 +140,16 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                 with db.budget(lane="api"):
                     payload = fn()
                 cache.put_api_json(path, qs, payload, version)
+            for path, fn in (
+                ("/api/explore/topics", lambda: rq.explore_topics(db)),
+                ("/api/explore/lists", lambda: rq.explore_lists(db)),
+                ("/api/explore/languages", lambda: rq.explore_languages(db)),
+            ):
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                with db.budget(lane="api"):
+                    payload = fn()
+                cache.put_api_json(path, "", payload, version)
             for t in rq.DISCOVER_THEMES:
                 if stopped.is_set() or db.data_version() != version:
                     return
@@ -302,6 +312,38 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
             # Cold gain cache: the client refetches soon, so this reply must not be cached.
             return JSONResponse(res, headers={"Cache-Control": "no-store"})
         return res
+
+    @get("/api/explore/topics")
+    def explore_topics(
+        q: Annotated[str, Query(max_length=100)] = "",
+        sort: Literal["gain_7d", "repos", "stars"] = "gain_7d",
+        limit: int = Query(60, ge=1, le=200),
+        focus: Annotated[str | None, Query(max_length=100)] = None,
+    ) -> dict:
+        return rq.explore_topics(db, q=q, sort=sort, limit=limit, focus=focus)
+
+    @get("/api/explore/lists")
+    def explore_lists(
+        q: Annotated[str, Query(max_length=100)] = "",
+        sort: Literal["repos", "stars", "gain_7d", "pushed"] = "repos",
+        limit: int = Query(60, ge=1, le=200),
+    ) -> dict:
+        return rq.explore_lists(db, q=q, sort=sort, limit=limit)
+
+    @get("/api/explore/lists/{owner}/{name}")
+    def explore_list_detail(owner: str, name: str) -> dict:
+        d = rq.explore_list_detail(db, f"{owner}/{name}")
+        if d is None:
+            raise HTTPException(404, f"{owner}/{name} is not an Awesome list")
+        return d
+
+    @get("/api/explore/languages")
+    def explore_languages(
+        q: Annotated[str, Query(max_length=100)] = "",
+        sort: Literal["repos", "gain_7d", "stars"] = "repos",
+        focus: Annotated[str | None, Query(max_length=100)] = None,
+    ) -> dict:
+        return rq.explore_languages(db, q=q, sort=sort, focus=focus)
 
     @get("/api/repos/{owner}/{name}")
     def repo(owner: str, name: str) -> dict:
