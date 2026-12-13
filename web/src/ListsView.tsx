@@ -4,9 +4,10 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { agoWithDate } from "./ago";
 import { fetchExploreListDetail, fetchExploreLists } from "./api";
 import { SimilarSheet } from "./DiscoverView";
-import { IconAward, IconChevronLeft, IconGitHub, IconSearch, IconTable } from "./icons";
+import { IconAward, IconChevronLeft, IconChevronRight, IconGitHub, IconHash, IconSearch, IconStar } from "./icons";
+import CollectionTools from "./paper/CollectionTools";
 import { PosterCard, PosterSkeleton } from "./PosterCard";
-import { fmtStars, OwnerAvatar } from "./RepoList";
+import { fmtStars } from "./RepoList";
 import type { ListState } from "./state";
 import type { ExploreListCard, Repo } from "./types";
 
@@ -43,54 +44,26 @@ function useDebounced<T>(value: T, ms = 300): T {
 }
 
 function ListCard({ card, onFocus }: { card: ExploreListCard; onFocus: (n: string) => void }) {
-  const owner = card.full_name.split("/")[0] || "";
+  const blurb = card.description || card.top_sections.slice(0, 3).map((x) => x.name).join(" · ");
   return (
-    <div
-      className="explore-card explore-card--list"
-      role="button"
-      tabIndex={0}
-      onClick={() => onFocus(card.full_name)}
-      onKeyDown={(e) => {
-        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-          e.preventDefault();
-          onFocus(card.full_name);
-        }
-      }}
-    >
-      <div className="explore-card-head">
-        <OwnerAvatar owner={owner} size={32} />
-        <span className="explore-card-title">{card.full_name}</span>
-        <a
-          href={`https://github.com/${card.full_name}`}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`${card.full_name} on GitHub`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <IconGitHub size={14} />
-        </a>
+    <article className="directory-card">
+      <div className="directory-bar">
+        <strong>
+          {card.sections_count} {card.sections_count === 1 ? "chapter" : "chapters"} · {card.curated_repos.toLocaleString()} indexed
+        </strong>
+        <IconChevronRight size={15} />
       </div>
-      {card.description && <p className="explore-card-desc">{card.description}</p>}
-      <div className="explore-card-meta">
-        {card.list_stars != null && <span>★ {fmtStars(card.list_stars)}</span>}
-        <span>{card.curated_repos.toLocaleString()} indexed repos</span>
-        <span>{card.sections_count} chapters</span>
-        <span>{Math.round(card.active_pct)}% active</span>
-        {card.gain_7d > 0 && <span className="explore-gain">+{fmtStars(card.gain_7d)} 7d</span>}
+      <h2>
+        <button type="button" onClick={() => onFocus(card.full_name)}>{card.full_name}</button>
+      </h2>
+      <p>{blurb}</p>
+      <div className="directory-bar">
+        <span title={card.list_stars != null ? `${card.list_stars.toLocaleString()} stars` : undefined}>
+          <IconStar size={15} />{card.list_stars != null ? fmtStars(card.list_stars) : "—"}
+        </span>
+        <span className="directory-gain">{card.gain_7d > 0 && "+"}{fmtStars(card.gain_7d)} / 7d</span>
       </div>
-      {card.top_sections.length > 0 && (
-        <div className="explore-chips">
-          {card.top_sections.slice(0, 4).map((s) => (
-            <span key={s.name} className="explore-chip">{s.name}<small>{s.count}</small></span>
-          ))}
-        </div>
-      )}
-      <div className="explore-avatars">
-        {card.sample_repos.slice(0, 5).map((r) => (
-          <OwnerAvatar key={r.full_name} owner={r.full_name.split("/")[0] || ""} size={22} />
-        ))}
-      </div>
-    </div>
+    </article>
   );
 }
 
@@ -106,41 +79,42 @@ function Directory({ onChange }: Props) {
   });
   const items = query.data ?? [];
   return (
-    <div className="explore">
-      <header className="explore-hero explore-hero--list">
+    <div className="paper-chapter">
+      <header className="chapter-head">
         <h1><IconAward size={18} /> Curated lists</h1>
         <p>
           Awesome lists are hand-curated by the community. ossdex indexes the repos they link to,
           so you can read each list by chapter with live stars and growth.
         </p>
-        <div className="explore-hero-row">
-          <label className="explore-search">
-            <IconSearch size={14} />
-            <input
-              type="search"
-              placeholder="Search lists"
-              aria-label="Search lists"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <div className="explore-seg" role="group" aria-label="Sort lists">
-            {SORTS.map(([v, label]) => (
-              <button type="button" key={v} aria-pressed={sort === v} onClick={() => setSort(v)}>{label}</button>
-            ))}
-          </div>
-        </div>
       </header>
+      <div className="chapter-tools">
+        <label className="chapter-search">
+          <IconSearch size={16} />
+          <input
+            type="search"
+            placeholder="Search lists"
+            aria-label="Search lists"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <div className="chapter-switch" role="group" aria-label="Sort lists">
+          {SORTS.map(([v, label]) => (
+            <button type="button" key={v} aria-pressed={sort === v} onClick={() => setSort(v)}>{label}</button>
+          ))}
+        </div>
+      </div>
+      {items.length > 0 && <div className="chapter-count" role="status">{items.length} lists</div>}
       {query.error && !query.data ? (
         <div className="error-banner" role="alert">Could not load lists: {query.error.message}</div>
       ) : query.isLoading ? (
-        <div className="explore-grid" aria-busy="true">
+        <div className="directory-grid" aria-busy="true">
           {Array.from({ length: 9 }, (_, i) => <div key={i} className="explore-skeleton" />)}
         </div>
       ) : items.length === 0 ? (
         <div className="explore-empty">No lists match.</div>
       ) : (
-        <div className="explore-grid">
+        <div className="directory-grid">
           {items.map((c) => <ListCard key={c.full_name} card={c} onFocus={(n) => onChange({ focus: n }, false)} />)}
         </div>
       )}
@@ -183,71 +157,64 @@ function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Prop
     return rows;
   }, [d, section, needle, sort]);
 
-  const owner = name.split("/")[0] || "";
   const total = d?.repos.length ?? 0;
 
   return (
-    <div className="explore">
+    <div className="explore topic-hub">
       <header className="explore-hero explore-hero--list">
-        <button type="button" className="btn explore-back" onClick={() => onChange({ focus: "" }, false)}>
+        <button type="button" className="chapter-back" onClick={() => onChange({ focus: "" }, false)}>
           <IconChevronLeft size={13} /> All lists
         </button>
         <div className="explore-hero-row">
-          <OwnerAvatar owner={owner} size={40} />
-          <h1>{name}</h1>
-          <a className="btn" href={`https://github.com/${name}`} target="_blank" rel="noreferrer">
+          <h1><IconHash size={18} /> {name}</h1>
+          <a className="chapter-back" href={`https://github.com/${name}`} target="_blank" rel="noreferrer">
             <IconGitHub size={13} /> GitHub
           </a>
           <span className="explore-spacer" />
           <button
             type="button"
-            className="btn"
+            className="chapter-cta"
             onClick={() => onChange({ view: "list", in_lists: [name], focus: "" })}
           >
-            <IconTable size={13} /> Filter in Table →
+            Filter in table <IconChevronRight size={15} />
           </button>
         </div>
         {d?.description && <p>{d.description}</p>}
-        <div className="explore-stats">
-          {d?.list_stars != null && <span><b>★ {fmtStars(d.list_stars)}</b>list stars</span>}
-          <span><b>{total.toLocaleString()}</b>indexed repos</span>
-          <span><b>{d?.sections.length ?? 0}</b>chapters</span>
-          {d?.pushed_at && <span><b>{agoWithDate(d.pushed_at)}</b>updated</span>}
+        <div className="chapter-metrics">
+          {d?.list_stars != null && <span><b>{fmtStars(d.list_stars)}</b>List stars</span>}
+          <span><b>{total.toLocaleString()}</b>Indexed repos</span>
+          <span><b>{d?.sections.length ?? 0}</b>Chapters</span>
+          {d?.pushed_at && <span><b>{agoWithDate(d.pushed_at)}</b>Updated</span>}
         </div>
-        <div className="explore-hero-row">
-          <label className="explore-search">
-            <IconSearch size={14} />
-            <input
-              type="search"
-              placeholder="Search within this list"
-              aria-label="Search within list"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <div className="explore-seg" role="group" aria-label="Sort repos">
+        <CollectionTools search={search} onSearch={setSearch} total={d ? shown.length : undefined}>
+          <div className="chapter-switch" role="group" aria-label="Sort repos">
             {IN_SORTS.map(([v, label]) => (
               <button type="button" key={v} aria-pressed={sort === v} onClick={() => setSort(v)}>{label}</button>
             ))}
           </div>
-        </div>
+        </CollectionTools>
       </header>
       {d && d.sections.length > 0 && (
         <nav className="explore-rail" aria-label="Chapters">
-          <button type="button" className="explore-chip" aria-pressed={section === null} onClick={() => setSection(null)}>
-            All<small>{total}</small>
-          </button>
-          {d.sections.map((s) => (
-            <button
-              type="button"
-              key={s.name}
-              className="explore-chip"
-              aria-pressed={section === s.name}
-              onClick={() => setSection(s.name)}
-            >
-              {s.name}<small>{s.count}</small>
-            </button>
-          ))}
+          <ul>
+            <li>
+              <button type="button" className="explore-chip" aria-pressed={section === null} onClick={() => setSection(null)}>
+                All<small>{total}</small>
+              </button>
+            </li>
+            {d.sections.map((s) => (
+              <li key={s.name}>
+                <button
+                  type="button"
+                  className="explore-chip"
+                  aria-pressed={section === s.name}
+                  onClick={() => setSection(s.name)}
+                >
+                  {s.name}<small>{s.count}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
         </nav>
       )}
       {query.error ? (

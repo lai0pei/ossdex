@@ -3,9 +3,8 @@ import type { Repo } from "./types";
 import { agoWithDate } from "./ago";
 import {
   IconAward,
-  IconBrain,
+  IconBookOpen,
   IconCandles,
-  IconChat,
   IconCoin,
   IconCompass,
   IconDatabase,
@@ -14,13 +13,11 @@ import {
   IconFlame,
   IconFlask,
   IconGem,
-  IconGraduationCap,
   IconLayers,
   IconLayout,
   IconLock,
-  IconRobot,
+  IconSparkles,
   IconScale,
-  IconServer,
   IconShieldCheck,
   IconSprout,
   IconTerminal,
@@ -102,41 +99,30 @@ export function activityOf(pushed_at: string | null, now = Date.now()): Activity
   return "stale";
 }
 
-export interface ThemeVisual {
-  Icon: ComponentType<{ size?: number }>;
-  accent: string;
-}
-
-const THEME_VISUALS: Record<string, ThemeVisual> = {
-  open: { Icon: IconDoorOpen, accent: "#0ea5e9" },
-  alternatives: { Icon: IconServer, accent: "#14b8a6" },
-  llm: { Icon: IconChat, accent: "#8b5cf6" },
-  agents: { Icon: IconRobot, accent: "#6366f1" },
-  money: { Icon: IconCoin, accent: "#16a34a" },
-  finance: { Icon: IconCandles, accent: "#ca8a04" },
-  ml: { Icon: IconBrain, accent: "#ec4899" },
-  devtools: { Icon: IconTerminal, accent: "#64748b" },
-  security: { Icon: IconLock, accent: "#dc2626" },
-  gems: { Icon: IconGem, accent: "#06b6d4" },
-  new: { Icon: IconSprout, accent: "#22c55e" },
-  random: { Icon: IconDice, accent: "#f97316" },
-  rising: { Icon: IconTrendingUp, accent: "#f43f5e" },
-  starters: { Icon: IconLayers, accent: "#0d9488" },
-  papers: { Icon: IconFlask, accent: "#a855f7" },
-  infra: { Icon: IconDatabase, accent: "#3b82f6" },
-  frontend: { Icon: IconLayout, accent: "#d946ef" },
-  curated: { Icon: IconAward, accent: "#eab308" },
-  learning: { Icon: IconGraduationCap, accent: "#10b981" },
+const THEME_ICONS: Record<string, ComponentType<{ size?: number }>> = {
+  open: IconDoorOpen,
+  alternatives: IconLayers,
+  llm: IconSparkles,
+  agents: IconSparkles,
+  money: IconCoin,
+  finance: IconCandles,
+  ml: IconSparkles,
+  devtools: IconTerminal,
+  security: IconLock,
+  gems: IconGem,
+  new: IconSprout,
+  random: IconDice,
+  rising: IconTrendingUp,
+  starters: IconLayers,
+  papers: IconFlask,
+  infra: IconDatabase,
+  frontend: IconLayout,
+  curated: IconBookOpen,
+  learning: IconBookOpen,
 };
 
-const DEFAULT_THEME_VISUAL: ThemeVisual = {
-  Icon: IconCompass,
-  accent: "var(--accent)",
-};
-
-/** Returns the icon component and accent color for a discover theme key. */
-export function themeVisual(key: string): ThemeVisual {
-  return THEME_VISUALS[key] ?? DEFAULT_THEME_VISUAL;
+export function themeIcon(key: string) {
+  return THEME_ICONS[key] ?? IconCompass;
 }
 
 /** Displays a permissive or copyleft license icon mark. */

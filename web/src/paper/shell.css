@@ -1,0 +1,203 @@
+/* Sticky content below the header shares its row heights and double rule. */
+.app {
+  --bar-main: 66px;
+  --bar-nav: 0px;
+  --topbar-height: calc(var(--bar-main) + var(--bar-nav) + 3px);
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  padding-inline: 28px;
+  background: var(--panel);
+  border-bottom: 3px double var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.topbar-row-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "brand navigation actions";
+  grid-template-rows: var(--bar-main);
+  column-gap: clamp(16px, 2vw, 32px);
+  align-items: center;
+}
+.topbar-filters {
+  grid-area: navigation;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-block: 4px;
+}
+.topbar-filters::-webkit-scrollbar {
+  display: none;
+}
+.topbar-filters .filter-pill {
+  flex: none;
+  min-height: 36px;
+  gap: 6px;
+  padding: 6px 10px;
+  border-color: transparent;
+  border-radius: var(--paper-radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+.topbar-filters .filter-pill svg:first-child,
+.topbar-filters .filter-pill.active svg:first-child {
+  color: currentColor;
+}
+.topbar-filters .filter-pill:hover {
+  border-color: var(--line);
+  color: var(--accent);
+}
+.topbar-filters .filter-pill.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.topbar-filters .pill-badge {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  min-width: 0;
+  font: 12px var(--font-mono);
+}
+.topbar button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.brand {
+  grid-area: brand;
+}
+.brand h1 {
+  margin: 0;
+  font: italic 700 28px/1 var(--font-title);
+  letter-spacing: -0.055em;
+  color: var(--text);
+}
+.brand-logo {
+  width: 27px;
+  height: 27px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.brand:hover .brand-logo {
+  transform: none;
+  box-shadow: none;
+}
+.search-wrap,
+.search-jump-btn {
+  border-radius: var(--paper-radius);
+  background: var(--panel-subtle);
+  border-color: var(--line);
+}
+.status-pill {
+  border-radius: var(--paper-radius);
+  background: transparent;
+  border-color: transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.status-dot {
+  background: var(--gain-text);
+}
+.topbar-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 8px;
+}
+.topbar-actions .btn-link {
+  min-height: 34px;
+  padding: 5px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+  border-color: transparent;
+}
+.topbar-actions .btn-link:hover {
+  color: var(--accent);
+  border-color: var(--line);
+  transform: none;
+}
+.topbar .icon-btn {
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+}
+.topbar .icon-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.guide-topbar-btn {
+  border-radius: var(--paper-radius);
+}
+
+/* Keep navigation labels intact before sacrificing space to the repo count. */
+@media (max-width: 1320px) {
+  .topbar-actions .status-pill {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .app {
+    --bar-main: 52px;
+    --bar-nav: 44px;
+  }
+  .topbar-row-main {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "brand actions"
+      "navigation navigation";
+    grid-template-rows: var(--bar-main) var(--bar-nav);
+  }
+  .topbar-filters {
+    border-top: 1px solid var(--line);
+    padding-block: 3px 4px;
+  }
+}
+@media (max-width: 760px) {
+  .topbar {
+    padding-inline: 12px;
+  }
+  .topbar-actions {
+    gap: 4px;
+  }
+  .brand-logo, .brand-logo svg { width: 22px; height: 22px; }
+  .brand h1 {
+    font-size: 22px;
+  }
+  .topbar-filters .filter-pill {
+    padding-inline: 8px;
+  }
+  .topbar-actions .btn-link {
+    padding-inline: 6px;
+  }
+}
+
+/* Stacking (A): grain 1 < page popovers 30 < topbar 25..35 < similar sheet 60 < dialogs 70. */
+.modal-backdrop {
+  z-index: 70;
+}
+
+/* Base dialog surface (A). Content inside is styled by paper/dialogs.css. */
+.repo-modal {
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+.repo-type-backdrop,
+.repo-type-menu {
+  z-index: 80;
+}

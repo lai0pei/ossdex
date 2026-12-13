@@ -1,21 +1,20 @@
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { useFacetValues } from "./api";
 import type { Facet, Facets } from "./types";
 import type { ListState } from "./state";
 import { DEFAULTS } from "./state";
 import { langColor } from "./ago";
 import {
-  IconAward,
+  IconLayoutList,
   IconBookmark,
+  IconCheck,
   IconChevronDown,
   IconCode,
   IconCompass,
   IconHash,
+  IconLayoutGrid,
   IconReset,
   IconShieldCheck,
-  IconSliders,
-  IconSort,
   IconSparkles,
   IconTrendingUp,
   IconX,
@@ -136,13 +135,14 @@ function FacetMenu(props: {
               <button
                 type="button"
                 className={isSel ? "selected" : ""}
+                aria-pressed={isSel}
                 onClick={() => toggle(f.value)}
               >
                 <span className="facet-name" title={f.value}>
                   {showColorDot && <span className="lang-dot" style={{ backgroundColor: langColor(f.value) }} />}
                   <span className="facet-text">{f.value}</span>
                 </span>
-                <span className="count">{isSel ? "✓" : f.count.toLocaleString()}</span>
+                <span className="count">{isSel ? <IconCheck size={14} /> : f.count.toLocaleString()}</span>
               </button>
             </li>
           );
@@ -342,6 +342,8 @@ function AdvancedPanel(props: {
   activeCount: number;
   resultCount?: number;
   onClose: () => void;
+  /** Render in the page flow (the Browse all workbench) instead of as a floating overlay. */
+  inline?: boolean;
 }) {
   const { state: s, facets, onChange } = props;
   const [facetOpen, setFacetOpen] = useState<string | null>(null);
@@ -378,14 +380,20 @@ function AdvancedPanel(props: {
 
   return (
     <>
-      <div className="adv-backdrop" onClick={props.onClose} />
-      <div className="adv-panel" role="region" aria-label="Advanced filters">
-        <div className="popover-mobile-head">
-          <span className="popover-mobile-title">Advanced filters</span>
-          <button type="button" className="popover-mobile-close" onClick={props.onClose} aria-label="Close advanced filters">
-            <IconX size={15} />
-          </button>
-        </div>
+      {!props.inline && <div className="adv-backdrop" onClick={props.onClose} />}
+      <div
+        className={props.inline ? "adv-panel adv-inline-deck" : "adv-panel"}
+        role="region"
+        aria-label="Advanced filters"
+      >
+        {!props.inline && (
+          <div className="popover-mobile-head">
+            <span className="popover-mobile-title">Advanced filters</span>
+            <button type="button" className="popover-mobile-close" onClick={props.onClose} aria-label="Close advanced filters">
+              <IconX size={15} />
+            </button>
+          </div>
+        )}
 
         <div className="adv-body">
           <div className="adv-grid">
@@ -465,7 +473,7 @@ function AdvancedPanel(props: {
                       >
                         <div className="kind-header">
                           <span className="kind-title">{k.label}</span>
-                          {checked && <span className="kind-check">✓</span>}
+                          {checked && <IconCheck className="kind-check" size={14} />}
                         </div>
                         <span className="kind-hint">{k.hint}</span>
                       </button>
@@ -615,7 +623,7 @@ function AdvancedPanel(props: {
                           onClick={() => toggleMoney(m.value)}
                         >
                           <span className="adv-signal-name">{moneyLabel(m.value)}</span>
-                          <span className="count">{checked ? "✓" : m.count.toLocaleString()}</span>
+                          <span className="count">{checked ? <IconCheck size={14} /> : m.count.toLocaleString()}</span>
                         </button>
                       );
                     })}
@@ -652,7 +660,7 @@ function AdvancedPanel(props: {
 }
 
 /** How many filters the Advanced panel holds (excludes the top-bar page pills and Saved). */
-function advancedCount(s: ListState): number {
+export function advancedCount(s: ListState): number {
   return [
     s.min_stars || s.max_stars, s.min_forks || s.max_forks, s.min_gain, s.trended,
     s.pushed_after || s.pushed_before, s.created_after,
@@ -666,46 +674,43 @@ function showingSaved(s: ListState, savedRepos: string[]): boolean {
   return savedRepos.length > 0 && s.names.length === savedRepos.length && savedRepos.every((r) => s.names.includes(r));
 }
 
-type OpenPopover = null | "advanced";
-
-/** The filter controls in the top bar: Discover, Topics, Lists, Language, Trending, Saved, Advanced and Sort. */
-export default function Filters(props: {
+/** The Advanced filters as an inline, collapsible deck (used inside the Browse all workbench). */
+export function AdvancedDeck(props: {
   state: ListState;
   facets: Facets | undefined;
   onChange: Patch;
   unlicensedKept?: boolean;
-  savedRepos?: string[];
   resultCount?: number;
+  onClose: () => void;
 }) {
-  const { state: s, facets, onChange, savedRepos = [] } = props;
-  const [open, setOpen] = useState<OpenPopover>(null);
+  return <AdvancedPanel {...props} activeCount={advancedCount(props.state)} inline />;
+}
 
-  useEffect(() => {
-    if (s.view !== "list") setOpen(null);
-  }, [s.view]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
+/** The global top bar navigation: Discover, Topics, Lists, Languages, Trending, Browse all, Saved. */
+export default function Filters(props: {
+  state: ListState;
+  onChange: Patch;
+  savedRepos?: string[];
+}) {
+  const { state: s, onChange, savedRepos = [] } = props;
   const inTrending = s.view === "trending";
   const inDiscover = s.view === "discover";
   const inExplore = s.view === "topics" || s.view === "lists" || s.view === "languages";
-  const rawCount = advancedCount(s);
-  const count = inDiscover || inExplore ? 0 : rawCount;
   const isShowingSaved = showingSaved(s, savedRepos);
   const savedActive = !inTrending && !inDiscover && !inExplore && isShowingSaved;
-  const searching = s.q.trim() !== "" || s.within.length > 0;
-  const currentSort = (s.sort === "relevance" && !searching ? "" : s.sort) || (searching ? "relevance" : "stars");
-  const toggleOpen = (id: Exclude<OpenPopover, null>) => setOpen((cur) => (cur === id ? null : id));
+  const browseActive = s.view === "list" && !savedActive;
+  const browseCount = advancedCount(s) + (s.q.trim() ? 1 : 0) + s.within.length;
+  const navigation = useRef<HTMLDivElement>(null);
+
+  // Search shortcuts and history navigation can select an offscreen tab.
+  useEffect(() => {
+    const strip = navigation.current;
+    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+    strip.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [s.view, savedActive]);
 
   return (
-    <div className="topbar-filters" role="group" aria-label="Filters and sort">
+    <div ref={navigation} className="topbar-filters" role="group" aria-label="Navigation">
       <button
         type="button"
         className={`filter-pill ${inDiscover ? "active" : ""}`}
@@ -713,7 +718,7 @@ export default function Filters(props: {
         aria-pressed={inDiscover}
         onClick={() => onChange({ view: "discover", theme: "", focus: "" })}
       >
-        <IconCompass size={13} />
+        <IconCompass size={16} />
         <span className="topbar-filter-label">Discover</span>
       </button>
 
@@ -724,7 +729,7 @@ export default function Filters(props: {
         aria-pressed={s.view === "topics"}
         onClick={() => onChange({ view: "topics", focus: "" }, false)}
       >
-        <IconHash size={13} />
+        <IconHash size={16} />
         <span className="topbar-filter-label">Topics</span>
       </button>
 
@@ -735,7 +740,7 @@ export default function Filters(props: {
         aria-pressed={s.view === "lists"}
         onClick={() => onChange({ view: "lists", focus: "" }, false)}
       >
-        <IconAward size={13} />
+        <IconLayoutList size={16} />
         <span className="topbar-filter-label">Lists</span>
       </button>
 
@@ -746,7 +751,7 @@ export default function Filters(props: {
         aria-pressed={s.view === "languages"}
         onClick={() => onChange({ view: "languages", focus: "" }, false)}
       >
-        <IconCode size={13} />
+        <IconCode size={16} />
         <span className="topbar-filter-label">Languages</span>
       </button>
 
@@ -755,10 +760,22 @@ export default function Filters(props: {
         className={`filter-pill filter-pill--trend ${inTrending ? "active" : ""}`}
         title="GitHub Trending repositories and developers"
         aria-pressed={inTrending}
-        onClick={() => onChange({ view: inTrending ? "list" : "trending", focus: "" })}
+        onClick={() => onChange({ view: "trending", focus: "" })}
       >
-        <IconTrendingUp size={13} />
+        <IconTrendingUp size={16} />
         <span className="topbar-filter-label">Trending</span>
+      </button>
+
+      <button
+        type="button"
+        className={`filter-pill ${browseActive ? "active" : ""}`}
+        title="Search, filter and sort every repository"
+        aria-pressed={browseActive}
+        onClick={() => onChange({ view: "list", focus: "", ...(savedActive ? { names: [] } : {}) })}
+      >
+        <IconLayoutGrid size={16} />
+        <span className="topbar-filter-label">Browse all</span>
+        {browseActive && browseCount > 0 && <span className="pill-badge">{browseCount}</span>}
       </button>
 
       {savedRepos.length > 0 && (
@@ -766,63 +783,13 @@ export default function Filters(props: {
           type="button"
           className={`filter-pill ${savedActive ? "active" : ""}`}
           title="Show your bookmarked repositories"
-          onClick={() => onChange({ view: "list", names: savedActive ? [] : savedRepos })}
+          aria-pressed={savedActive}
+          onClick={() => onChange({ view: "list", focus: "", names: savedActive ? [] : savedRepos })}
         >
-          <IconBookmark size={13} filled={savedActive} />
+          <IconBookmark size={16} filled={savedActive} />
           <span className="topbar-filter-label">Saved</span>
           <span className="pill-badge">{savedRepos.length}</span>
         </button>
-      )}
-
-      {!inTrending && !inExplore && (
-        <>
-          <button
-            type="button"
-            className={`filter-pill adv-trigger ${open === "advanced" ? "open" : ""} ${count > 0 ? "active" : ""}`}
-            aria-expanded={open === "advanced"}
-            title="Quality, license, stars, momentum, activity and business signals"
-            onClick={() => toggleOpen("advanced")}
-          >
-            <IconSliders size={13} />
-            <span className="topbar-filter-label">Advanced</span>
-            {count > 0 && <span className="pill-badge">{count}</span>}
-            <IconChevronDown size={12} className="chev" />
-          </button>
-
-          {!inDiscover && (
-            <div className="filter-sort-wrap">
-              <span className="sort-icon-cue"><IconSort size={12} /></span>
-              <select
-                className="filter-sort-select"
-                aria-label="Sort repositories"
-                value={currentSort}
-                onChange={(e) => {
-                  const nextSort = e.target.value;
-                  const win = /^gain_(1|7|30)d$/.exec(nextSort);
-                  onChange(win ? { sort: nextSort, gain_days: win[1] } : { sort: nextSort });
-                }}
-              >
-                {SORTS.filter(([v]) => v !== "relevance" || searching).map(([v, label]) => (
-                  <option key={v} value={v}>{label}</option>
-                ))}
-              </select>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* in <body>: the top bar's backdrop-filter would otherwise trap the fixed overlay inside it */}
-      {!inTrending && !inExplore && open === "advanced" && createPortal(
-        <AdvancedPanel
-          state={inDiscover ? DEFAULTS : s}
-          facets={facets}
-          onChange={onChange}
-          unlicensedKept={props.unlicensedKept}
-          activeCount={count}
-          resultCount={props.resultCount}
-          onClose={() => setOpen(null)}
-        />,
-        document.body,
       )}
     </div>
   );
@@ -896,13 +863,13 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
       clear: () => onChange({ licenses: s.licenses.filter((x) => x !== v) }),
     })),
     ...(hasStars
-      ? [{ key: "stars", kind: "other" as const, label: `★ ${rangeText(s.min_stars, s.max_stars)}`, clear: () => onChange({ min_stars: "", max_stars: "" }) }]
+      ? [{ key: "stars", kind: "other" as const, label: `${rangeText(s.min_stars, s.max_stars)} stars`, clear: () => onChange({ min_stars: "", max_stars: "" }) }]
       : []),
     ...(hasForks
       ? [{ key: "forks", kind: "other" as const, label: `Forks ${rangeText(s.min_forks, s.max_forks)}`, clear: () => onChange({ min_forks: "", max_forks: "" }) }]
       : []),
     ...(s.min_gain
-      ? [{ key: "gain", kind: "other" as const, label: `+${Number(s.min_gain).toLocaleString()} ★ / ${gainWindow}`, clear: () => onChange({ min_gain: "" }) }]
+      ? [{ key: "gain", kind: "other" as const, label: `+${Number(s.min_gain).toLocaleString()} stars / ${gainWindow}`, clear: () => onChange({ min_gain: "" }) }]
       : []),
     ...s.money.map((m) => ({
       key: `money:${m}`,
@@ -958,7 +925,7 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
         <button key={c.key} className={`chip on chip--${c.kind}`} title={c.title} onClick={c.clear}>
           {c.dot && <span className="lang-dot" style={{ backgroundColor: c.dot }} />}
           <span>{c.label}</span>
-          <span className="chip-x">×</span>
+          <IconX className="chip-x" size={12} />
         </button>
       ))}
       <button

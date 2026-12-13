@@ -1,0 +1,202 @@
+/* Shared Paper chapter layout for the directories and Trending. */
+.paper-chapter {
+  display: flex;
+  flex-direction: column;
+  gap: 21px;
+  padding-bottom: 40px;
+}
+.chapter-head {
+  padding: 5px 0 18px;
+  border-bottom: 3px double var(--text);
+}
+.chapter-head h1, .topic-hub h1, .lang-hub-head h1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font: 700 clamp(32px, 3.2vw, 50px)/1.08 var(--font-title);
+  letter-spacing: -.05em;
+  overflow-wrap: anywhere;
+}
+:is(.chapter-head, .topic-hub, .lang-hub-head) h1 svg {
+  flex: none;
+  color: var(--accent);
+  width: .68em;
+  height: .68em;
+}
+.chapter-head time { white-space: nowrap; }
+.chapter-head p { margin: 7px 0 0; font: 17px/1.5 var(--font-title); color: var(--muted); }
+.chapter-tools, .chapter-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+}
+.chapter-tools { justify-content: space-between; gap: 12px; }
+.chapter-search {
+  display: flex;
+  align-items: center;
+  flex: 1 1 250px;
+  min-width: 0;
+  max-width: 470px;
+  padding: 0 12px;
+  gap: 9px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  color: var(--muted);
+}
+.chapter-search:focus-within { border-color: var(--accent); }
+.chapter-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 0;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: none;
+  outline: none;
+}
+.chapter-search input::placeholder { color: var(--muted); }
+.chapter-switch button, .lang-tabs .lang-tab {
+  flex: none;
+  padding: 6px 10px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--paper-radius);
+  font: 500 13px/1.4 system-ui, sans-serif;
+  color: var(--text-secondary);
+  box-shadow: none;
+  cursor: pointer;
+}
+.chapter-switch button:hover, .lang-tab:hover { border-color: var(--line); }
+.chapter-switch button:is([aria-pressed=true], .active), .lang-tab[aria-selected=true] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+.chapter-count { font: 12px var(--font-mono); color: var(--muted); margin-bottom: -8px; }
+.directory-grid, .paper-chapter .trending-grid, .topic-hub .explore-posters, .lang-repo-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+}
+.directory-card {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-md);
+  transition: border-color .15s, transform .15s;
+}
+.directory-card:is(:hover, :focus-within) { border-color: var(--accent); }
+.directory-bar, .directory-bar span { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.directory-bar svg { color: var(--accent); }
+.directory-bar strong {
+  font: 11px/1.5 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .065em;
+  color: var(--muted);
+}
+.directory-bar:last-child {
+  margin-top: auto;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+  font: 12px var(--font-mono);
+}
+.directory-gain { color: var(--gain-text); }
+.directory-card h2 { margin: 0; font: 700 25px/1.25 var(--font-title); letter-spacing: -.035em; }
+.directory-card .lang-dot { width: 13px; height: 13px; margin-right: 10px; }
+.directory-card p { margin: 0 0 11px; font: 16px/1.5 var(--font-title); color: var(--muted); }
+.directory-card button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  letter-spacing: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.directory-card h2 button::after { content: ""; position: absolute; inset: 0; }
+.directory-card p button { position: relative; display: inline; max-width: 100%; }
+.directory-card p button:hover { color: var(--accent); text-decoration: underline; }
+.topic-hub .explore-hero, .lang-tabs {
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  border: 0;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.topic-hub .explore-hero { gap: 20px; }
+.topic-hub .explore-hero-row { padding-bottom: 18px; border-bottom: 3px double var(--text); }
+.topic-hub .explore-chips { align-items: center; }
+.topic-hub .explore-chips strong { font: 11px var(--font-mono); color: var(--muted); text-transform: uppercase; }
+.topic-hub .explore-chip { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.topic-hub .explore-chip:hover { border-color: var(--accent); }
+.chapter-back, .chapter-cta {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 550 13px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.chapter-cta { padding: 8px 14px; border-radius: var(--paper-radius); background: var(--accent); color: var(--on-accent); }
+.chapter-cta:hover { background: var(--accent-hover); }
+.chapter-back:hover { text-decoration: underline; }
+.chapter-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: 12px;
+  padding: 6px 0 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.chapter-metrics > * { border-left: 1px solid var(--line); padding-left: 15px; }
+.chapter-metrics b { display: block; margin-bottom: 5px; font: 700 clamp(21px, 2vw, 33px)/1 var(--font-title); color: var(--text); overflow-wrap: anywhere; }
+.chapter-metrics > :nth-child(3) b { color: var(--gain-text); }
+@media (max-width: 640px) {
+  .paper-chapter { gap: 16px; }
+  .chapter-tools { gap: 8px; }
+  .chapter-switch button, .lang-tabs .lang-tab { font-size: 12px; padding: 7px 9px; }
+  .directory-card h2 { font-size: 18px; }
+  .chapter-count { margin-bottom: -3px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .directory-card:hover { transform: translateY(-2px); }
+}
+
+/* Stretched title link: the global button:active scale() would make the button the containing
+   block mid-press, shrinking the card-wide hit area to the title so only the title opens. */
+.directory-card button:active:not(:disabled) { transform: none; }
+
+/* Metrics follow Paper's five-column strip (3 columns <=900px, 2 columns <=620px). */
+.chapter-metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+  font: 12px/1.5 system-ui, sans-serif;
+}
+.chapter-metrics > * { display: grid; align-content: start; gap: 5px; }
+.chapter-metrics b { margin-bottom: 0; letter-spacing: -.04em; }
+@media (max-width: 900px) {
+  .chapter-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .chapter-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chapter-metrics > * { padding-left: 9px; }
+}

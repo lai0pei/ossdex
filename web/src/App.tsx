@@ -1,16 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchFacets, fetchRepos, fetchStatus, isTransient } from "./api";
-import Filters, { ActiveFilters } from "./Filters";
+import Filters from "./Filters";
+import BrowseView from "./BrowseView";
 import {
   IconBookOpen,
-  IconFileText,
-  IconLoader,
   IconLogo,
   IconMoon,
   IconSearch,
   IconSun,
-  IconX,
 } from "./icons";
 import { useDelayedFlag } from "./loading";
 import DiscoverView from "./DiscoverView";
@@ -20,7 +18,7 @@ import TrendingView from "./TrendingView";
 import TopicsView from "./TopicsView";
 import ListsView from "./ListsView";
 import LanguagesView from "./LanguagesView";
-import { DEFAULTS, MAX_WITHIN, MAX_WITHIN_LEN, serialize, useListState, type ListState } from "./state";
+import { DEFAULTS, serialize, useListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
@@ -28,10 +26,11 @@ const PAGE_SIZE = 100; // the API's maximum
 
 export default function App() {
   const [state, update] = useListState();
-  const [query, setQuery] = useState(state.q);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
-    const saved = localStorage.getItem("ossdex.theme");
-    if (saved === "light" || saved === "dark") return saved;
+    try {
+      const saved = localStorage.getItem("ossdex.theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch { /* storage blocked: fall back to the system preference */ }
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
   const [savedRepos, setSavedRepos] = useState<string[]>(() => {
@@ -52,23 +51,13 @@ export default function App() {
     }
   });
   const [showGuide, setShowGuide] = useState(false);
-  const [composing, setComposing] = useState(false);
-  const composingRef = useRef(false);
-  const justComposedAtRef = useRef(0);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
+  const clearPendingFocus = useCallback(() => setPendingSearchFocus(false), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("ossdex.theme", theme); } catch { /* ignore */ }
   }, [theme]);
-
-  // Only auto-focus search on desktop devices with a fine pointer (avoid popping mobile virtual keyboard on load)
-  useEffect(() => {
-    const isDesktop = window.matchMedia("(pointer: fine) and (min-width: 768px)").matches;
-    if (isDesktop && !state.repo) {
-      searchRef.current?.focus();
-    }
-  }, []);
 
   const toggleSaved = useCallback((fullName: string) => {
     setSavedRepos((prev) => {
@@ -78,29 +67,19 @@ export default function App() {
     });
   }, []);
 
-  const pushed = useRef(state.q);
-  useEffect(() => {
-    if (state.q !== pushed.current) {
-      pushed.current = state.q;
-      setQuery(state.q);
-    }
-  }, [state.q]);
-  useEffect(() => {
-    if (composing || query === pushed.current) return;
-    const t = setTimeout(() => {
-      pushed.current = query;
-      update(query.trim() ? { q: query, view: "list" } : { q: query });
-    }, 300);
-    return () => clearTimeout(t);
-  }, [query, composing, update]);
+  // `/`, ⌘K and the top-bar search button open Browse all and focus its search box; nothing is
+  // searched until Enter, so typing never navigates away mid-word.
+  const goSearch = useCallback(() => {
+    if (state.view !== "list") update({ view: "list", focus: "" }, false);
+    setPendingSearchFocus(true);
+  }, [state.view, update]);
 
   // Global keyboard shortcut: '/' or Cmd/Ctrl+K focuses search, Esc closes inspector if open
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
+        goSearch();
         return;
       }
       if (e.key === "Escape" && state.repo) {
@@ -112,8 +91,7 @@ export default function App() {
         const editable = (e.target as HTMLElement | null)?.isContentEditable;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || editable) return;
         e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
+        goSearch();
       }
       if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const tag = (e.target as HTMLElement | null)?.tagName;
@@ -125,7 +103,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.repo, update]);
+  }, [state.repo, update, goSearch]);
 
   const inTrending = state.view === "trending";
   const inDiscover = state.view === "discover";
@@ -186,16 +164,6 @@ export default function App() {
     !inTrending && !inDiscover && !inExplore && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
     250,
   );
-  const toggleReadme = () => {
-    const patch: Partial<ListState> = { readme: !state.readme };
-    if (query !== pushed.current) {
-      pushed.current = query;
-      patch.q = query;
-    }
-    if (query.trim()) patch.view = "list";
-    update(patch);
-  };
-
   const st = status.data;
   const hasInspector = Boolean(state.repo);
 
@@ -210,136 +178,30 @@ export default function App() {
             style={{ background: "transparent", border: "none", padding: "0 4px 0 0", font: "inherit", color: "inherit", borderRadius: 8 }}
             title="Return to Discover home"
             onClick={() => {
-              pushed.current = "";
-              setQuery("");
               update({ ...DEFAULTS, view: "discover", theme: "", seed: state.seed });
             }}
           >
             <span className="brand-logo">
-              <IconLogo size={17} />
+              <IconLogo size={27} />
             </span>
             <h1>ossdex</h1>
           </button>
 
-          <div className="search-wrap">
-            <span className="search-icon">
-              {searchBusy ? <IconLoader size={15} /> : <IconSearch size={15} />}
-            </span>
-            <input
-              ref={searchRef}
-              className="search"
-              type="search"
-              placeholder={
-                state.within.length > 0
-                  ? "Search within these results…"
-                  : state.readme
-                    ? "Search names and READMEs — Enter to keep a keyword"
-                    : "Search by name — Enter to keep a keyword"
-              }
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onCompositionStart={() => {
-                composingRef.current = true;
-                setComposing(true);
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false;
-                justComposedAtRef.current = Date.now();
-                setComposing(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  searchRef.current?.blur();
-                  return;
-                }
-                if (
-                  e.key === "Enter" &&
-                  !e.nativeEvent.isComposing &&
-                  !composingRef.current &&
-                  e.nativeEvent.keyCode !== 229 &&
-                  Date.now() - justComposedAtRef.current > 80
-                ) {
-                  const text = query.trim();
-                  if (!text) return;
-                  e.preventDefault();
-                  const normText = text.normalize("NFKC").toLowerCase();
-                  const dup = state.within.some((k) => k.normalize("NFKC").toLowerCase() === normText);
-                  if (dup) {
-                    pushed.current = "";
-                    setQuery("");
-                    update({ q: "", view: "list" });
-                  } else if (state.within.length < MAX_WITHIN && text.length <= MAX_WITHIN_LEN) {
-                    pushed.current = "";
-                    setQuery("");
-                    update({ within: [...state.within, text], q: "", view: "list" });
-                  } else {
-                    pushed.current = query;
-                    update({ q: query, view: "list" });
-                  }
-                  return;
-                }
-                if (
-                  e.key === "Backspace" &&
-                  !e.repeat &&
-                  !e.nativeEvent.isComposing &&
-                  !composingRef.current &&
-                  query === "" &&
-                  state.within.length > 0
-                ) {
-                  e.preventDefault();
-                  update({ within: state.within.slice(0, -1) });
-                }
-              }}
-            />
-            <button
-              type="button"
-              className={`search-readme-toggle ${state.readme ? "active" : ""}`}
-              aria-pressed={state.readme}
-              aria-label="Search READMEs"
-              title={
-                state.readme
-                  ? "Searching names and READMEs (click to turn off README search)"
-                  : "Also match keywords inside READMEs"
-              }
-              onClick={toggleReadme}
-            >
-              <IconFileText size={12} />
-              <span className="search-readme-label">README</span>
-            </button>
-            {query || state.within.length > 0 ? (
-              <button
-                type="button"
-                className="search-clear"
-                onClick={() => {
-                  if (query) {
-                    setQuery("");
-                    pushed.current = "";
-                    update({ q: "" });
-                  } else {
-                    update({ within: [] });
-                  }
-                  searchRef.current?.focus();
-                }}
-                aria-label={query ? "Clear search" : "Clear refined keywords"}
-                title={query ? "Clear search text" : "Clear all search keywords"}
-              >
-                <IconX size={13} />
-              </button>
-            ) : (
-              <kbd className="search-kbd" title="Press / or ⌘K to focus search">/</kbd>
-            )}
-          </div>
-
-          <Filters
-            state={state}
-            facets={facets.data}
-            onChange={update}
-            unlicensedKept={st ? !st.require_license : false}
-            savedRepos={savedRepos}
-            resultCount={!inTrending && !inDiscover && !inExplore ? repos.data?.total : undefined}
-          />
+          <Filters state={state} onChange={update} savedRepos={savedRepos} />
 
           <div className="topbar-actions">
+            {state.view !== "list" && (
+              <button
+                type="button"
+                className="btn-link search-jump-btn"
+                onClick={goSearch}
+                title="Search all repositories (press / or ⌘K)"
+                aria-label="Search all repositories"
+              >
+                <IconSearch size={16} />
+                <kbd className="search-kbd">/</kbd>
+              </button>
+            )}
             {(st || (!inTrending && !inDiscover && !inExplore && repos.data?.total !== undefined)) && (
               <div
                 className="status-pill muted small font-mono"
@@ -363,7 +225,7 @@ export default function App() {
               onClick={() => setShowGuide(true)}
               title="Guide: connect ossdex to Claude, ChatGPT or Gemini (press ?)"
             >
-              <IconBookOpen size={13} />
+              <IconBookOpen size={16} />
               <span>Guide</span>
             </button>
             <button
@@ -372,7 +234,7 @@ export default function App() {
               title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
               aria-label="Toggle theme"
             >
-              {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
+              {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
             </button>
           </div>
         </div>
@@ -425,12 +287,21 @@ export default function App() {
                 recentRepos={recentRepos}
                 onClearRecent={clearRecentRepos}
                 languageOptions={facets.data?.languages}
+                overlayOpen={showGuide}
               />
             ) : (
-              <>
-                {/* Top Deck Row 2: Streamlined Filters & Lenses Bar */}
-                <ActiveFilters state={state} onChange={update} savedRepos={savedRepos} />
-
+              <BrowseView
+                state={state}
+                onChange={update}
+                facets={facets.data}
+                unlicensedKept={st ? !st.require_license : false}
+                savedRepos={savedRepos}
+                resultCount={repos.data?.total}
+                totalRepos={st?.repos}
+                searchBusy={searchBusy}
+                pendingFocus={pendingSearchFocus}
+                onFocused={clearPendingFocus}
+              >
                 <RepoList
                   data={repos.data}
                   loading={repos.isFetching}
@@ -443,7 +314,7 @@ export default function App() {
                   savedRepos={savedRepos}
                   onToggleSaved={toggleSaved}
                 />
-              </>
+              </BrowseView>
             )}
           </main>
         </section>

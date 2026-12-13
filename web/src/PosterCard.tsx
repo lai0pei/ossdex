@@ -1,5 +1,4 @@
 import "./poster.css";
-import { langColor } from "./ago";
 import {
   ActivityDot,
   AwesomeMark,
@@ -11,11 +10,16 @@ import {
   RibbonTag,
   starTier,
 } from "./discoverBadges";
-import { IconBookmark, IconGlobe, IconSimilar, IconStar } from "./icons";
-import { DetailsButton, fmtStars, OwnerAvatar } from "./RepoList";
+import { IconBookmark, IconExternal, IconGlobe, IconSimilar, IconStar } from "./icons";
+import { DetailsButton, fmtStars } from "./RepoList";
 import type { Repo } from "./types";
 
-function RepoName({ fullName }: { fullName: string }) {
+export function RepoInitial({ fullName }: { fullName: string }) {
+  const slug = fullName.slice(fullName.lastIndexOf("/") + 1);
+  return <span className="repo-initial" aria-hidden="true">{slug.charAt(0).toUpperCase()}</span>;
+}
+
+export function RepoName({ fullName }: { fullName: string }) {
   const slash = fullName.indexOf("/");
   if (slash === -1) {
     return <span className="poster-slug">{fullName}</span>;
@@ -44,7 +48,6 @@ export function PosterCard({
   onToggleSaved: (fullName: string) => void;
   onFindSimilar?: (repo: Repo) => void;
 }) {
-  const owner = repo.full_name.split("/")[0] || "";
   const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
   const ribbon = ribbonFor(repo);
   const tier = starTier(repo.stars);
@@ -94,7 +97,7 @@ export function PosterCard({
               aria-label={`Open live site for ${repo.full_name}`}
               onClick={(e) => e.stopPropagation()}
             >
-              <IconGlobe size={14} />
+              <IconGlobe size={16} />
             </a>
           )}
           <DetailsButton
@@ -102,6 +105,17 @@ export function PosterCard({
             onOpen={() => onOpenRepo(repo.full_name)}
             compact
           />
+          <a
+            className="gh-ext-link poster-github"
+            href={ghUrl}
+            target="_blank"
+            rel="noreferrer"
+            title="View on GitHub"
+            aria-label={`View ${repo.full_name} on GitHub`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <IconExternal size={16} />
+          </a>
           <button
             type="button"
             className={`gh-ext-link bookmark-btn poster-save${saved ? " saved" : ""}`}
@@ -113,23 +127,16 @@ export function PosterCard({
               onToggleSaved(repo.full_name);
             }}
           >
-            <IconBookmark size={14} filled={saved} />
+            <IconBookmark size={16} filled={saved} />
           </button>
         </div>
       </div>
 
       <div className="poster-head">
-        <OwnerAvatar owner={owner} size={36} />
-        <a
-          className="poster-name"
-          href={ghUrl}
-          target="_blank"
-          rel="noreferrer"
-          title={repo.full_name}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <RepoInitial fullName={repo.full_name} />
+        <span className="poster-name" title={repo.full_name}>
           <RepoName fullName={repo.full_name} />
-        </a>
+        </span>
       </div>
 
       <p className={`poster-summary${repo.description ? "" : " empty"}`}>
@@ -142,23 +149,18 @@ export function PosterCard({
             className={`poster-star tier-${tier}`}
             title={repo.stars != null ? `${repo.stars.toLocaleString()} stars` : undefined}
           >
-            <IconStar size={12} filled />
+            <IconStar size={14} filled />
             <span>{fmtStars(repo.stars)}</span>
           </span>
 
           {repo.gain_7d != null && repo.gain_7d > 0 && (
             <span className="poster-gain" title={`+${repo.gain_7d.toLocaleString()} stars in 7 days`}>
-              +{fmtStars(repo.gain_7d)}
+              +{fmtStars(repo.gain_7d)} / 7d
             </span>
           )}
 
           {repo.language && (
             <span className="poster-lang" title={repo.language}>
-              <span
-                className="poster-lang-dot"
-                style={{ backgroundColor: langColor(repo.language) }}
-                aria-hidden="true"
-              />
               <span className="poster-lang-name">{repo.language}</span>
             </span>
           )}

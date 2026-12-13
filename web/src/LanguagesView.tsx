@@ -4,7 +4,9 @@ import "./explore-lang.css";
 import { langColor } from "./ago";
 import { fetchExploreLanguages, fetchRepos } from "./api";
 import { SimilarSheet } from "./DiscoverView";
-import { IconChevronLeft, IconSearch, IconTable } from "./icons";
+import CollectionTools from "./paper/CollectionTools";
+import DirectoryCard from "./paper/DirectoryCard";
+import { IconChevronLeft, IconSearch, IconCode, IconChevronRight } from "./icons";
 import { PosterCard } from "./PosterCard";
 import { fmtStars } from "./RepoList";
 import type { ListState } from "./state";
@@ -12,18 +14,20 @@ import type { ExploreLanguageCard, Repo } from "./types";
 
 type Sort = "repos" | "gain_7d" | "stars";
 const SORTS: { id: Sort; label: string }[] = [
-  { id: "repos", label: "Most Repos" },
+  { id: "repos", label: "Most repos" },
   { id: "gain_7d", label: "Rising 7d" },
-  { id: "stars", label: "Most Stars" },
+  { id: "stars", label: "Most stars" },
 ];
 
-type LensId = "rising" | "classics" | "new" | "gems" | "commercial";
+type LensId = "rising" | "classics" | "created" | "pushed" | "new" | "gems" | "commercial";
 const LENSES: { id: LensId; label: string }[] = [
-  { id: "rising", label: "Rising This Week" },
-  { id: "classics", label: "All-Time Classics" },
-  { id: "new", label: "New This Year" },
-  { id: "gems", label: "Hidden Gems" },
+  { id: "rising", label: "Rising 7d" },
+  { id: "classics", label: "Most stars" },
+  { id: "created", label: "Newest" },
+  { id: "pushed", label: "Recently pushed" },
+  { id: "gems", label: "Hidden gems" },
   { id: "commercial", label: "Commercial OSS" },
+  { id: "new", label: "New this year" },
 ];
 
 const HUB_PAGE = 24;
@@ -46,18 +50,6 @@ function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(t);
   }, [value, ms]);
   return v;
-}
-
-function Meter({ label, value, safe }: { label: string; value: number; safe?: boolean }) {
-  const w = Math.max(0, Math.min(100, value));
-  return (
-    <div className="lang-meter">
-      <span>{label} {pct(value)}</span>
-      <div className="lang-meter-track" role="img" aria-label={`${label} ${pct(value)}`}>
-        <div className={`lang-meter-fill${safe ? " safe" : ""}`} style={{ width: `${w}%` }} />
-      </div>
-    </div>
-  );
 }
 
 function ShareBar({
@@ -100,64 +92,7 @@ function ShareBar({
   );
 }
 
-function LanguageCard({ c, onOpen }: { c: ExploreLanguageCard; onOpen: (lang: string) => void }) {
-  const color = langColor(c.language);
-  return (
-    <div
-      className="lang-card"
-      role="button"
-      tabIndex={0}
-      aria-label={`Open ${c.language} hub`}
-      onClick={() => onOpen(c.language)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen(c.language);
-        }
-      }}
-    >
-      <span className="lang-card-accent" style={{ backgroundColor: color }} aria-hidden="true" />
-      <div className="lang-card-head">
-        <span className="lang-card-title">
-          <span className="lang-dot" style={{ backgroundColor: color }} aria-hidden="true" />
-          {c.language}
-        </span>
-        {c.gain_7d > 0 && <span className="lang-gain" title="Stars gained across the language this week">{signed(c.gain_7d)} / 7d</span>}
-      </div>
-      <div className="lang-card-stats">
-        <span><b>{c.repos.toLocaleString()}</b> repos</span>
-        <span><b>{fmtStars(c.total_stars)}</b> stars</span>
-      </div>
-      <div className="lang-meters">
-        <Meter label="Active" value={c.active_pct} />
-        <Meter label="Permissive" value={c.permissive_pct} safe />
-      </div>
-      {c.top_topics.length > 0 && (
-        <div className="lang-pills">
-          {c.top_topics.slice(0, 3).map((t) => (
-            <span key={t} className="lang-pill static">#{t}</span>
-          ))}
-        </div>
-      )}
-      {c.top_repos.length > 0 && (
-        <div className="lang-toprepos">
-          {c.top_repos.slice(0, 3).map((r) => (
-            <div
-              key={r.full_name}
-              className="lang-toprepo"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <span>{r.full_name}</span>
-              {r.gain_7d ? <em>{signed(r.gain_7d)}</em> : <span>{fmtStars(r.stars)}★</span>}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Directory({ onOpen }: { onOpen: (lang: string) => void }) {
+function Directory({ onOpen, onOpenRepo }: { onOpen: (lang: string) => void; onOpenRepo: Props["onOpenRepo"] }) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("repos");
   const dq = useDebounced(q, 250);
@@ -173,35 +108,31 @@ function Directory({ onOpen }: { onOpen: (lang: string) => void }) {
   const topGain = top.reduce((a, c) => a + Math.max(0, c.gain_7d), 0);
 
   return (
-    <div className="lang-page">
-      <header className="lang-hero">
-        <h1>Languages</h1>
-        <p>Compare programming ecosystems by catalog size, weekly momentum, upkeep and license posture.</p>
-        {data && (
-          <div className="lang-hero-stats">
-            <span><b>{data.total_languages.toLocaleString()}</b> languages</span>
-            <span><b>{data.total_repos.toLocaleString()}</b> repos</span>
-            <span><b>{signed(data.total_gain_7d)}</b> stars this week</span>
-          </div>
-        )}
+    <div className="paper-chapter">
+      <header className="chapter-head">
+        <h1><IconCode /> Languages</h1>
+        <p>
+          {data && `${data.total_languages.toLocaleString()} languages across ${data.total_repos.toLocaleString()} projects. `}
+          Select a language to explore its repositories.
+        </p>
       </header>
 
       {data && top.length > 0 && (
-        <section className="lang-panel" aria-label="Ecosystem share and weekly velocity">
-          <h2>Ecosystem share vs. weekly velocity</h2>
-          <ShareBar label="Repos" items={top} total={data.total_repos} value={(c) => c.repos} fmt={(n) => `${n.toLocaleString()} repos`} onPick={onOpen} />
-          <ShareBar label="7d stars" items={top} total={Math.max(data.total_gain_7d, topGain)} value={(c) => Math.max(0, c.gain_7d)} fmt={(n) => `${signed(n)} stars`} onPick={onOpen} />
+        <section className="lang-panel" aria-label="Repository share and weekly growth">
+          <h2>Repository share and weekly growth</h2>
+          <ShareBar label="Repositories" items={top} total={data.total_repos} value={(c) => c.repos} fmt={(n) => `${n.toLocaleString()} repos`} onPick={onOpen} />
+          <ShareBar label="7-day stars" items={top} total={Math.max(data.total_gain_7d, topGain)} value={(c) => Math.max(0, c.gain_7d)} fmt={(n) => `${signed(n)} stars`} onPick={onOpen} />
           <div className="lang-legend">
-            {top.slice(0, 8).map((c) => (
-              <span key={c.language}><span className="lang-dot" style={{ backgroundColor: langColor(c.language) }} />{c.language}</span>
+            {top.map((c) => (
+              <button type="button" key={c.language} onClick={() => onOpen(c.language)}><span className="lang-dot" style={{ backgroundColor: langColor(c.language) }} />{c.language}</button>
             ))}
           </div>
         </section>
       )}
 
-      <div className="lang-controls">
-        <label className="lang-search">
-          <IconSearch size={14} />
+      <div className="chapter-tools">
+        <label className="chapter-search">
+          <IconSearch size={16} />
           <input
             type="search"
             value={q}
@@ -210,7 +141,7 @@ function Directory({ onOpen }: { onOpen: (lang: string) => void }) {
             onChange={(e) => setQ(e.target.value)}
           />
         </label>
-        <div className="lang-seg" role="group" aria-label="Sort languages">
+        <div className="chapter-switch" role="group" aria-label="Sort languages">
           {SORTS.map((s) => (
             <button key={s.id} type="button" aria-pressed={sort === s.id} onClick={() => setSort(s.id)}>
               {s.label}
@@ -219,17 +150,18 @@ function Directory({ onOpen }: { onOpen: (lang: string) => void }) {
         </div>
       </div>
 
+      {items.length > 0 && <div className="chapter-count" role="status">{items.length} languages</div>}
       {query.error && !data ? (
         <div className="lang-error" role="alert">Could not load languages: {query.error.message}</div>
       ) : !data ? (
-        <div className="lang-grid" aria-busy="true">
+        <div className="directory-grid" aria-busy="true">
           {Array.from({ length: 6 }, (_, i) => <div key={i} className="lang-skel" />)}
         </div>
       ) : items.length === 0 ? (
         <div className="lang-empty">No languages match "{dq}".</div>
       ) : (
-        <div className="lang-grid">
-          {items.map((c) => <LanguageCard key={c.language} c={c} onOpen={onOpen} />)}
+        <div className="directory-grid">
+          {items.map((c) => <DirectoryCard key={c.language} card={c} onFocus={onOpen} onOpenRepo={onOpenRepo} />)}
         </div>
       )}
     </div>
@@ -247,6 +179,10 @@ function lensParams(lens: LensId, language: string, topic: string): URLSearchPar
       break;
     case "classics":
       p.set("sort", "stars");
+      break;
+    case "created":
+    case "pushed":
+      p.set("sort", lens);
       break;
     case "new":
       p.set("sort", "stars");
@@ -275,6 +211,8 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
   onToggleSaved: (n: string) => void;
   selected: string;
 }) {
+  const [search, setSearch] = useState("");
+  const q = useDebounced(search.trim(), 250);
   const [lens, setLens] = useState<LensId>("rising");
   const [topic, setTopic] = useState("");
   const [similar, setSimilar] = useState<Repo | null>(null);
@@ -288,37 +226,40 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
   const name = card?.language ?? language;
 
   const repos = useQuery({
-    queryKey: ["explore", "language-repos", name, lens, topic],
-    queryFn: ({ signal }) => fetchRepos(lensParams(lens, name, topic), signal),
+    queryKey: ["explore", "language-repos", name, lens, topic, q],
+    queryFn: ({ signal }) => {
+      const params = lensParams(lens, name, topic);
+      if (q) params.set("q", q);
+      return fetchRepos(params, signal);
+    },
     staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const items = repos.data?.items ?? [];
   const saved = useMemo(() => new Set(savedRepos.map((s) => s.toLowerCase())), [savedRepos]);
-  const color = langColor(name);
 
   return (
     <div className="lang-page">
-      <button type="button" className="lang-back" onClick={onBack}>
+      <button type="button" className="chapter-back" onClick={onBack}>
         <IconChevronLeft size={14} /> All languages
       </button>
       <div className="lang-hub-head">
         <h1>
-          <span className="lang-dot" style={{ backgroundColor: color, width: 14, height: 14 }} aria-hidden="true" />
+          <IconCode />
           {name}
         </h1>
-        <button type="button" className="lang-cta" onClick={onTable}>
-          <IconTable size={14} /> Filter in Table →
+        <button type="button" className="chapter-cta" onClick={onTable}>
+          Filter in table <IconChevronRight size={15} />
         </button>
       </div>
 
       {card ? (
-        <section className="lang-panel lang-score" aria-label={`${name} scorecard`}>
-          <div className="lang-score-item"><b>{card.repos.toLocaleString()}</b><span>Repos</span></div>
-          <div className="lang-score-item"><b>{fmtStars(card.total_stars)}</b><span>Total stars</span></div>
-          <div className="lang-score-item"><b>{signed(card.gain_7d)}</b><span>Stars / 7d</span></div>
-          <div className="lang-score-item"><b>{pct(card.active_pct)}</b><span>Active</span></div>
-          <div className="lang-score-item"><b>{pct(card.permissive_pct)}</b><span>Permissive</span></div>
+        <section className="chapter-metrics" aria-label={`${name} scorecard`}>
+          <div><b>{card.repos.toLocaleString()}</b><span>Repositories</span></div>
+          <div><b>{fmtStars(card.total_stars)}</b><span>Total stars</span></div>
+          <div><b>{signed(card.gain_7d)}</b><span>Stars this week</span></div>
+          <div><b>{pct(card.active_pct)}</b><span>Active</span></div>
+          <div><b>{pct(card.permissive_pct)}</b><span>Permissive</span></div>
         </section>
       ) : langs.isLoading ? (
         <div className="lang-skel" style={{ height: 80 }} />
@@ -343,13 +284,15 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
         </section>
       )}
 
-      <div className="lang-tabs" role="tablist" aria-label="Lenses">
-        {LENSES.map((l) => (
-          <button key={l.id} type="button" role="tab" className="lang-tab" aria-selected={lens === l.id} onClick={() => setLens(l.id)}>
-            {l.label}
-          </button>
-        ))}
-      </div>
+      <CollectionTools search={search} onSearch={setSearch} total={repos.data?.total}>
+        <div className="lang-tabs" role="tablist" aria-label="Lenses">
+          {LENSES.map((l) => (
+            <button key={l.id} type="button" role="tab" className="lang-tab" aria-selected={lens === l.id} onClick={() => setLens(l.id)}>
+              {l.label}
+            </button>
+          ))}
+        </div>
+      </CollectionTools>
 
       {repos.error && !repos.data ? (
         <div className="lang-error" role="alert">Could not load repos: {repos.error.message}</div>
@@ -393,7 +336,7 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
 export default function LanguagesView({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Props) {
   const focus = state.focus;
   if (!focus) {
-    return <Directory onOpen={(lang) => onChange({ view: "languages", focus: lang }, false)} />;
+    return <Directory onOpenRepo={onOpenRepo} onOpen={(lang) => onChange({ view: "languages", focus: lang }, false)} />;
   }
   return (
     <Hub

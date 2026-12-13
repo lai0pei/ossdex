@@ -45,35 +45,10 @@
 .poster-ribbon {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--text);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.poster-ribbon.hot {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
-  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
-}
-
-.poster-ribbon.new {
-  color: var(--gain-text);
-  border-color: color-mix(in srgb, var(--gain-text) 40%, var(--line));
-  background: color-mix(in srgb, var(--gain-text) 12%, var(--panel));
-}
-
-.poster-ribbon.earns {
-  color: var(--star);
-  border-color: color-mix(in srgb, var(--star) 40%, var(--line));
-  background: color-mix(in srgb, var(--star) 12%, var(--panel));
+  gap: 4px;
+  color: var(--muted);
+  font: 11px/1.5 var(--font-mono);
+  letter-spacing: .065em;
 }
 
 .mark-awesome,
@@ -84,7 +59,7 @@
 }
 
 .mark-awesome {
-  color: var(--warn);
+  color: var(--muted);
 }
 
 .mark-paper {
@@ -100,17 +75,17 @@
   height: 34px;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.55;
+  opacity: 0.14;
 }
 
 .card-wave-fill {
-  fill: var(--theme-accent, var(--accent));
+  fill: var(--gain-text);
   fill-opacity: 0.1;
 }
 
 .card-wave-line {
   fill: none;
-  stroke: var(--theme-accent, var(--accent));
-  stroke-opacity: 0.45;
+  stroke: var(--gain-text);
+  stroke-opacity: 1;
   stroke-width: 1.25;
 }

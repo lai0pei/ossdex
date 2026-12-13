@@ -1,0 +1,577 @@
+/* Paper: dialogs (task E). Repository inspector and Guide content only.
+   A owns .modal-backdrop, stacking and the base .repo-modal surface.
+   Every selector is scoped under .repo-modal so it beats the legacy single-class rules in
+   styles.css without touching other pages. */
+
+/* ---------- Header ---------- */
+.repo-modal .modal-header {
+  background: var(--panel);
+  border-bottom: 3px double var(--line);
+  padding: 14px 24px;
+  gap: 10px;
+}
+.repo-modal .modal-title-wrap { gap: 10px 14px; }
+.repo-modal .modal-title-text { gap: 6px; flex-wrap: wrap; }
+.repo-modal .modal-title-text h2 {
+  font-family: var(--font-title);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text);
+}
+.repo-modal .modal-title-text .repo-owner {
+  font-family: var(--font-title);
+  font-style: italic;
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.repo-modal .modal-title-text .muted {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.repo-modal .modal-actions { gap: 6px; }
+
+/* Controls inside dialogs: square-ish paper buttons */
+.repo-modal .icon-btn,
+.repo-modal .copy-slug-btn {
+  border-radius: var(--paper-radius);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.repo-modal .copy-slug-btn { border-color: transparent; background: transparent; }
+.repo-modal .icon-btn:hover,
+.repo-modal .copy-slug-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.repo-modal .btn-link {
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-weight: 600;
+  transform: none;
+}
+.repo-modal .btn-link:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  transform: none;
+}
+.repo-modal .small-btn,
+.repo-modal .btn-subtle,
+.repo-modal .btn-ask-ai {
+  border-radius: var(--paper-radius);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+.repo-modal .small-btn:hover,
+.repo-modal .btn-subtle:hover,
+.repo-modal .btn-ask-ai:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.repo-modal .btn-subtle.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---------- Body and overview ---------- */
+.repo-modal .modal-body {
+  background: var(--bg);
+  padding: 22px 28px 48px;
+  gap: 20px;
+  overscroll-behavior: contain;
+}
+.repo-modal .modal-overview {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-md);
+  padding: 18px 22px;
+}
+.repo-modal .drawer-desc {
+  font-family: var(--font-title);
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.repo-modal .drawer-state { color: var(--muted); }
+.repo-modal .drawer-stats { gap: 0; border: 1px solid var(--line); border-radius: var(--paper-radius); background: var(--panel-subtle); }
+.repo-modal .stat-box {
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  transform: none;
+}
+.repo-modal .stat-box:hover { border-color: var(--line); transform: none; background: var(--panel-hover); }
+.repo-modal .stat-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.repo-modal .stat-value {
+  font-family: var(--font-title);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.repo-modal .stat-sub { color: var(--muted); }
+
+/* Section headings: serif title over a fine rule */
+.repo-modal .section-head {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.repo-modal .section-title {
+  font-family: var(--font-title);
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.repo-modal .section-title svg { color: var(--accent); }
+
+/* ---------- Chips, badges ---------- */
+.repo-modal .chip {
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.repo-modal .chip:hover { border-color: var(--accent); color: var(--accent); }
+.repo-modal .chip.on,
+.repo-modal .chip.on.chip--topic,
+.repo-modal .chip.on.chip--list,
+.repo-modal .chip.on.chip--trend {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.repo-modal .gain-badge,
+.repo-modal .gain-pills .gain-badge { color: var(--gain-text); }
+
+/* ---------- Charts ---------- */
+.repo-modal .trend-box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-sm);
+}
+.repo-modal .trend-toggle-btn {
+  border-radius: var(--paper-radius);
+  color: var(--muted);
+}
+.repo-modal .trend-toggle-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.repo-modal .chart-line { stroke: var(--accent); }
+.repo-modal .chart-dot { fill: var(--panel); stroke: var(--accent); }
+.repo-modal .chart-x-axis,
+.repo-modal .chart-y-axis {
+  font-family: var(--font-mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Product brief and signals ---------- */
+.repo-modal .product-brief-box,
+.repo-modal .license-advice-box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-md);
+}
+.repo-modal .product-brief-badge,
+.repo-modal .playbook-name,
+.repo-modal .playbooks-title { font-family: var(--font-title); color: var(--text); }
+.repo-modal .product-brief-summary { font-family: var(--font-title); font-size: 13.5px; color: var(--text-secondary); }
+.repo-modal .product-signal-item,
+.repo-modal .playbook-card {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.repo-modal .signal-item-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.repo-modal .signal-item-val { color: var(--text); font-variant-numeric: tabular-nums; }
+.repo-modal .playbook-desc,
+.repo-modal .playbook-rationale { color: var(--muted); }
+.repo-modal .product-verdict-pill {
+  border-radius: var(--paper-radius);
+  border: 1px solid currentColor;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 10.5px;
+}
+.repo-modal .product-verdict-pill.level-safe { background: var(--gain-bg); color: var(--gain-text); }
+.repo-modal .product-verdict-pill.level-caution { background: transparent; color: var(--warn); }
+.repo-modal .product-verdict-pill.level-restrictive { background: transparent; color: var(--bad); }
+.repo-modal .product-risks-callout {
+  background: transparent;
+  border: 1px solid var(--bad);
+  border-radius: var(--paper-radius);
+}
+.repo-modal .risks-title,
+.repo-modal .brief-fold.risk > summary { color: var(--bad); }
+.repo-modal .brief-fold {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+
+/* ---------- Repository type menu ---------- */
+.repo-modal .repo-type-chip {
+  border-radius: var(--paper-radius);
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+.repo-modal .repo-type-chip:hover,
+.repo-modal .repo-type-chip.overridden { border-color: var(--accent); color: var(--accent); }
+.repo-modal .repo-type-menu {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top: 3px double var(--accent);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+}
+.repo-modal .repo-type-menu-head,
+.repo-modal .repo-type-evidence { color: var(--muted); border-color: var(--line); }
+.repo-modal .repo-type-option { border-radius: var(--paper-radius); color: var(--text); }
+.repo-modal .repo-type-option:hover { background: var(--panel-hover); }
+.repo-modal .repo-type-option.active { background: var(--accent-soft); color: var(--accent); }
+.repo-modal .repo-type-reset { color: var(--accent); }
+
+/* ---------- Prompts ---------- */
+.repo-modal .prompt-library-box,
+.repo-modal .prompt-library-section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.repo-modal .prompt-library-title { font-family: var(--font-title); color: var(--text); }
+.repo-modal .prompt-chip {
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.repo-modal .prompt-chip:hover { border-color: var(--accent); color: var(--accent); }
+.repo-modal .prompt-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.repo-modal .prompt-card {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.repo-modal .prompt-card.selected { border-color: var(--accent); background: var(--accent-soft); }
+.repo-modal .prompt-card-title { font-family: var(--font-title); color: var(--text); }
+.repo-modal .prompt-card-summary { color: var(--muted); }
+.repo-modal .prompt-card-badge,
+.repo-modal .prompt-tool-tag {
+  border-radius: var(--paper-radius);
+  font-family: var(--font-mono);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.repo-modal .prompt-copy-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--paper-radius);
+}
+.repo-modal .prompt-copy-primary:hover { background: var(--accent-hover); }
+.repo-modal .more-prompts-fold > summary,
+.repo-modal .more-prompts-group-label { color: var(--muted); }
+.repo-modal .prompt-preview-drawer {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+/* Long prompt text scrolls inside its own box */
+.repo-modal .prompt-preview-code {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  font-family: var(--font-mono);
+  color: var(--text);
+  max-height: 50vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---------- Similar ---------- */
+.repo-modal .similar-strip-box { background: transparent; }
+.repo-modal .similar-card,
+.repo-modal .similar-card-item {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+}
+.repo-modal .similar-card:hover,
+.repo-modal .similar-card-item:hover { border-color: var(--accent); }
+.repo-modal .similar-name { font-family: var(--font-title); color: var(--text); }
+.repo-modal .similar-meta { color: var(--muted); }
+
+/* ---------- README ---------- */
+.repo-modal .readme-window {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+.repo-modal .readme-window-bar {
+  background: var(--panel-subtle);
+  border-bottom: 3px double var(--line);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.repo-modal .readme-content { background: var(--panel); }
+.repo-modal .readme {
+  font-family: var(--font-title);
+  color: var(--text);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.repo-modal .readme h1,
+.repo-modal .readme h2,
+.repo-modal .readme h3,
+.repo-modal .readme h4 { font-family: var(--font-title); color: var(--text); border-color: var(--line); }
+.repo-modal .readme a { color: var(--accent); }
+.repo-modal .readme blockquote { border-left: 3px solid var(--accent); color: var(--muted); background: var(--panel-subtle); }
+.repo-modal .readme img { max-width: 100%; height: auto; }
+.repo-modal .readme pre {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  color: var(--text);
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.repo-modal .readme code,
+.repo-modal .readme :not(pre) > code { font-family: var(--font-mono); color: var(--text); }
+.repo-modal .readme :not(pre) > code { background: var(--panel-subtle); border: 1px solid var(--line); border-radius: var(--paper-radius); }
+.repo-modal .readme table { display: block; max-width: 100%; overflow-x: auto; }
+.repo-modal .readme th,
+.repo-modal .readme td { border-color: var(--line); }
+.repo-modal .readme th { background: var(--panel-subtle); }
+.repo-modal .readme-more { color: var(--accent); font-family: var(--font-title); }
+
+/* ---------- Skeletons ---------- */
+.repo-modal .skeleton-line,
+.repo-modal .skeleton-block { border-radius: var(--paper-radius); }
+
+/* ============================================================
+   Guide
+   ============================================================ */
+.repo-modal.guide-modal-dialog {
+  background: var(--bg);
+}
+.guide-modal-dialog .modal-header { background: var(--panel); }
+.guide-modal-dialog .modal-title-text { gap: 2px; }
+.guide-modal-dialog .modal-title-text h2 { font-size: 21px; }
+
+.guide-modal-dialog .guide-nav-bar {
+  background: var(--panel-subtle);
+  border-bottom: 1px solid var(--line);
+}
+.guide-modal-dialog .guide-nav-tab {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.guide-modal-dialog .guide-nav-tab:hover { color: var(--text); }
+.guide-modal-dialog .guide-nav-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.guide-modal-dialog .guide-modal-body {
+  background: var(--bg);
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.guide-modal-dialog .guide-section-content { color: var(--text); }
+.guide-modal-dialog .guide-section-content h3,
+.guide-modal-dialog .platform-guide-pane h3,
+.guide-modal-dialog .guide-card h4,
+.guide-modal-dialog .guide-step-body h4,
+.guide-modal-dialog .step-head h4 {
+  font-family: var(--font-title);
+  color: var(--text);
+}
+.guide-modal-dialog .guide-section-content p,
+.guide-modal-dialog .guide-section-content li { line-height: 1.6; }
+
+.guide-modal-dialog .guide-intro-banner {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--paper-radius);
+  font-family: var(--font-title);
+  font-size: 14px;
+  color: var(--text);
+}
+
+/* App selectors */
+.guide-modal-dialog .platform-btn {
+  border-radius: var(--paper-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.guide-modal-dialog .platform-btn:hover { color: var(--text); border-color: var(--line-strong); }
+.guide-modal-dialog .platform-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Cards and steps */
+.guide-modal-dialog .guide-card,
+.guide-modal-dialog .guide-card.inspector-card,
+.guide-modal-dialog .playbook-step-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-sm);
+}
+.guide-modal-dialog .guide-card.inspector-card { border-style: dashed; background: var(--panel-subtle); }
+.guide-modal-dialog .guide-step-n,
+.guide-modal-dialog .step-badge {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  border-radius: 50%;
+}
+.guide-modal-dialog .step-badge { border-radius: var(--paper-radius); }
+.guide-modal-dialog .cheatsheet-item {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.guide-modal-dialog .cheatsheet-item strong { color: var(--text); }
+.guide-modal-dialog .cheatsheet-item span { color: var(--muted); }
+
+/* Folds */
+.guide-modal-dialog .guide-fold {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.guide-modal-dialog .guide-fold > summary { color: var(--text); }
+.guide-modal-dialog .guide-fold > summary:hover { color: var(--accent); }
+.guide-modal-dialog .guide-fold > summary::before { color: var(--accent); }
+
+/* Starter questions and open link */
+.guide-modal-dialog .guide-try {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  color: var(--text);
+}
+.guide-modal-dialog .guide-try:hover { border-color: var(--accent); background: var(--accent-soft); }
+.guide-modal-dialog .guide-try-copy { color: var(--accent); font-family: var(--font-mono); }
+.guide-modal-dialog .guide-open-link {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--paper-radius);
+  box-shadow: var(--shadow-sm);
+}
+.guide-modal-dialog .guide-open-link:hover { background: var(--accent-hover); filter: none; }
+.guide-modal-dialog .guide-can-do li {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+}
+.guide-modal-dialog .guide-can-do code { font-family: var(--font-mono); color: var(--muted); }
+
+/* Code blocks: wrap by default, but cap very long lines and scroll both ways */
+.guide-modal-dialog .guide-code-box {
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  max-width: 100%;
+}
+.guide-modal-dialog .guide-code-bar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.guide-modal-dialog .guide-code-title { font-family: var(--font-mono); color: var(--muted); }
+.guide-modal-dialog .guide-code-inner {
+  max-height: min(46vh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.guide-modal-dialog .guide-code-pre {
+  font-family: var(--font-mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  padding-right: 64px; /* clear the floating copy button */
+}
+
+/* Tables */
+.guide-modal-dialog .guide-table-wrap {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--paper-radius);
+  overflow-x: auto;
+}
+.guide-modal-dialog .guide-table th {
+  background: var(--panel-subtle);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-bottom: 3px double var(--line);
+}
+.guide-modal-dialog .guide-table td { border-bottom: 1px solid var(--line); color: var(--text); }
+
+/* ============================================================
+   Narrow screens. Legacy mobile rules use single classes, so
+   restate the paddings these scoped rules would otherwise pin.
+   ============================================================ */
+@media (max-width: 720px) {
+  .repo-modal .modal-header { padding: 12px 14px; }
+  .repo-modal .modal-body { padding: 16px 14px 40px; }
+  .repo-modal .modal-overview { padding: 14px; }
+  .repo-modal .modal-title-text h2,
+  .repo-modal .modal-title-text .repo-owner { font-size: 19px; }
+  .repo-modal .drawer-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .repo-modal .stat-box { border-bottom: 1px solid var(--line); }
+  .guide-modal-dialog .guide-modal-body { padding: 16px 14px; }
+  .guide-modal-dialog .guide-nav-tab { font-size: 10.5px; letter-spacing: 0.02em; }
+}
+
+.repo-modal .repo-type-menu-list { scrollbar-color: var(--line) var(--panel); }

@@ -1,3 +1,4 @@
+import PaperPicker from "./paper/SortPicker";
 import {
   Children,
   useCallback,
@@ -5,11 +6,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { langColor } from "./ago";
 import { fetchDiscover, fetchDiscoverNiches, fetchRepos, fetchSimilar, isTransient } from "./api";
 import {
   ActivityDot,
@@ -18,23 +17,22 @@ import {
   MoneyMark,
   PaperMark,
   ribbonFor,
-  RibbonTag,
   starTier,
-  themeVisual,
+  themeIcon,
 } from "./discoverBadges";
 import {
   IconBookmark,
   IconChevronLeft,
   IconChevronRight,
-  IconCoin,
+  IconLayers,
   IconCompass,
-  IconGraduationCap,
+  IconBookOpen,
   IconHistory,
   IconLoader,
   IconPause,
   IconPlay,
   IconReset,
-  IconRobot,
+  IconSparkles,
   IconShuffle,
   IconStar,
   IconTerminal,
@@ -42,8 +40,8 @@ import {
   IconX,
 } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
-import { PosterCard, PosterSkeleton } from "./PosterCard";
-import { fmtStars, OwnerAvatar } from "./RepoList";
+import { PosterCard, PosterSkeleton, RepoInitial, RepoName } from "./PosterCard";
+import { fmtStars } from "./RepoList";
 import { PROFILE_STORAGE_KEY, type ListState } from "./state";
 import type { DiscoverNiche, DiscoverProfileId, DiscoverTheme, Facet, Repo } from "./types";
 
@@ -61,6 +59,9 @@ const MARQUEE_MIN_ITEMS = 6;
 const QUICK_LANGUAGES = ["Python", "TypeScript", "Rust", "Go", "JavaScript"];
 const EXTRA_LANGUAGES = ["Java", "C++", "C#", "C", "Ruby", "PHP", "Swift", "Kotlin", "Dart", "Shell", "Zig", "Elixir"];
 
+const LANGUAGE_LABELS = new Map([...QUICK_LANGUAGES, ...EXTRA_LANGUAGES].map((name) => [name.toLowerCase(), name]));
+const languageLabel = (name: string) => LANGUAGE_LABELS.get(name.toLowerCase()) ?? name;
+
 interface ProfileDef {
   id: DiscoverProfileId;
   label: string;
@@ -73,36 +74,36 @@ const PROFILES: ProfileDef[] = [
   {
     id: "all",
     label: "Explorer",
-    blurb: "Broad serendipity",
+    blurb: "Across the catalog",
     Icon: IconCompass,
     themes: ["rising", "gems", "new", "open", "alternatives", "agents", "llm", "money", "devtools", "ml", "finance", "security", "random"],
   },
   {
     id: "founder",
     label: "Builders & Founders",
-    blurb: "Commercial OSS and SaaS bases",
-    Icon: IconCoin,
+    blurb: "SaaS and apps",
+    Icon: IconLayers,
     themes: ["money", "alternatives", "starters", "rising", "finance", "open", "gems"],
   },
   {
     id: "ai",
     label: "AI & Research",
-    blurb: "Agents, LLMs and papers",
-    Icon: IconRobot,
+    blurb: "Models and tools",
+    Icon: IconSparkles,
     themes: ["agents", "llm", "ml", "papers", "rising", "new"],
   },
   {
     id: "dev",
     label: "Dev & Infra",
-    blurb: "Tooling, cloud and UI",
+    blurb: "Tools and databases",
     Icon: IconTerminal,
     themes: ["devtools", "infra", "frontend", "security", "alternatives", "gems"],
   },
   {
     id: "learn",
     label: "Learn & Curated",
-    blurb: "Awesome lists and tutorials",
-    Icon: IconGraduationCap,
+    blurb: "Projects to study",
+    Icon: IconBookOpen,
     themes: ["curated", "learning", "rising", "gems", "new", "random"],
   },
 ];
@@ -191,21 +192,24 @@ function StarTrend({ points }: { points: number[] | undefined }) {
   const max = Math.max(...points);
   const span = max - min || 1;
   const n = points.length;
+  const chartY = (value: number) => 52 - ((value - min) / span) * 44;
   const coords = points.map((v, i) => {
     const x = (i / (n - 1)) * 200;
-    const y = 52 - ((v - min) / span) * 44;
+    const y = chartY(v);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   const line = `M${coords.join(" L")}`;
   const gained = points[n - 1] - points[0];
   return (
     <figure className="discover-spotlight-chart">
-      <svg viewBox="0 0 200 60" preserveAspectRatio="none" role="img" aria-label={`Star trend over the last ${n} days`}>
+      <svg viewBox="-3 0 206 60" preserveAspectRatio="none" role="img" aria-label={`Star trend over the last ${n} days`}>
+        <path className="spot-chart-grid" d="M0 8H200 M0 30H200 M0 52H200" />
         <path d={`${line} L200,60 L0,60 Z`} className="spot-chart-fill" />
-        <path d={line} className="spot-chart-line" vectorEffect="non-scaling-stroke" />
+        <path d={line} pathLength={1} className="spot-chart-line" vectorEffect="non-scaling-stroke" />
+        <circle cx={200} cy={chartY(points[n - 1])} r={2} />
       </svg>
       <figcaption>
-        {n}-day stars{gained > 0 ? ` +${fmtStars(gained)}` : ""}
+        {n}-day stars {gained > 0 && <b>+{fmtStars(gained)}</b>}
       </figcaption>
     </figure>
   );
@@ -232,35 +236,54 @@ function SpotlightCard({
   onOpenTheme: (themeKey: string) => void;
   onOpenTopic: (topic: string) => void;
 }) {
+  // Suspend the auto-advance progress animation while offscreen or in a background tab.
+  const cardRef = useRef<HTMLElement | null>(null);
+  const [offscreen, setOffscreen] = useState(false);
+  const [tabHidden, setTabHidden] = useState(
+    () => typeof document !== "undefined" && document.hidden,
+  );
+  const hasPicks = picks.length > 0;
+  useEffect(() => {
+    const onVis = () => setTabHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    const el = cardRef.current;
+    const io =
+      el && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            setOffscreen(!entries.some((e) => e.isIntersecting));
+          })
+        : null;
+    if (el && io) io.observe(el);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      io?.disconnect();
+    };
+  }, [hasPicks]);
+
   const current = picks[index % picks.length];
   if (!current) return null;
 
   const { shelf, repo } = current;
-  const visual = themeVisual(shelf.key);
-  const owner = repo.full_name.split("/")[0] || "";
   const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
-  const ribbon = ribbonFor(repo);
   const tier = starTier(repo.stars);
   const topics = (repo.topics ?? []).slice(0, 4);
 
   return (
     <article
+      ref={cardRef}
       className="discover-spotlight"
-      style={{ "--theme-accent": visual.accent } as CSSProperties}
       aria-label={`Spotlight repository: ${repo.full_name}`}
     >
       <div className="discover-spotlight-top">
         <div className="discover-spotlight-kicker">
-          <span className="discover-spotlight-badge">Spotlight</span>
+          <span className="discover-spotlight-badge"><IconSparkles size={16} /> Spotlight</span>
           <button
             type="button"
             className="discover-spotlight-theme"
             onClick={() => onOpenTheme(shelf.key)}
           >
-            <visual.Icon size={13} />
             <span>{shelf.title}</span>
           </button>
-          <RibbonTag kind={ribbon} repo={repo} />
         </div>
 
         {picks.length > 1 && (
@@ -291,7 +314,7 @@ function SpotlightCard({
       <div className="discover-spotlight-body">
         <div className="discover-spotlight-main">
           <div className="discover-spotlight-title-row">
-            <OwnerAvatar owner={owner} size={48} />
+            <RepoInitial fullName={repo.full_name} />
             <div className="discover-spotlight-names">
               <a
                 className="discover-spotlight-repo"
@@ -300,7 +323,7 @@ function SpotlightCard({
                 rel="noreferrer"
                 onClick={(e) => e.stopPropagation()}
               >
-                {repo.full_name}
+                <RepoName fullName={repo.full_name} />
               </a>
               <div className="discover-spotlight-stats">
                 <span className={`poster-star tier-${tier}`}>
@@ -310,16 +333,7 @@ function SpotlightCard({
                 {repo.gain_7d != null && repo.gain_7d > 0 && (
                   <span className="poster-gain">+{fmtStars(repo.gain_7d)} / 7d</span>
                 )}
-                {repo.language && (
-                  <span className="poster-lang">
-                    <span
-                      className="poster-lang-dot"
-                      style={{ backgroundColor: langColor(repo.language) }}
-                      aria-hidden="true"
-                    />
-                    <span>{repo.language}</span>
-                  </span>
-                )}
+                {repo.language && <span>{repo.language}</span>}
                 <ActivityDot pushedAt={repo.pushed_at} />
                 <AwesomeMark count={repo.lists_count} />
                 <PaperMark count={repo.papers_count} />
@@ -343,14 +357,14 @@ function SpotlightCard({
                   title={`Browse ${topic}`}
                   onClick={() => onOpenTopic(topic)}
                 >
-                  {topic}
+                  #{topic}
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        <StarTrend points={repo.sparkline} />
+        <StarTrend key={repo.ghr_id} points={repo.sparkline} />
 
         <div className="discover-spotlight-cta">
           <button
@@ -367,7 +381,7 @@ function SpotlightCard({
             aria-pressed={saved}
             onClick={() => onToggleSaved(repo.full_name)}
           >
-            <IconBookmark size={14} filled={saved} />
+            <IconBookmark size={16} filled={saved} />
             <span>{saved ? "Saved" : "Save"}</span>
           </button>
         </div>
@@ -378,6 +392,7 @@ function SpotlightCard({
           key={`${index}-${repo.ghr_id}`}
           className="discover-spotlight-progress"
           aria-hidden="true"
+          style={offscreen || tabHidden ? { animationPlayState: "paused" } : undefined}
           onAnimationEnd={() => onCycle((index + 1) % picks.length)}
         />
       )}
@@ -635,7 +650,6 @@ function PersonalShelf({
   title,
   blurb,
   icon,
-  accent,
   repos,
   rowIndex,
   paused,
@@ -649,7 +663,6 @@ function PersonalShelf({
   title: string;
   blurb?: string;
   icon: ReactNode;
-  accent: string;
   repos: Repo[];
   rowIndex: number;
   paused: boolean;
@@ -664,7 +677,6 @@ function PersonalShelf({
     <section
       className="discover-shelf discover-shelf-personal"
       aria-label={title}
-      style={{ "--theme-accent": accent } as CSSProperties}
     >
       <div className="discover-shelf-head discover-shelf-band">
         <span className="discover-shelf-icon" aria-hidden="true">{icon}</span>
@@ -773,10 +785,12 @@ export default function DiscoverView(props: {
   recentRepos?: string[];
   onClearRecent?: () => void;
   languageOptions?: Facet[];
+  /** A dialog owned by the shell (Guide) is open: suspend automatic motion. */
+  overlayOpen?: boolean;
 }) {
   const {
     state, onChange, onOpenRepo, savedRepos, onToggleSaved, totalRepos,
-    recentRepos = [], onClearRecent, languageOptions,
+    recentRepos = [], onClearRecent, languageOptions, overlayOpen = false,
   } = props;
   const [sessionSeed] = useState<number>(() => getOrCreateSessionSeed());
   const seed = parseSeedParam(state.seed) ?? sessionSeed;
@@ -810,7 +824,7 @@ export default function DiscoverView(props: {
   };
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [similarFor, setSimilarFor] = useState<Repo | null>(null);
-  const railsPaused = !motionOn || Boolean(state.repo) || similarFor !== null;
+  const railsPaused = !motionOn || overlayOpen || Boolean(state.repo) || similarFor !== null;
 
   const q = useQuery({
     queryKey: ["discover", seed, state.theme, state.theme ? "" : profile.id, lensKey] as const,
@@ -1005,9 +1019,10 @@ export default function DiscoverView(props: {
     try { localStorage.setItem(PROFILE_STORAGE_KEY, id); } catch { /* ignore */ }
     onChange({ profile: id }, false);
   };
+  const selectedLanguages = new Set(state.dlanguages.map((name) => name.toLowerCase()));
   const toggleLanguage = (lang: string) => {
-    const next = state.dlanguages.includes(lang)
-      ? state.dlanguages.filter((l) => l !== lang)
+    const next = selectedLanguages.has(lang.toLowerCase())
+      ? state.dlanguages.filter((l) => l.toLowerCase() !== lang.toLowerCase())
       : [...state.dlanguages, lang];
     onChange({ dlanguages: next }, false);
   };
@@ -1032,18 +1047,19 @@ export default function DiscoverView(props: {
     )
   );
 
-  const quickLangs = [...QUICK_LANGUAGES, ...state.dlanguages.filter((l) => !QUICK_LANGUAGES.includes(l))];
+  const quickLangs = [...new Set([...QUICK_LANGUAGES, ...state.dlanguages.map(languageLabel)])];
+  const quickKeys = new Set(quickLangs.map((name) => name.toLowerCase()));
   const pickerLangs = (
     languageOptions && languageOptions.length > 0
       ? languageOptions.slice(0, 40).map((f) => f.value)
       : EXTRA_LANGUAGES
-  ).filter((l) => !quickLangs.includes(l));
+  ).filter((l) => !quickKeys.has(l.toLowerCase()));
 
   const lensBar = (
     <div className="discover-lens-bar" role="group" aria-label="Discover lenses">
       <span className="discover-lens-label">Lenses</span>
       {quickLangs.map((lang) => {
-        const on = state.dlanguages.includes(lang);
+        const on = selectedLanguages.has(lang.toLowerCase());
         return (
           <button
             key={lang}
@@ -1052,25 +1068,17 @@ export default function DiscoverView(props: {
             aria-pressed={on}
             onClick={() => toggleLanguage(lang)}
           >
-            <span className="poster-lang-dot" style={{ backgroundColor: langColor(lang) }} aria-hidden="true" />
             <span>{lang}</span>
           </button>
         );
       })}
       {pickerLangs.length > 0 && (
-        <select
-          className="discover-lens-select"
-          aria-label="Add language lens"
+        <PaperPicker
+          kind="lens"
+          options={pickerLangs.map((lang) => [lang, languageLabel(lang)] as const)}
           value=""
-          onChange={(e) => {
-            if (e.target.value) toggleLanguage(e.target.value);
-          }}
-        >
-          <option value="">+ Language</option>
-          {pickerLangs.map((l) => (
-            <option key={l} value={l}>{l}</option>
-          ))}
-        </select>
+          onChange={toggleLanguage}
+        />
       )}
       <button
         type="button"
@@ -1079,7 +1087,7 @@ export default function DiscoverView(props: {
         title="Only permissively licensed repos (safe for commercial use)"
         onClick={() => onChange({ dpermissive: !state.dpermissive }, false)}
       >
-        Permissive / SaaS-safe
+        Permissive
       </button>
       <button
         type="button"
@@ -1115,13 +1123,12 @@ export default function DiscoverView(props: {
       data?.themes.find((t) => t.key === state.theme) ??
       (data?.themes.length === 1 ? data.themes[0] : undefined);
     const loadingExpanded = q.isFetching && !expandedTheme;
-    const expandedVisual = themeVisual(expandedTheme?.key ?? state.theme);
+    const ExpandedIcon = themeIcon(expandedTheme?.key ?? state.theme);
 
     return (
       <section className="discover" aria-busy={q.isFetching}>
         <div
           className="discover-expanded-head discover-shelf-band"
-          style={{ "--theme-accent": expandedVisual.accent } as CSSProperties}
         >
           <div className="discover-expanded-left">
             <button
@@ -1134,7 +1141,7 @@ export default function DiscoverView(props: {
             </button>
 
             <span className="discover-shelf-icon" aria-hidden="true">
-              <expandedVisual.Icon size={18} />
+              <ExpandedIcon size={18} />
             </span>
 
             {expandedTheme ? (
@@ -1233,14 +1240,14 @@ export default function DiscoverView(props: {
     <section className="discover" aria-busy={q.isFetching}>
       <header className="discover-hero">
         <div className="discover-hero-copy">
-          <div className="discover-hero-kicker">
-            <IconCompass size={15} />
-            <span>Discover</span>
-          </div>
+          <h2 className="discover-hero-kicker">
+            <IconCompass size={20} />
+            Discover
+          </h2>
           <p className="discover-hero-text">
             {totalRepos != null
-              ? `Curated random slices across ${totalRepos.toLocaleString()} repositories.`
-              : "Curated random slices across the catalog."}
+              ? `Curated picks across ${totalRepos.toLocaleString()} open-source repositories.`
+              : "Curated picks across the catalog."}
           </p>
         </div>
 
@@ -1291,7 +1298,7 @@ export default function DiscoverView(props: {
               title={p.blurb}
               onClick={() => selectProfile(p.id)}
             >
-              <p.Icon size={14} />
+              <p.Icon size={16} />
               <span className="discover-profile-label">{p.label}</span>
               <span className="discover-profile-blurb">{p.blurb}</span>
             </button>
@@ -1306,7 +1313,7 @@ export default function DiscoverView(props: {
       {nicheList.length > 0 && (
         <div className="discover-niches" role="group" aria-label="Breakout niches this week">
           <span className="discover-niches-label">
-            <IconTrendingUp size={13} />
+            <IconTrendingUp size={16} />
             <span>Breakout niches</span>
           </span>
           <div className="discover-niches-strip">
@@ -1320,7 +1327,6 @@ export default function DiscoverView(props: {
               >
                 <span className="discover-niche-topic">#{n.topic}</span>
                 <span className="discover-niche-gain">+{fmtStars(n.gain_7d)} / 7d</span>
-                <span className="discover-niche-repos">{n.repos} repos</span>
               </button>
             ))}
           </div>
@@ -1333,7 +1339,7 @@ export default function DiscoverView(props: {
           index={spotlightIdx}
           onCycle={setSpotlightIdx}
           saved={isSaved(activeSpotlight.repo.full_name)}
-          autoRotate={motionOn && !reducedMotion && !state.repo && similarFor === null}
+          autoRotate={motionOn && !reducedMotion && !overlayOpen && !state.repo && similarFor === null}
           onOpenRepo={onOpenRepo}
           onToggleSaved={onToggleSaved}
           onOpenTheme={(themeKey) => onChange({ theme: themeKey }, false)}
@@ -1344,18 +1350,17 @@ export default function DiscoverView(props: {
       {!loadingInitial && shelves.length > 0 && (
         <nav className="discover-jump-bar" aria-label="Jump to theme">
           {shelves.map((shelf) => {
-            const visual = themeVisual(shelf.key);
+            const ShelfIcon = themeIcon(shelf.key);
             const active = activeJumpKey === shelf.key;
             return (
               <button
                 key={shelf.key}
                 type="button"
                 className={`discover-jump-pill${active ? " active" : ""}`}
-                style={{ "--theme-accent": visual.accent } as CSSProperties}
                 aria-current={active ? "true" : undefined}
                 onClick={() => handleJumpToTheme(shelf.key)}
               >
-                <visual.Icon size={13} />
+                <ShelfIcon size={16} />
                 <span>{shelf.title}</span>
               </button>
             );
@@ -1369,7 +1374,6 @@ export default function DiscoverView(props: {
             title="Because you saved…"
             blurb={`Similar to ${savedShelf.sources.join(", ")}`}
             icon={<IconBookmark size={18} />}
-            accent="#6366f1"
             repos={savedShelf.repos}
             rowIndex={0}
             paused={railsPaused}
@@ -1389,7 +1393,6 @@ export default function DiscoverView(props: {
               key={shelfIdx}
               className="discover-shelf discover-shelf-skeleton"
               aria-hidden="true"
-              style={{ "--theme-accent": "var(--accent)" } as CSSProperties}
             >
               <div className="discover-shelf-head discover-shelf-band">
                 <span className="discover-shelf-icon" />
@@ -1410,7 +1413,7 @@ export default function DiscoverView(props: {
           {shelves.map((shelf, shelfIdx) => {
             const busy = Boolean(shelfBusy[shelf.key]);
             const err = shelfError[shelf.key];
-            const visual = themeVisual(shelf.key);
+            const ShelfIcon = themeIcon(shelf.key);
             return (
               <section
                 key={shelf.key}
@@ -1420,20 +1423,18 @@ export default function DiscoverView(props: {
                 data-theme-key={shelf.key}
                 className="discover-shelf"
                 aria-label={shelf.title}
-                style={{ "--theme-accent": visual.accent } as CSSProperties}
               >
                 <div className="discover-shelf-head discover-shelf-band">
                   <span className="discover-shelf-icon" aria-hidden="true">
-                    <visual.Icon size={18} />
+                    <ShelfIcon size={18} />
                   </span>
                   <div className="discover-shelf-meta">
                     <div className="discover-shelf-title-row">
-                      <h2 className="discover-shelf-title">{shelf.title}</h2>
+                      <h2 className="discover-shelf-title" title={shelf.blurb || undefined}>{shelf.title}</h2>
                       <span className="discover-count" title={`${shelf.total.toLocaleString()} repositories`}>
                         {shelf.total.toLocaleString()}
                       </span>
                     </div>
-                    {shelf.blurb && <p className="discover-shelf-blurb">{shelf.blurb}</p>}
                   </div>
 
                   <div className="discover-shelf-actions">
@@ -1454,7 +1455,7 @@ export default function DiscoverView(props: {
                       title={`View all ${shelf.title}`}
                       onClick={() => onChange({ theme: shelf.key }, false)}
                     >
-                      <span>View all</span>
+                      <span>See all</span>
                       <IconChevronRight size={12} />
                     </button>
                   </div>
@@ -1522,7 +1523,6 @@ export default function DiscoverView(props: {
           <PersonalShelf
             title="Recently viewed"
             icon={<IconHistory size={18} />}
-            accent="#64748b"
             repos={recentList}
             rowIndex={1}
             paused={railsPaused}

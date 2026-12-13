@@ -247,8 +247,9 @@ export function DetailsButton(props: {
         onOpen();
       }}
     >
-      <IconSidebar size={14} />
-      {!compact && <span className="details-btn-label">Details</span>}
+      {compact ? <IconSidebar size={14} /> : (
+        <><span className="details-btn-label">Details</span><IconChevronRight size={16} /></>
+      )}
     </button>
   );
 }
@@ -543,7 +544,7 @@ export default function RepoList(props: {
         props.error && <div className="error-banner" role="alert">Could not load repositories: {props.error.message}</div>
       )}
 
-      <div className="repo-table" role="table" aria-label="Repositories" aria-busy={props.loading}>
+      <div className={`repo-table${s.view === "list" ? " repo-table--browse" : ""}`} role="table" aria-label="Repositories" aria-busy={props.loading}>
         {showHead ? (
           <div className="rt-head" role="row">
             <div className="rt-cell rt-num rt-rank" role="columnheader" aria-label="Rank">#</div>

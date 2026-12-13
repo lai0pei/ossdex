@@ -1486,9 +1486,12 @@ def _build_explore(db: ReadDb) -> dict:
             gains.get(gid, 0),
         )
     # canonical display casing: the most frequent spelling per lowercase language
+    # No VISIBLE filter on purpose: it would force a row lookup per repo in the wide `repos` table
+    # (seconds on a big database) while this only needs counts to pick a spelling, so the
+    # covering `repos_language` index alone answers it.
     spellings: dict[str, Counter] = {}
     for lang, n in db.query(
-        f"SELECT language, COUNT(*) FROM repos WHERE {VISIBLE} AND language IS NOT NULL "
+        "SELECT language, COUNT(*) FROM repos WHERE language IS NOT NULL "
         "AND language <> '' GROUP BY language"
     ):
         spellings.setdefault(lang.lower(), Counter())[lang] += n

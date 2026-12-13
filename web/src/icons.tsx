@@ -8,7 +8,7 @@ const base = (size = 14): SVGProps<SVGSVGElement> => ({
   viewBox: "0 0 24 24",
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1.85,
+  strokeWidth: 1.8,
   strokeLinecap: "round",
   strokeLinejoin: "round",
   "aria-hidden": true,
@@ -47,8 +47,7 @@ export function IconLogo({ size = 18, ...p }: IconProps) {
 export function IconSearch({ size = 15, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <circle cx="11" cy="11" r="7.5" fill="currentColor" fillOpacity="0.07" />
-      <path d="m20.5 20.5-4.15-4.15" />
+      <path d="M17 17l5 5M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0" />
     </svg>
   );
 }
@@ -56,13 +55,7 @@ export function IconSearch({ size = 15, ...p }: IconProps) {
 export function IconSparkles({ size = 15, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path
-        d="M11.5 2.5 9.8 7.9a2 2 0 0 1-1.4 1.4L3 11l5.4 1.7a2 2 0 0 1 1.4 1.4l1.7 5.4 1.7-5.4a2 2 0 0 1 1.4-1.4L20 11l-5.4-1.7a2 2 0 0 1-1.4-1.4L11.5 2.5Z"
-        fill="currentColor"
-        fillOpacity="0.16"
-      />
-      <path d="M19 3v3.5" />
-      <path d="M17.25 4.75h3.5" />
+      <path d="M10 3Q9 12 2 12q7 0 8 9 1-9 8-9-7 0-8-9ZM19 2v6M16 5h6" />
     </svg>
   );
 }
@@ -95,9 +88,7 @@ export function IconReset({ size = 12, ...p }: IconProps) {
 export function IconCode({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m16 17 5-5-5-5" />
-      <path d="m8 7-5 5 5 5" />
-      <path d="m13.5 4-3 16" strokeOpacity="0.65" />
+      <path d="M7 6l-6 6 6 6m10-12 6 6-6 6M14 3l-4 18" />
     </svg>
   );
 }
@@ -105,10 +96,7 @@ export function IconCode({ size = 13, ...p }: IconProps) {
 export function IconHash({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <line x1="4" x2="20" y1="9" y2="9" />
-      <line x1="4" x2="20" y1="15" y2="15" />
-      <line x1="10" x2="8" y1="3" y2="21" />
-      <line x1="16" x2="14" y1="3" y2="21" />
+      <path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18" />
     </svg>
   );
 }
@@ -116,7 +104,7 @@ export function IconHash({ size = 13, ...p }: IconProps) {
 export function IconStar({ size = 13, filled = false, ...p }: IconProps & { filled?: boolean }) {
   return (
     <svg {...base(size)} fill={filled ? "currentColor" : "none"} {...p}>
-      <path d="M12 2.4 14.95 8.4l6.62.96-4.79 4.67 1.13 6.59L12 17.5l-5.91 3.12 1.13-6.59-4.79-4.67 6.62-.96L12 2.4Z" />
+      <path d="M12 2l3 6.6 7 1-5.1 5 1.2 7L12 18l-6.1 3.6 1.2-7L2 9.6l7-1Z" />
     </svg>
   );
 }
@@ -124,8 +112,7 @@ export function IconStar({ size = 13, filled = false, ...p }: IconProps & { fill
 export function IconTrendingUp({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m22 7-8.5 8.5-5-5L2 17" />
-      <path d="M16 7h6v6" />
+      <path d="M2 18l7-8 4 4 9-10m-7 0h7v7" />
     </svg>
   );
 }
@@ -192,8 +179,7 @@ export function IconRepo({ size = 15, ...p }: IconProps) {
 export function IconExternal({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="M7 17 17 7" />
-      <path d="M8 7h9v9" />
+      <path d="M5 19 19 5M6 5h13v13" />
     </svg>
   );
 }
@@ -230,7 +216,7 @@ export function IconSort({ size = 13, ...p }: IconProps) {
 export function IconChevronLeft({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m15 18-6-6 6-6" />
+      <path d="M15 5l-7 7 7 7" />
     </svg>
   );
 }
@@ -238,7 +224,7 @@ export function IconChevronLeft({ size = 14, ...p }: IconProps) {
 export function IconChevronRight({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m9 18 6-6-6-6" />
+      <path d="M9 5l7 7-7 7" />
     </svg>
   );
 }
@@ -246,7 +232,7 @@ export function IconChevronRight({ size = 14, ...p }: IconProps) {
 export function IconChevronDown({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m6 9 6 6 6-6" />
+      <path d="M19 9l-7 7-7-7" />
     </svg>
   );
 }
@@ -333,8 +319,7 @@ export function IconSidebar({ size = 13, ...p }: IconProps) {
 export function IconX({ size = 15, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
+      <path d="M5 5l14 14M5 19 19 5" />
     </svg>
   );
 }
@@ -358,16 +343,7 @@ export function IconCheck({ size = 13, ...p }: IconProps) {
 export function IconBookOpen({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path
-        d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"
-        fill="currentColor"
-        fillOpacity="0.08"
-      />
-      <path
-        d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"
-        fill="currentColor"
-        fillOpacity="0.08"
-      />
+      <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" />
     </svg>
   );
 }
@@ -375,12 +351,7 @@ export function IconBookOpen({ size = 14, ...p }: IconProps) {
 export function IconLayoutList({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <rect width="7" height="5" x="3" y="4" rx="1" fill="currentColor" fillOpacity="0.12" />
-      <rect width="7" height="5" x="3" y="15" rx="1" fill="currentColor" fillOpacity="0.12" />
-      <path d="M14 5h7" />
-      <path d="M14 8h5" />
-      <path d="M14 16h7" />
-      <path d="M14 19h5" />
+      <path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1" />
     </svg>
   );
 }
@@ -388,10 +359,7 @@ export function IconLayoutList({ size = 14, ...p }: IconProps) {
 export function IconLayoutGrid({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <rect width="7" height="7" x="3" y="3" rx="1.75" fill="currentColor" fillOpacity="0.12" />
-      <rect width="7" height="7" x="14" y="3" rx="1.75" fill="currentColor" fillOpacity="0.12" />
-      <rect width="7" height="7" x="14" y="14" rx="1.75" fill="currentColor" fillOpacity="0.12" />
-      <rect width="7" height="7" x="3" y="14" rx="1.75" fill="currentColor" fillOpacity="0.12" />
+      <path d="M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z" />
     </svg>
   );
 }
@@ -399,15 +367,7 @@ export function IconLayoutGrid({ size = 14, ...p }: IconProps) {
 export function IconSun({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <circle cx="12" cy="12" r="4" fill="currentColor" fillOpacity="0.16" />
-      <path d="M12 2v2" />
-      <path d="M12 20v2" />
-      <path d="m4.93 4.93 1.41 1.41" />
-      <path d="m17.66 17.66 1.41 1.41" />
-      <path d="M2 12h2" />
-      <path d="M20 12h2" />
-      <path d="m6.34 17.66-1.41 1.41" />
-      <path d="m19.07 4.93-1.41 1.41" />
+      <path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4" />
     </svg>
   );
 }
@@ -415,11 +375,7 @@ export function IconSun({ size = 14, ...p }: IconProps) {
 export function IconMoon({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path
-        d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"
-        fill="currentColor"
-        fillOpacity="0.14"
-      />
+      <path d="M21 14a9.5 9.5 0 0 1-11-11A9.5 9.5 0 1 0 21 14Z" />
     </svg>
   );
 }
@@ -427,7 +383,7 @@ export function IconMoon({ size = 14, ...p }: IconProps) {
 export function IconBookmark({ size = 13, filled = false, ...p }: IconProps & { filled?: boolean }) {
   return (
     <svg {...base(size)} fill={filled ? "currentColor" : "none"} {...p}>
-      <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+      <path d="M5 4q0-1 1-1h12q1 0 1 1v17l-7-5-7 5Z" />
     </svg>
   );
 }
@@ -477,12 +433,7 @@ export function IconInfo({ size = 13, ...p }: IconProps) {
 export function IconCompass({ size = 13, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <circle cx="12" cy="12" r="9.5" />
-      <polygon
-        points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"
-        fill="currentColor"
-        fillOpacity="0.14"
-      />
+      <path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M16 8l-2 6-6 2 2-6Z" />
     </svg>
   );
 }
@@ -490,11 +441,7 @@ export function IconCompass({ size = 13, ...p }: IconProps) {
 export function IconShuffle({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22" />
-      <path d="m18 2 4 4-4 4" />
-      <path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2" />
-      <path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8" />
-      <path d="m18 14 4 4-4 4" />
+      <path d="M3 6h2c6 0 7 12 13 12h3m-3-3 3 3-3 3M3 18h2q2 0 4-3m6-7q1-2 4-2h2m-3-3 3 3-3 3" />
     </svg>
   );
 }
@@ -610,9 +557,7 @@ export function IconBrain({ size = 14, ...p }: IconProps) {
 export function IconTerminal({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <rect width="18" height="16" x="3" y="4" rx="2.5" fill="currentColor" fillOpacity="0.08" />
-      <path d="m7.5 10 3 2.5-3 2.5" />
-      <path d="M13 15h3.5" />
+      <path d="M4 6l6 6-6 6m9 0h7" />
     </svg>
   );
 }
@@ -630,9 +575,7 @@ export function IconLock({ size = 14, ...p }: IconProps) {
 export function IconGem({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="M6 3h12l4 6-10 12L2 9Z" fill="currentColor" fillOpacity="0.12" />
-      <path d="M11 3 8 9l4 12 4-12-3-6" />
-      <path d="M2 9h20" />
+      <path d="M2 9l5-6h10l5 6-10 12ZM2 9h20M12 21 8 9l4-6 4 6-4 12" />
     </svg>
   );
 }
@@ -694,8 +637,7 @@ export function IconCandles({ size = 14, ...p }: IconProps) {
 export function IconPause({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" fillOpacity="0.15" />
-      <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" fillOpacity="0.15" />
+      <path d="M8 5v14M16 5v14" />
     </svg>
   );
 }
@@ -703,7 +645,7 @@ export function IconPause({ size = 14, ...p }: IconProps) {
 export function IconPlay({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="M7 4.5v15l12-7.5z" fill="currentColor" fillOpacity="0.15" />
+      <path d="M6 4l13 8-13 8Z" />
     </svg>
   );
 }
@@ -711,9 +653,7 @@ export function IconPlay({ size = 14, ...p }: IconProps) {
 export function IconLayers({ size = 14, ...p }: IconProps) {
   return (
     <svg {...base(size)} {...p}>
-      <path d="m12 3 9 4.5-9 4.5-9-4.5z" fill="currentColor" fillOpacity="0.12" />
-      <path d="m3 12 9 4.5 9-4.5" />
-      <path d="m3 16.5 9 4.5 9-4.5" />
+      <path d="M2 7 12 2l10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5" />
     </svg>
   );
 }
@@ -763,6 +703,24 @@ export function IconSimilar({ size = 14, ...p }: IconProps) {
     <svg {...base(size)} {...p}>
       <rect x="8" y="8" width="13" height="13" rx="2.5" />
       <path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" />
+    </svg>
+  );
+}
+
+export function IconCornerDownLeft({ size = 13, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="m9 10-5 5 5 5" />
+      <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+    </svg>
+  );
+}
+
+export function IconPlus({ size = 13, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
     </svg>
   );
 }

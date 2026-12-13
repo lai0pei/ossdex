@@ -1,9 +1,10 @@
+import PaperPicker from "./paper/SortPicker";
 import { useMemo, useState } from "react";
 import { Fragment } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchTrending, isTransient } from "./api";
 import { SimilarSheet } from "./DiscoverView";
-import { IconBookmark, IconLoader, IconTrendingUp } from "./icons";
+import { IconBookmark, IconChevronDown, IconLoader, IconTrendingUp } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
 import { RepoRow } from "./RepoList";
 import type { ListState } from "./state";
@@ -16,9 +17,9 @@ import {
 import type { Repo, TrendingDev, TrendingKind, TrendingRepo, TrendingSince } from "./types";
 
 const SINCE_OPTIONS: [TrendingSince, string, string][] = [
-  ["daily", "Today", "★ today"],
-  ["weekly", "This week", "★ week"],
-  ["monthly", "This month", "★ month"],
+  ["daily", "Today", "Gain 1d"],
+  ["weekly", "This week", "Gain 7d"],
+  ["monthly", "This month", "Gain 30d"],
 ];
 
 const KIND_OPTIONS: [TrendingKind, string][] = [
@@ -26,10 +27,11 @@ const KIND_OPTIONS: [TrendingKind, string][] = [
   ["developers", "Developers"],
 ];
 
-type SortKey = "rank" | "gain" | "newest";
+type SortKey = "rank" | "gain" | "stars" | "newest";
 const SORT_OPTIONS: [SortKey, string][] = [
   ["rank", "Rank"],
   ["gain", "Star gain"],
+  ["stars", "Total stars"],
   ["newest", "Newest"],
 ];
 type SourceFilter = "all" | "github" | "ossdex";
@@ -64,6 +66,7 @@ export default function TrendingView(props: {
   const [lang, setLang] = useState<string | null>(null);
   const [topic, setTopic] = useState<string | null>(null);
   const [permissive, setPermissive] = useState(false);
+  const [moreFilters, setMoreFilters] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [source, setSource] = useState<SourceFilter>("all");
   const [sort, setSort] = useState<SortKey>("rank");
@@ -91,7 +94,7 @@ export default function TrendingView(props: {
   const showHead = !(data && data.items.length === 0);
   // labels follow the window of the rows on screen (keepPreviousData may still show the old period)
   const win = data?.since ?? s.tsince;
-  const gainLabel = SINCE_OPTIONS.find(([v]) => v === win)?.[2] ?? "★ today";
+  const gainLabel = SINCE_OPTIONS.find(([v]) => v === win)?.[2] ?? "Gain 1d";
   const gainWindowText = win === "daily" ? "today" : win === "weekly" ? "this week" : "this month";
   const isRepos = s.tkind === "repos";
   const repoItems = useMemo(
@@ -122,6 +125,7 @@ export default function TrendingView(props: {
         (source === "all" || (r.source ?? "github") === source),
     );
     if (sort === "gain") return [...list].sort((a, b) => (b.stars_gained ?? -1) - (a.stars_gained ?? -1));
+    if (sort === "stars") return [...list].sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1));
     if (sort === "newest") {
       return [...list].sort((a, b) => (Date.parse(b.created_at ?? "") || 0) - (Date.parse(a.created_at ?? "") || 0));
     }
@@ -156,12 +160,10 @@ export default function TrendingView(props: {
     period: win,
   });
 
-  // cards: GitHub rows (podium for the top 3 by rank) then the ossdex band; other sorts are one flat grid
+  // Rank is local to each source. Other sorts combine both feeds.
   const splitSections = sort === "rank";
-  const ghShown = splitSections ? shown.filter((i) => i.source !== "ossdex") : shown;
+  const gridItems = splitSections ? shown.filter((i) => i.source !== "ossdex") : shown;
   const ossdexShown = splitSections ? shown.filter((i) => i.source === "ossdex") : [];
-  const podium = splitSections ? ghShown.filter((i) => i.rank <= 3).slice(0, 3) : [];
-  const gridItems = splitSections ? ghShown.filter((i) => !podium.includes(i)) : ghShown;
   const stale = delayedLoading ? " stale" : "";
 
   const progress = (
@@ -177,70 +179,70 @@ export default function TrendingView(props: {
   );
 
   return (
-    <section className="list">
-      <div className="trending-bar trending-hero">
-        <div className="trending-controls">
-          <div className="segmented" role="tablist" aria-label="Trending category">
-            {KIND_OPTIONS.map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                role="tab"
-                aria-selected={s.tkind === val}
-                className={`seg-btn ${s.tkind === val ? "active" : ""}`}
-                onClick={() => onChange({ tkind: val }, false)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="segmented" role="radiogroup" aria-label="Trending period">
-            {SINCE_OPTIONS.map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                role="radio"
-                aria-checked={s.tsince === val}
-                className={`seg-btn ${s.tsince === val ? "active" : ""}`}
-                onClick={() => onChange({ tsince: val }, false)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {isRepos && (
-            <div className="segmented trending-viewtoggle" role="radiogroup" aria-label="View mode">
-              {(["cards", "table"] as ViewMode[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={viewMode === m}
-                  className={`seg-btn ${viewMode === m ? "active" : ""}`}
-                  onClick={() => setViewMode(m)}
-                >
-                  {m === "cards" ? "Cards" : "Table"}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="trending-meta muted small font-mono">
+    <section className="list paper-chapter">
+      <header className="chapter-head">
+        <h1><IconTrendingUp /> Trending</h1>
+        <p>
           <span>{ossdexOnly ? "ossdex rising" : hasOssdex ? "GitHub Trending + ossdex rising" : "GitHub Trending"}</span>
           {ossdexOnly ? (
-            data?.gain_day && <span> · as of {data.gain_day}</span>
+            data?.gain_day && <span> · as of <time>{data.gain_day}</time></span>
           ) : (
             <>
-              {data?.day && <span> · as of {data.day}</span>}
+              {data?.day && <span> · as of <time>{data.day}</time></span>}
               {hasOssdex && data?.gain_day && data.gain_day !== data.day && (
                 <span> · ossdex as of {data.gain_day}</span>
               )}
             </>
           )}
+        </p>
+      </header>
+      <div className="chapter-tools">
+        <div className="chapter-switch" role="tablist" aria-label="Trending category">
+          {KIND_OPTIONS.map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              role="tab"
+              aria-selected={s.tkind === val}
+              className={`seg-btn ${s.tkind === val ? "active" : ""}`}
+              onClick={() => onChange({ tkind: val }, false)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
+
+        <div className="chapter-switch" role="radiogroup" aria-label="Trending period">
+          {SINCE_OPTIONS.map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              role="radio"
+              aria-checked={s.tsince === val}
+              className={`seg-btn ${s.tsince === val ? "active" : ""}`}
+              onClick={() => onChange({ tsince: val }, false)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {isRepos && (
+          <div className="chapter-switch" role="radiogroup" aria-label="View mode">
+            {(["cards", "table"] as ViewMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={viewMode === m}
+                className={`seg-btn ${viewMode === m ? "active" : ""}`}
+                onClick={() => setViewMode(m)}
+              >
+                {m === "cards" ? "Cards" : "Table"}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {retrying ? (
@@ -266,41 +268,17 @@ export default function TrendingView(props: {
 
       {isRepos && repoItems.length > 0 && (
         <>
-          <div className="trending-filterbar" role="group" aria-label="Filter trending repositories">
-            <select
-              className="trending-filter-select"
-              aria-label="Language"
+          <div className="chapter-tools" role="group" aria-label="Filter trending repositories">
+            <PaperPicker
+              kind="language"
               value={lang ?? ""}
-              onChange={(e) => setLang(e.target.value || null)}
-            >
-              <option value="">All languages</option>
-              {languageOptions.map((l) => (
-                <option key={l} value={l}>{l}</option>
-              ))}
-            </select>
-            <button type="button" className={`chip ${permissive ? "active" : ""}`} aria-pressed={permissive} onClick={() => setPermissive((v) => !v)}>
-              Permissive license
+              options={[["", "All"], ...languageOptions.map((l) => [l, l] as const)]}
+              onChange={(value) => setLang(value || null)}
+            />
+            <button type="button" className="trending-more" aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}>
+              More filters{(topic || fresh || permissive || source !== "all") && " (active)"} <IconChevronDown size={14} />
             </button>
-            <button type="button" className={`chip ${fresh ? "active" : ""}`} aria-pressed={fresh} onClick={() => setFresh((v) => !v)}>
-              New (&lt;{NEW_DAYS}d)
-            </button>
-            {hasOssdex && (
-              <div className="segmented" role="radiogroup" aria-label="Source">
-                {([["all", "All"], ["github", "GitHub"], ["ossdex", "ossdex"]] as [SourceFilter, string][]).map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={source === v}
-                    className={`seg-btn ${source === v ? "active" : ""}`}
-                    onClick={() => setSource(v)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="segmented trending-sort" role="radiogroup" aria-label="Sort">
+            <div className="chapter-switch" role="radiogroup" aria-label="Sort">
               {SORT_OPTIONS.map(([v, label]) => (
                 <button
                   key={v}
@@ -314,28 +292,59 @@ export default function TrendingView(props: {
                 </button>
               ))}
             </div>
-            {filtersActive && (
-              <button type="button" className="chip" onClick={resetFilters}>
-                Clear filters
-              </button>
-            )}
           </div>
+          {moreFilters && (
+            <div className="trending-extra">
+              <div className="chapter-switch">
+                <button type="button" className={`chip ${permissive ? "active" : ""}`} aria-pressed={permissive} onClick={() => setPermissive((v) => !v)}>
+                  Permissive license
+                </button>
+                <button type="button" className={`chip ${fresh ? "active" : ""}`} aria-pressed={fresh} onClick={() => setFresh((v) => !v)}>
+                  New (&lt;{NEW_DAYS}d)
+                </button>
+                {hasOssdex && (
+                  <div className="chapter-switch" role="radiogroup" aria-label="Source">
+                    {([["all", "All"], ["github", "GitHub"], ["ossdex", "ossdex"]] as [SourceFilter, string][]).map(([v, label]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        role="radio"
+                        aria-checked={source === v}
+                        className={`seg-btn ${source === v ? "active" : ""}`}
+                        onClick={() => setSource(v)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {filtersActive && (
+                  <button type="button" className="chip" onClick={resetFilters}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
 
-          {(hotLangs.length > 0 || hotTopics.length > 0) && (
-            <div className="trending-chips" role="group" aria-label="Hot topics and languages">
-              <span className="muted small">Hot now</span>
-              {hotLangs.map(([l, n]) => (
-                <button key={`l-${l}`} type="button" className={`chip ${lang === l ? "active" : ""}`} aria-pressed={lang === l} onClick={() => setLang(lang === l ? null : l)}>
-                  {l} <span className="muted">{n}</span>
-                </button>
-              ))}
-              {hotTopics.map(([t, n]) => (
-                <button key={`t-${t}`} type="button" className={`chip ${topic === t ? "active" : ""}`} aria-pressed={topic === t} onClick={() => setTopic(topic === t ? null : t)}>
-                  #{t} <span className="muted">{n}</span>
-                </button>
-              ))}
+              {(hotLangs.length > 0 || hotTopics.length > 0) && (
+                <div className="trending-chips" role="group" aria-label="Hot topics and languages">
+                  <span className="muted small">Hot now</span>
+                  {hotLangs.map(([l, n]) => (
+                    <button key={`l-${l}`} type="button" className={`chip ${lang === l ? "active" : ""}`} aria-pressed={lang === l} onClick={() => setLang(lang === l ? null : l)}>
+                      {l} <span className="muted">{n}</span>
+                    </button>
+                  ))}
+                  {hotTopics.map(([t, n]) => (
+                    <button key={`t-${t}`} type="button" className={`chip ${topic === t ? "active" : ""}`} aria-pressed={topic === t} onClick={() => setTopic(topic === t ? null : t)}>
+                      #{t} <span className="muted">{n}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
+          <div className="chapter-count" role="status">
+            {shown.length} {shown.length === 1 ? "repository" : "repositories"}
+          </div>
         </>
       )}
 
@@ -343,20 +352,8 @@ export default function TrendingView(props: {
         <div className={`trending-cards${stale}`} aria-busy={q.isFetching}>
           {progress}
           {q.isFetching && !data && (
-            <>
-              <div className="trending-podium">
-                {Array.from({ length: 3 }).map((_, i) => <TrendingRepoSkeleton key={i} podium />)}
-              </div>
-              <div className="trending-grid">
-                {Array.from({ length: 9 }).map((_, i) => <TrendingRepoSkeleton key={i} />)}
-              </div>
-            </>
-          )}
-          {podium.length > 0 && (
-            <div className="trending-podium">
-              {podium.map((item) => (
-                <TrendingRepoCard key={`${item.rank}-${item.full_name}`} {...cardProps(item)} podium />
-              ))}
+            <div className="trending-grid">
+              {Array.from({ length: 12 }).map((_, i) => <TrendingRepoSkeleton key={i} />)}
             </div>
           )}
           {gridItems.length > 0 && (
@@ -394,7 +391,7 @@ export default function TrendingView(props: {
           )}
         </div>
       ) : isRepos ? (
-          <div className="repo-table" role="table" aria-label="Trending repositories" aria-busy={q.isFetching}>
+          <div className="repo-table repo-table--browse" role="table" aria-label="Trending repositories" aria-busy={q.isFetching}>
             {showHead ? (
               <div className="rt-head" role="row">
                 <div className="rt-cell rt-num rt-rank" role="columnheader" aria-label="Rank">#</div>

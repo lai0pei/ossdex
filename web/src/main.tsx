@@ -4,6 +4,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import { HttpError, isTransient } from "./api";
 import "./styles.css";
+import "./paper/base.css";
+import "./paper/shell.css";
+import "./paper/browse.css";
+import "./paper/discover.css";
+import "./paper/chapters.css";
+import "./paper/dialogs.css";
 
 const MAX_RETRIES = 4;
 

@@ -18,47 +18,18 @@ export function agoWithDate(iso: string): string {
   return rtf.format(-Math.floor(secs / size), unit);
 }
 
-const LANG_COLORS: Record<string, string> = {
-  typescript: "#3178c6",
-  javascript: "#f1e05a",
-  python: "#3572A5",
-  go: "#00ADD8",
-  rust: "#dea584",
-  java: "#b07219",
-  "c++": "#f34b7d",
-  c: "#555555",
-  "c#": "#178600",
-  ruby: "#701516",
-  php: "#4F5D95",
-  swift: "#F05138",
-  kotlin: "#A97BFF",
-  dart: "#00B4AB",
-  shell: "#89e051",
-  html: "#e34c26",
-  css: "#563d7c",
-  vue: "#41b883",
-  svelte: "#ff3e00",
-  zig: "#ec915c",
-  elixir: "#6e4a7e",
-  haskell: "#5e5086",
-  lua: "#000080",
-  scala: "#c22d40",
-  r: "#198CE7",
-  julia: "#a270ba",
-  clojure: "#db5855",
-  jupyter: "#DA5B0B",
-  "jupyter notebook": "#DA5B0B",
-};
+// Fixed colors for the languages in the Paper legend. Other languages reuse the same inks.
+const PAPER_INKS = ["#a53f24", "#345e55", "#bf852d", "#506181", "#813e53", "#809063", "#8c6450", "#856b9c", "#61777c", "#c96738"];
+const PAPER_LANGUAGES = ["rust", "go", "typescript", "c++", "python", "dart", "java", "php", "c"];
 
-/** Returns a GitHub-style hex color for a programming language, or a deterministic fallback. */
 export function langColor(lang: string | null | undefined): string {
-  if (!lang) return "#8b95a7";
+  if (!lang) return "var(--muted)";
   const key = lang.toLowerCase();
-  if (LANG_COLORS[key]) return LANG_COLORS[key];
+  const index = PAPER_LANGUAGES.indexOf(key);
+  if (index >= 0) return PAPER_INKS[index];
   let hash = 0;
   for (let i = 0; i < key.length; i++) {
-    hash = key.charCodeAt(i) + ((hash << 5) - hash);
+    hash = (key.charCodeAt(i) + ((hash << 5) - hash)) | 0;
   }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 62%, 52%)`;
+  return PAPER_INKS[Math.abs(hash) % PAPER_INKS.length];
 }
