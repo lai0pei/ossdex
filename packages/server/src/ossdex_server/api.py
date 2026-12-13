@@ -229,11 +229,30 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
         seed: int = Query(..., ge=0, le=2147483647),
         theme: str | None = None,
         per: int = Query(6, ge=1, le=24),
+        themes: Annotated[list[str], Query(max_length=30)] = [],  # noqa: B006
+        languages: Annotated[list[str], Query(max_length=10)] = [],  # noqa: B006
+        permissive_only: bool = False,
+        active_only: bool = False,
     ) -> dict:
         try:
-            return rq.discover(db, seed, per=per, theme=theme or None)
+            return rq.discover(
+                db, seed, per=per, theme=theme or None, themes_filter=themes, languages=languages,
+                permissive_only=permissive_only, active_only=active_only,
+            )
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
+
+    @get("/api/discover/niches")
+    def discover_niches(
+        languages: Annotated[list[str], Query(max_length=10)] = [],  # noqa: B006
+        permissive_only: bool = False,
+        active_only: bool = False,
+        limit: int = Query(8, ge=1, le=16),
+    ) -> dict:
+        return rq.discover_niches(
+            db, languages=languages, permissive_only=permissive_only, active_only=active_only,
+            limit=limit,
+        )
 
     @get("/api/repos")
     def repos(

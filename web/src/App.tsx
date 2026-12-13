@@ -39,6 +39,15 @@ export default function App() {
       return [];
     }
   });
+  const [recentRepos, setRecentRepos] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("ossdex.recentRepos");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string").slice(0, 15) : [];
+    } catch {
+      return [];
+    }
+  });
   const [showGuide, setShowGuide] = useState(false);
   const [composing, setComposing] = useState(false);
   const composingRef = useRef(false);
@@ -152,7 +161,23 @@ export default function App() {
     placeholderData: keepPreviousData,
     enabled: !inTrending,
   });
-  const openRepo = useCallback((repo: string) => update({ repo }, false), [update]);
+  const openRepo = useCallback(
+    (repo: string) => {
+      if (repo) {
+        setRecentRepos((prev) => {
+          const next = [repo, ...prev.filter((r) => r.toLowerCase() !== repo.toLowerCase())].slice(0, 15);
+          try { localStorage.setItem("ossdex.recentRepos", JSON.stringify(next)); } catch { /* ignore */ }
+          return next;
+        });
+      }
+      update({ repo }, false);
+    },
+    [update],
+  );
+  const clearRecentRepos = useCallback(() => {
+    setRecentRepos([]);
+    try { localStorage.removeItem("ossdex.recentRepos"); } catch { /* ignore */ }
+  }, []);
   const searchBusy = useDelayedFlag(
     !inTrending && !inDiscover && repos.isFetching && (state.q.trim() !== "" || state.within.length > 0),
     250,
@@ -368,6 +393,9 @@ export default function App() {
                 savedRepos={savedRepos}
                 onToggleSaved={toggleSaved}
                 totalRepos={st?.repos}
+                recentRepos={recentRepos}
+                onClearRecent={clearRecentRepos}
+                languageOptions={facets.data?.languages}
               />
             ) : (
               <>

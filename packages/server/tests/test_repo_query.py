@@ -555,7 +555,8 @@ def _seed_discover_db(path):
     cols = [r[1] for r in c.execute("PRAGMA table_info(repos)")]
     next_id = 3000
 
-    def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok", signals=None, funding="[]"):
+    def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok", signals=None, funding="[]",
+            language=None, license=None, gain=None):
         nonlocal next_id
         ghr_id = next_id
         row = dict(zip(cols, base))
@@ -570,13 +571,23 @@ def _seed_discover_db(path):
             pushed_at=pushed,
             created_at=created,
         )
+        if language:
+            row["language"] = language
+        if license:
+            row["license"] = license
         c.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(row.values()))
         if signals is not None or funding != "[]":
             c.execute(
                 "INSERT INTO repo_money(ghr_id, funding, signals, readme_sha) VALUES (?, ?, ?, ?)",
                 (ghr_id, funding, json.dumps(signals or []), f"sha{ghr_id}"),
             )
+        if gain is not None:  # 7-day star gain measured back from the newest snapshot day
+            c.executemany(
+                "INSERT INTO repo_stats(ghr_id, day, stars, forks) VALUES (?, ?, ?, 0)",
+                [(ghr_id, "2026-10-20", stars - gain), (ghr_id, "2026-10-27", stars)],
+            )
         next_id += 1
+        return ghr_id
 
     # open theme (only name after '/' starting with open)
     add("org/open-alpha", ["tools"])
@@ -605,6 +616,28 @@ def _seed_discover_db(path):
     add("org/dev-two", ["devops"])
     add("org/sec-one", ["security"])
     add("org/sec-two", ["privacy"])
+    # profile themes
+    add("org/start-one", ["saas"])
+    add("org/start-two", ["boilerplate"])
+    add("org/infra-one", ["kubernetes"])
+    add("org/infra-two", ["redis"])
+    add("org/ui-one", ["react"])
+    add("org/ui-two", ["svelte"])
+    add("org/learn-one", ["roadmap"])
+    add("org/learn-two", ["course"])
+    paper_id = add("org/paper-one", ["misc"])
+    add("org/paper-hidden", ["misc"], status="filtered")
+    c.execute("INSERT INTO repo_papers(ghr_id, arxiv_id) VALUES (?, '2401.00001')", (paper_id,))
+    c.execute("INSERT INTO repo_papers(ghr_id, arxiv_id) VALUES (?, '2401.00001')", (next_id - 1,))
+    list_id = add("org/awesome-list", ["awesome"])
+    cur_id = add("org/curated-one", ["misc"])
+    c.execute("INSERT INTO repo_lists(ghr_id, list_id) VALUES (?, ?)", (cur_id, list_id))
+    # five Rust repos gaining stars under one non-language topic (a "niche"), plus a weak one
+    for n, g in enumerate((300, 200, 100, 60, 40)):
+        add(f"org/surge-{n}", ["surging", "rust"], stars=2000, language="Rust", gain=g,
+            license="GPL-3.0" if n == 4 else None, pushed="2026-10-20" if n else "2026-06-01")
+    add("org/tiny-rise", ["lonely"], stars=2000, gain=30)
+    add("org/flat", ["surging"], stars=2000, gain=0)
     # hidden gem & new this year
     add("org/gem-one", ["misc"], stars=2000, pushed="2026-10-20", created="2022-01-01")
     add("org/new-one", ["misc"], stars=5000, pushed="2026-10-20", created="2026-06-01")
@@ -628,6 +661,19 @@ def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
         money_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(money_ids))}
         assert money_names == {"org/money-one", "org/money-two"}
         assert not (money_names & hidden)
+
+        def names(key):
+            return {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(rq.theme_ids(db_facts, key)))}
+
+        assert names("starters") == {"org/start-one", "org/start-two"}
+        assert names("infra") == {"org/infra-one", "org/infra-two", "acme/rust-db"}
+        assert names("frontend") == {"org/ui-one", "org/ui-two"}
+        assert names("learning") == {"org/learn-one", "org/learn-two"}
+        assert names("papers") == {"org/paper-one"}
+        assert names("curated") == {"org/curated-one"}
+        rising = names("rising")
+        assert {"org/surge-0", "org/surge-4", "org/tiny-rise"} <= rising
+        assert "org/flat" not in rising and not (rising & hidden)
 
         finance_ids = rq.theme_ids(db_facts, "finance")
         finance_names = {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(finance_ids))}
@@ -708,3 +754,76 @@ def test_discover_omits_empty_themes_handles_missing_stats_and_invalidates_cache
         assert after == (4001,)
     finally:
         d.close()
+
+
+def test_discover_lenses_theme_filter_and_niches(db_path):
+    _seed_discover_db(db_path)
+    db = ReadDb(db_path)
+    try:
+        def shelf_names(res):
+            return {s["key"]: {i["full_name"] for i in s["items"]} for s in res["themes"]}
+
+        # themes_filter selects and orders shelves; unknown keys raise
+        res = rq.discover(db, seed=3, per=24, themes_filter=["gems", "ml", "gems"])
+        assert [s["key"] for s in res["themes"]] == ["gems", "ml"]
+        with pytest.raises(ValueError):
+            rq.discover(db, seed=3, themes_filter=["bogus"])
+
+        # language lens: shelves hold only matching repos and totals shrink to match
+        plain = rq.discover(db, seed=3, per=24, theme="rising")["themes"][0]
+        rust = rq.discover(db, seed=3, per=24, theme="rising", languages=["Rust"])["themes"][0]
+        assert {i["language"] for i in rust["items"]} == {"Rust"}
+        assert rust["total"] == len(rust["items"]) < plain["total"]
+
+        # active lens drops surge-0 (pushed in June), permissive lens drops the GPL repo
+        act = shelf_names(rq.discover(db, seed=3, per=24, theme="rising", languages=["rust"], active_only=True))
+        assert "org/surge-0" not in act["rising"] and "org/surge-1" in act["rising"]
+        perm = shelf_names(rq.discover(db, seed=3, per=24, theme="rising", languages=["rust"], permissive_only=True))
+        assert "org/surge-4" not in perm["rising"] and "org/surge-3" in perm["rising"]
+
+        # a lens that matches nothing omits every shelf
+        assert rq.discover(db, seed=3, languages=["cobol"])["themes"] == []
+
+        # niches: language names and topics under 5 gaining repos are not niches
+        niches = rq.discover_niches(db)["niches"]
+        top = niches[0]
+        assert top["topic"] == "surging" and top["repos"] == 5
+        assert top["gain_7d"] == 700 and top["median_gain"] == 100 and top["top_repo"] == "org/surge-0"
+        assert {"rust", "lonely"}.isdisjoint(n["topic"] for n in niches)
+        assert [n["topic"] for n in rq.discover_niches(db, limit=1)["niches"]] == ["surging"]
+        assert rq.discover_niches(db, permissive_only=True)["niches"] == []  # only 4 left
+        assert rq.discover_niches(db, permissive_only=True, min_repos=4)["niches"][0]["repos"] == 4
+        assert rq.discover_niches(db, languages=["cobol"])["niches"] == []
+
+        # same answers without repo_facts (older databases)
+        c = sqlite3.connect(db_path)
+        c.execute("DELETE FROM meta WHERE key = 'facts_ready'")
+        c.commit()
+        c.close()
+        raw = ReadDb(db_path)
+        try:
+            assert not raw.has_facts
+            assert rq.discover_niches(raw)["niches"] == niches
+            assert rq.theme_ids(raw, "rising") == rq.theme_ids(db, "rising")
+        finally:
+            raw.close()
+    finally:
+        db.close()
+
+
+def test_discover_new_themes_survive_missing_enrich_and_history(db_path):
+    c = sqlite3.connect(db_path)
+    for t in ("repo_lists", "repo_papers", "papers"):
+        c.execute(f"DROP TABLE {t}")
+    c.execute("DELETE FROM repo_stats")
+    c.commit()
+    c.close()
+    db = ReadDb(db_path)
+    try:
+        assert not db.has_enrich
+        for key in ("papers", "curated", "rising"):
+            assert rq.theme_ids(db, key) == ()
+        assert rq.discover_niches(db) == {"niches": []}
+        assert rq.discover(db, seed=1)["themes"]
+    finally:
+        db.close()

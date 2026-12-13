@@ -2,15 +2,21 @@ import type { ComponentType } from "react";
 import type { Repo } from "./types";
 import { agoWithDate } from "./ago";
 import {
+  IconAward,
   IconBrain,
   IconCandles,
   IconChat,
   IconCoin,
   IconCompass,
+  IconDatabase,
   IconDice,
   IconDoorOpen,
   IconFlame,
+  IconFlask,
   IconGem,
+  IconGraduationCap,
+  IconLayers,
+  IconLayout,
   IconLock,
   IconRobot,
   IconScale,
@@ -18,6 +24,7 @@ import {
   IconShieldCheck,
   IconSprout,
   IconTerminal,
+  IconTrendingUp,
 } from "./icons";
 import "./discoverBadges.css";
 
@@ -113,6 +120,13 @@ const THEME_VISUALS: Record<string, ThemeVisual> = {
   gems: { Icon: IconGem, accent: "#06b6d4" },
   new: { Icon: IconSprout, accent: "#22c55e" },
   random: { Icon: IconDice, accent: "#f97316" },
+  rising: { Icon: IconTrendingUp, accent: "#f43f5e" },
+  starters: { Icon: IconLayers, accent: "#0d9488" },
+  papers: { Icon: IconFlask, accent: "#a855f7" },
+  infra: { Icon: IconDatabase, accent: "#3b82f6" },
+  frontend: { Icon: IconLayout, accent: "#d946ef" },
+  curated: { Icon: IconAward, accent: "#eab308" },
+  learning: { Icon: IconGraduationCap, accent: "#10b981" },
 };
 
 const DEFAULT_THEME_VISUAL: ThemeVisual = {
@@ -244,5 +258,56 @@ export function ActivityDot({ pushedAt }: { pushedAt: string | null }) {
       aria-label={label}
       title={label}
     />
+  );
+}
+
+/** Normalized 14-day star-growth sparkline pinned to the bottom of a poster card. */
+export function CardWave({ points }: { points: number[] | undefined }) {
+  if (!points || points.length < 2) return null;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  if (max === min) return null;
+  const n = points.length;
+  const coords = points.map((v, i) => {
+    const x = (i / (n - 1)) * 100;
+    const y = 25 - ((v - min) / (max - min)) * 22;
+    return `${x.toFixed(2)},${y.toFixed(2)}`;
+  });
+  const line = `M${coords.join(" L")}`;
+  return (
+    <svg
+      className="card-wave"
+      viewBox="0 0 100 28"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={`${line} L100,28 L0,28 Z`} className="card-wave-fill" />
+      <path d={line} className="card-wave-line" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+/** Mark shown when a repo is featured in Awesome lists. */
+export function AwesomeMark({ count }: { count: number | undefined }) {
+  if (!count || count <= 0) return null;
+  const label = `Featured in ${count} Awesome list${count === 1 ? "" : "s"}`;
+  return (
+    <span className="mark-awesome" role="img" aria-label={label} title={label}>
+      <IconAward size={13} />
+      <span className="mark-count">{count}</span>
+    </span>
+  );
+}
+
+/** Mark shown when a repo's README links arXiv papers. */
+export function PaperMark({ count }: { count: number | undefined }) {
+  if (!count || count <= 0) return null;
+  const label = `Links ${count} arXiv paper${count === 1 ? "" : "s"}`;
+  return (
+    <span className="mark-paper" role="img" aria-label={label} title={label}>
+      <IconFlask size={13} />
+      <span className="mark-count">{count}</span>
+    </span>
   );
 }

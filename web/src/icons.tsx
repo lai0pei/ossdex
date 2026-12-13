@@ -690,3 +690,79 @@ export function IconCandles({ size = 14, ...p }: IconProps) {
     </svg>
   );
 }
+
+export function IconPause({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" fillOpacity="0.15" />
+      <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" fillOpacity="0.15" />
+    </svg>
+  );
+}
+
+export function IconPlay({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M7 4.5v15l12-7.5z" fill="currentColor" fillOpacity="0.15" />
+    </svg>
+  );
+}
+
+export function IconLayers({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="m12 3 9 4.5-9 4.5-9-4.5z" fill="currentColor" fillOpacity="0.12" />
+      <path d="m3 12 9 4.5 9-4.5" />
+      <path d="m3 16.5 9 4.5 9-4.5" />
+    </svg>
+  );
+}
+
+export function IconGraduationCap({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="m2 9 10-5 10 5-10 5z" fill="currentColor" fillOpacity="0.12" />
+      <path d="M6 11.5V16c0 1.4 2.7 3 6 3s6-1.6 6-3v-4.5" />
+      <path d="M22 9v6" />
+    </svg>
+  );
+}
+
+export function IconFlask({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <path d="M9 3h6" />
+      <path d="M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2.2h12.4a1.5 1.5 0 0 0 1.3-2.2L14 9V3" />
+      <path d="M7.5 15h9" />
+    </svg>
+  );
+}
+
+export function IconLayout({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" fill="currentColor" fillOpacity="0.1" />
+      <path d="M3 9.5h18" />
+      <path d="M9.5 9.5V20" />
+    </svg>
+  );
+}
+
+export function IconDatabase({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <ellipse cx="12" cy="5.5" rx="8" ry="3" fill="currentColor" fillOpacity="0.12" />
+      <path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13" />
+      <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+    </svg>
+  );
+}
+
+export function IconSimilar({ size = 14, ...p }: IconProps) {
+  return (
+    <svg {...base(size)} {...p}>
+      <rect x="8" y="8" width="13" height="13" rx="2.5" />
+      <path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" />
+    </svg>
+  );
+}

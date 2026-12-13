@@ -281,3 +281,18 @@
     transform: none;
   }
 }
+
+.poster-meta {
+  position: relative;
+  z-index: 1;
+}
+
+.poster-similar,
+.poster-live {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}

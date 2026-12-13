@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { TrendingKind, TrendingSince } from "./types";
+import type { DiscoverProfileId, TrendingKind, TrendingSince } from "./types";
 
 export const MAX_WITHIN = 8;
 export const MAX_WITHIN_LEN = 100;
@@ -37,6 +37,27 @@ export interface ListState {
   min_gain: string;
   gain_days: string; // "1" (daily), "7" (weekly) or "30" (monthly): the window min_gain is measured over
   repo: string; // repo open in the drawer
+  profile: DiscoverProfileId; // Discover profile (shelf lineup)
+  dlanguages: string[]; // Discover language lens
+  dpermissive: boolean; // Discover lens: permissive / commercial-safe licenses
+  dactive: boolean; // Discover lens: pushed within 30 days
+}
+
+export const PROFILE_STORAGE_KEY = "ossdex.discoverProfile";
+export const PROFILE_IDS: readonly DiscoverProfileId[] = ["all", "founder", "ai", "dev", "learn"];
+
+export function isProfileId(v: unknown): v is DiscoverProfileId {
+  return typeof v === "string" && (PROFILE_IDS as readonly string[]).includes(v);
+}
+
+function savedProfile(): DiscoverProfileId {
+  try {
+    const v = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (isProfileId(v)) return v;
+  } catch {
+    // storage unavailable
+  }
+  return "all";
 }
 
 export const DEFAULTS: ListState = {
@@ -71,10 +92,14 @@ export const DEFAULTS: ListState = {
   min_gain: "",
   gain_days: "1",
   repo: "",
+  profile: "all",
+  dlanguages: [],
+  dpermissive: false,
+  dactive: false,
 };
 
-const LISTS = ["within", "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money"] as const;
-const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended"] as const;
+const LISTS = ["within", "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money", "dlanguages"] as const;
+const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended", "dpermissive", "dactive"] as const;
 const LIST_PARAMS = [
   "q", "within", "readme", "sort", "page",
   "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money",
@@ -82,7 +107,9 @@ const LIST_PARAMS = [
   "created_after", "pushed_after", "pushed_before",
   "with_readme", "mentions_paper", "trended", "licensed_only", "min_gain", "gain_days",
 ] as const;
-const DISCOVER_STAY_KEYS = new Set<keyof ListState>(["repo", "theme", "seed", "view", "page"]);
+const DISCOVER_STAY_KEYS = new Set<keyof ListState>([
+  "repo", "theme", "seed", "view", "page", "profile", "dlanguages", "dpermissive", "dactive",
+]);
 
 export function parse(search: string): ListState {
   const p = new URLSearchParams(search);
@@ -103,6 +130,9 @@ export function parse(search: string): ListState {
       } else {
         s.view = LIST_PARAMS.some((param) => p.has(param)) ? "list" : "discover";
       }
+    } else if (k === "profile") {
+      const v = p.get("profile");
+      s.profile = isProfileId(v) ? v : savedProfile();
     } else if (k === "tsince") {
       const v = p.get("tsince");
       s.tsince = v === "weekly" || v === "monthly" ? v : "daily";
@@ -121,11 +151,16 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
   for (const k of Object.keys(DEFAULTS) as (keyof ListState)[]) {
     if (
       !withUi &&
-      (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed")
+      (k === "repo" || k === "page" || k === "view" || k === "tsince" || k === "tkind" || k === "theme" || k === "seed" ||
+        k === "profile" || k === "dlanguages" || k === "dpermissive" || k === "dactive")
     ) {
       continue;
     }
     const v = s[k];
+    if (k === "profile") {
+      if (v !== "all") p.set(k, v as string);
+      continue;
+    }
     if (Array.isArray(v)) v.forEach((x) => p.append(k, x));
     else if (typeof v === "boolean") {
       if (v !== DEFAULTS[k]) p.set(k, v ? "1" : "0");
@@ -185,6 +220,10 @@ export function useListState(): [ListState, (patch: Partial<ListState>, resetPag
           tkind: prev.tkind,
           seed: prev.seed,
           repo: prev.repo,
+          profile: prev.profile,
+          dlanguages: prev.dlanguages,
+          dpermissive: prev.dpermissive,
+          dactive: prev.dactive,
           ...patch,
           view: "discover",
         };

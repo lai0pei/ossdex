@@ -169,3 +169,13 @@ export interface DiscoverResponse {
   seed: number;
   themes: DiscoverTheme[];
 }
+
+export type DiscoverProfileId = "all" | "founder" | "ai" | "dev" | "learn";
+
+export interface DiscoverNiche {
+  topic: string;
+  repos: number;
+  gain_7d: number;
+  median_gain: number;
+  top_repo: string | null;
+}

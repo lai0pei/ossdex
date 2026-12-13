@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { serialize, type ListState } from "./state";
 import type {
+  DiscoverNiche,
   DiscoverResponse,
   Facet,
   Facets,
@@ -83,16 +84,47 @@ export const fetchTrending = <K extends TrendingKind>(
     `/api/trending?since=${since}&kind=${kind}&limit=30&backfill=1`,
     signal,
   );
-export const fetchDiscover = (
-  seed: number,
-  opts: { theme?: string; per?: number } = {},
-  signal?: AbortSignal,
-) => {
+export interface DiscoverOpts {
+  theme?: string;
+  themes?: string[];
+  per?: number;
+  languages?: string[];
+  permissive_only?: boolean;
+  active_only?: boolean;
+}
+
+function lensParams(params: URLSearchParams, opts: DiscoverOpts) {
+  opts.languages?.forEach((l) => params.append("languages", l));
+  if (opts.permissive_only) params.set("permissive_only", "true");
+  if (opts.active_only) params.set("active_only", "true");
+}
+
+export const fetchDiscover = (seed: number, opts: DiscoverOpts = {}, signal?: AbortSignal) => {
   const params = new URLSearchParams({ seed: String(seed) });
   if (opts.theme) params.set("theme", opts.theme);
+  opts.themes?.forEach((t) => params.append("themes", t));
   if (opts.per !== undefined) params.set("per", String(opts.per));
+  lensParams(params, opts);
   return getJson<DiscoverResponse>(`/api/discover?${params}`, signal);
 };
+
+/** Tolerates a bare array or an envelope such as {niches: [...]} / {items: [...]}. */
+export async function fetchDiscoverNiches(
+  opts: DiscoverOpts & { limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<DiscoverNiche[]> {
+  const params = new URLSearchParams();
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  lensParams(params, opts);
+  const body = await getJson<unknown>(`/api/discover/niches?${params}`, signal);
+  if (Array.isArray(body)) return body as DiscoverNiche[];
+  if (body && typeof body === "object") {
+    for (const v of Object.values(body as Record<string, unknown>)) {
+      if (Array.isArray(v)) return v as DiscoverNiche[];
+    }
+  }
+  return [];
+}
 
 export function fetchFacetValues(
   kind: "topics" | "lists",

@@ -564,8 +564,30 @@ def test_discover_api_contract_validation_cache_and_warmup(client, db):
     assert client.get("/api/discover", params={"seed": 1, "per": 25}).status_code == 422
     assert client.get("/api/discover", params={"seed": 1, "theme": "bogus"}).status_code == 422
 
+    # lens + themes params
+    two = client.get("/api/discover", params=[("seed", 1), ("themes", "random"), ("themes", "rising"), ("per", 24)])
+    assert [t["key"] for t in two.json()["themes"]] == ["random", "rising"]
+    lens = client.get("/api/discover", params=[("seed", 1), ("theme", "random"), ("per", 24), ("languages", "rust")])
+    assert [i["full_name"] for i in lens.json()["themes"][0]["items"]] == ["acme/rust-db"]
+    stale = client.get("/api/discover", params={"seed": 1, "theme": "random", "per": 24, "active_only": "true"})
+    assert "acme/rust-db" not in {i["full_name"] for i in stale.json()["themes"][0]["items"]}
+    nothing = client.get("/api/discover", params=[("seed", 1), ("languages", "cobol")])
+    assert nothing.status_code == 200 and nothing.json()["themes"] == []
+    assert client.get("/api/discover", params={"seed": 1, "themes": "bogus"}).status_code == 422
+
     # warm_cache populates theme_ids for all DISCOVER_THEMES
     client.app.state.warm_cache()
     version = db.data_version()
     for t in rq.DISCOVER_THEMES:
         assert db.get_theme_cache(version, t.key) is not None
+
+
+def test_discover_niches_api_contract(client):
+    r = client.get("/api/discover/niches")
+    assert r.status_code == 200
+    assert r.json() == {"niches": []}  # the fixture has no topic with 5 gaining repos
+    ok = client.get("/api/discover/niches", params=[("languages", "go"), ("permissive_only", "true"),
+                                                     ("active_only", "true"), ("limit", 16)])
+    assert ok.status_code == 200 and isinstance(ok.json()["niches"], list)
+    assert client.get("/api/discover/niches", params={"limit": 0}).status_code == 422
+    assert client.get("/api/discover/niches", params={"limit": 17}).status_code == 422

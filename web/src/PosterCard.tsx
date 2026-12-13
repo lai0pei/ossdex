@@ -2,13 +2,16 @@ import "./poster.css";
 import { langColor } from "./ago";
 import {
   ActivityDot,
+  AwesomeMark,
+  CardWave,
   LicenseMark,
   MoneyMark,
+  PaperMark,
   ribbonFor,
   RibbonTag,
   starTier,
 } from "./discoverBadges";
-import { IconBookmark, IconStar } from "./icons";
+import { IconBookmark, IconGlobe, IconSimilar, IconStar } from "./icons";
 import { DetailsButton, fmtStars, OwnerAvatar } from "./RepoList";
 import type { Repo } from "./types";
 
@@ -32,17 +35,20 @@ export function PosterCard({
   saved,
   onOpenRepo,
   onToggleSaved,
+  onFindSimilar,
 }: {
   repo: Repo;
   selected: boolean;
   saved: boolean;
   onOpenRepo: (fullName: string) => void;
   onToggleSaved: (fullName: string) => void;
+  onFindSimilar?: (repo: Repo) => void;
 }) {
   const owner = repo.full_name.split("/")[0] || "";
   const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
   const ribbon = ribbonFor(repo);
   const tier = starTier(repo.stars);
+  const liveUrl = repo.homepage && /^https?:\/\//i.test(repo.homepage) ? repo.homepage : null;
 
   return (
     <article
@@ -60,9 +66,37 @@ export function PosterCard({
         }
       }}
     >
+      <CardWave points={repo.sparkline} />
       <div className="poster-top">
         <RibbonTag kind={ribbon} repo={repo} />
         <div className={`poster-actions${saved ? " saved" : ""}`}>
+          {onFindSimilar && (
+            <button
+              type="button"
+              className="gh-ext-link poster-similar"
+              title="Similar repos"
+              aria-label={`Find repos similar to ${repo.full_name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFindSimilar(repo);
+              }}
+            >
+              <IconSimilar size={14} />
+            </button>
+          )}
+          {liveUrl && (
+            <a
+              className="gh-ext-link poster-live"
+              href={liveUrl}
+              target="_blank"
+              rel="noreferrer"
+              title="Live site / demo"
+              aria-label={`Open live site for ${repo.full_name}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <IconGlobe size={14} />
+            </a>
+          )}
           <DetailsButton
             fullName={repo.full_name}
             onOpen={() => onOpenRepo(repo.full_name)}
@@ -132,6 +166,8 @@ export function PosterCard({
 
         <div className="poster-meta-right">
           <ActivityDot pushedAt={repo.pushed_at} />
+          <AwesomeMark count={repo.lists_count} />
+          <PaperMark count={repo.papers_count} />
           <LicenseMark kind={repo.license_kind} license={repo.license} />
           <MoneyMark signals={repo.money_signals} />
         </div>

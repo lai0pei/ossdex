@@ -1,4 +1,5 @@
 import {
+  Children,
   useCallback,
   useEffect,
   useMemo,
@@ -9,11 +10,13 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { langColor } from "./ago";
-import { fetchDiscover, isTransient } from "./api";
+import { fetchDiscover, fetchDiscoverNiches, fetchRepos, fetchSimilar, isTransient } from "./api";
 import {
   ActivityDot,
+  AwesomeMark,
   LicenseMark,
   MoneyMark,
+  PaperMark,
   ribbonFor,
   RibbonTag,
   starTier,
@@ -23,16 +26,26 @@ import {
   IconBookmark,
   IconChevronLeft,
   IconChevronRight,
+  IconCoin,
   IconCompass,
+  IconGraduationCap,
+  IconHistory,
   IconLoader,
+  IconPause,
+  IconPlay,
+  IconReset,
+  IconRobot,
   IconShuffle,
   IconStar,
+  IconTerminal,
+  IconTrendingUp,
+  IconX,
 } from "./icons";
 import { useDelayedFlag, useElapsed } from "./loading";
 import { PosterCard, PosterSkeleton } from "./PosterCard";
 import { fmtStars, OwnerAvatar } from "./RepoList";
-import type { ListState } from "./state";
-import type { DiscoverTheme, Repo } from "./types";
+import { PROFILE_STORAGE_KEY, type ListState } from "./state";
+import type { DiscoverNiche, DiscoverProfileId, DiscoverTheme, Facet, Repo } from "./types";
 
 const SEED_STORAGE_KEY = "ossdex.discoverSeed";
 const MAX_SEED = 2_147_483_647;
@@ -41,6 +54,75 @@ const SKELETON_SHELF_COUNT = 4;
 const SKELETON_TILE_COUNT = 5;
 const SKELETON_EXPANDED_COUNT = 12;
 const MAX_SPOTLIGHTS = 3;
+const SHELF_CARD_COUNT = 15;
+const EXPANDED_CARD_COUNT = 24;
+const MOTION_STORAGE_KEY = "ossdex.discoverMotion";
+const MARQUEE_MIN_ITEMS = 6;
+const QUICK_LANGUAGES = ["Python", "TypeScript", "Rust", "Go", "JavaScript"];
+const EXTRA_LANGUAGES = ["Java", "C++", "C#", "C", "Ruby", "PHP", "Swift", "Kotlin", "Dart", "Shell", "Zig", "Elixir"];
+
+interface ProfileDef {
+  id: DiscoverProfileId;
+  label: string;
+  blurb: string;
+  Icon: (props: { size?: number }) => ReactNode;
+  themes: string[];
+}
+
+const PROFILES: ProfileDef[] = [
+  {
+    id: "all",
+    label: "Explorer",
+    blurb: "Broad serendipity",
+    Icon: IconCompass,
+    themes: ["rising", "gems", "new", "open", "alternatives", "agents", "llm", "money", "devtools", "ml", "finance", "security", "random"],
+  },
+  {
+    id: "founder",
+    label: "Builders & Founders",
+    blurb: "Commercial OSS and SaaS bases",
+    Icon: IconCoin,
+    themes: ["money", "alternatives", "starters", "rising", "finance", "open", "gems"],
+  },
+  {
+    id: "ai",
+    label: "AI & Research",
+    blurb: "Agents, LLMs and papers",
+    Icon: IconRobot,
+    themes: ["agents", "llm", "ml", "papers", "rising", "new"],
+  },
+  {
+    id: "dev",
+    label: "Dev & Infra",
+    blurb: "Tooling, cloud and UI",
+    Icon: IconTerminal,
+    themes: ["devtools", "infra", "frontend", "security", "alternatives", "gems"],
+  },
+  {
+    id: "learn",
+    label: "Learn & Curated",
+    blurb: "Awesome lists and tutorials",
+    Icon: IconGraduationCap,
+    themes: ["curated", "learning", "rising", "gems", "new", "random"],
+  },
+];
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return matches;
+}
 
 let memorySeedFallback: number | null = null;
 
@@ -103,22 +185,52 @@ function pickSpotlights(shelves: DiscoverTheme[]): SpotlightPick[] {
   return scored.slice(0, MAX_SPOTLIGHTS).map((entry) => entry.pick);
 }
 
+function StarTrend({ points }: { points: number[] | undefined }) {
+  if (!points || points.length < 2) return null;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min || 1;
+  const n = points.length;
+  const coords = points.map((v, i) => {
+    const x = (i / (n - 1)) * 200;
+    const y = 52 - ((v - min) / span) * 44;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const line = `M${coords.join(" L")}`;
+  const gained = points[n - 1] - points[0];
+  return (
+    <figure className="discover-spotlight-chart">
+      <svg viewBox="0 0 200 60" preserveAspectRatio="none" role="img" aria-label={`Star trend over the last ${n} days`}>
+        <path d={`${line} L200,60 L0,60 Z`} className="spot-chart-fill" />
+        <path d={line} className="spot-chart-line" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <figcaption>
+        {n}-day stars{gained > 0 ? ` +${fmtStars(gained)}` : ""}
+      </figcaption>
+    </figure>
+  );
+}
+
 function SpotlightCard({
   picks,
   index,
   onCycle,
   saved,
+  autoRotate,
   onOpenRepo,
   onToggleSaved,
   onOpenTheme,
+  onOpenTopic,
 }: {
   picks: SpotlightPick[];
   index: number;
   onCycle: (nextIndex: number) => void;
   saved: boolean;
+  autoRotate: boolean;
   onOpenRepo: (fullName: string) => void;
   onToggleSaved: (fullName: string) => void;
   onOpenTheme: (themeKey: string) => void;
+  onOpenTopic: (topic: string) => void;
 }) {
   const current = picks[index % picks.length];
   if (!current) return null;
@@ -209,6 +321,8 @@ function SpotlightCard({
                   </span>
                 )}
                 <ActivityDot pushedAt={repo.pushed_at} />
+                <AwesomeMark count={repo.lists_count} />
+                <PaperMark count={repo.papers_count} />
                 <LicenseMark kind={repo.license_kind} license={repo.license} />
                 <MoneyMark signals={repo.money_signals} />
               </div>
@@ -222,13 +336,21 @@ function SpotlightCard({
           {topics.length > 0 && (
             <div className="discover-spotlight-topics">
               {topics.map((topic) => (
-                <span key={topic} className="discover-spotlight-topic">
+                <button
+                  key={topic}
+                  type="button"
+                  className="discover-spotlight-topic"
+                  title={`Browse ${topic}`}
+                  onClick={() => onOpenTopic(topic)}
+                >
                   {topic}
-                </span>
+                </button>
               ))}
             </div>
           )}
         </div>
+
+        <StarTrend points={repo.sparkline} />
 
         <div className="discover-spotlight-cta">
           <button
@@ -250,19 +372,20 @@ function SpotlightCard({
           </button>
         </div>
       </div>
+
+      {autoRotate && picks.length > 1 && (
+        <span
+          key={`${index}-${repo.ghr_id}`}
+          className="discover-spotlight-progress"
+          aria-hidden="true"
+          onAnimationEnd={() => onCycle((index + 1) % picks.length)}
+        />
+      )}
     </article>
   );
 }
 
-function DiscoverRail({
-  label,
-  stale,
-  children,
-}: {
-  label: string;
-  stale: boolean;
-  children: ReactNode;
-}) {
+function NativeRail({ label, stale, children }: { label: string; stale: boolean; children: ReactNode }) {
   const railRef = useRef<HTMLDivElement | null>(null);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
@@ -293,32 +416,348 @@ function DiscoverRail({
   return (
     <div className="discover-rail-wrap">
       {canLeft && (
-        <button
-          type="button"
-          className="discover-rail-btn prev"
-          aria-label={`Scroll ${label} left`}
-          onClick={() => scrollByPage(-1)}
-        >
+        <button type="button" className="discover-rail-btn prev" aria-label={`Scroll ${label} left`} onClick={() => scrollByPage(-1)}>
           <IconChevronLeft size={16} />
         </button>
       )}
-      <div
-        ref={railRef}
-        className={`discover-rail${stale ? " stale" : ""}`}
-        onScroll={syncButtons}
-      >
+      <div ref={railRef} className={`discover-rail${stale ? " stale" : ""}`} onScroll={syncButtons}>
         {children}
       </div>
       {canRight && (
-        <button
-          type="button"
-          className="discover-rail-btn next"
-          aria-label={`Scroll ${label} right`}
-          onClick={() => scrollByPage(1)}
-        >
+        <button type="button" className="discover-rail-btn next" aria-label={`Scroll ${label} right`} onClick={() => scrollByPage(1)}>
           <IconChevronRight size={16} />
         </button>
       )}
+    </div>
+  );
+}
+
+interface MarqueeState {
+  offset: number;
+  nudge: number; // remaining px of an eased Prev/Next step
+  half: number;
+  raf: number;
+  last: number;
+  visible: boolean;
+  hovered: boolean;
+  focused: boolean;
+  paused: boolean;
+}
+
+/** Continuous right-to-left glide: a primary card set plus an inert clone, wrapped modulo one set width. */
+function MarqueeRail({
+  label,
+  stale,
+  rowIndex,
+  paused,
+  children,
+}: {
+  label: string;
+  stale: boolean;
+  rowIndex: number;
+  paused: boolean;
+  children: ReactNode;
+}) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const setRef = useRef<HTMLDivElement | null>(null);
+  const st = useRef<MarqueeState>({
+    offset: 0, nudge: 0, half: 0, raf: 0, last: 0,
+    visible: false, hovered: false, focused: false, paused,
+  });
+  const speed = 22 + (rowIndex % 3) * 4;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+
+  const apply = () => {
+    const s = st.current;
+    if (s.half > 0) s.offset = ((s.offset % s.half) + s.half) % s.half;
+    const el = trackRef.current;
+    if (el) el.style.transform = `translate3d(${-s.offset}px,0,0)`;
+  };
+
+  const kick = useCallback(() => {
+    const s = st.current;
+    if (s.raf) return;
+    s.last = 0;
+    const tick = (now: number) => {
+      s.raf = 0;
+      const dt = s.last ? Math.min(0.1, (now - s.last) / 1000) : 0;
+      s.last = now;
+      const gliding = s.visible && !s.paused && !s.hovered && !s.focused;
+      if (gliding) s.offset += speedRef.current * dt;
+      if (Math.abs(s.nudge) > 0.5) {
+        const step = s.nudge * Math.min(1, dt * 7);
+        s.offset += step;
+        s.nudge -= step;
+      } else {
+        s.nudge = 0;
+      }
+      apply();
+      if (s.visible && (gliding || s.nudge !== 0)) s.raf = requestAnimationFrame(tick);
+    };
+    s.raf = requestAnimationFrame(tick);
+  }, []);
+
+  useEffect(() => {
+    st.current.paused = paused;
+    kick();
+  }, [paused, kick]);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const set = setRef.current;
+    if (!wrap || !set) return;
+    const s = st.current;
+    const measure = () => {
+      s.half = set.getBoundingClientRect().width;
+      apply();
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(set);
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            s.visible = entries.some((e) => e.isIntersecting);
+            if (s.visible) kick();
+          })
+        : null;
+    if (io) io.observe(wrap);
+    else {
+      s.visible = true;
+      kick();
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      s.offset += e.deltaX;
+      apply();
+    };
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      ro?.disconnect();
+      io?.disconnect();
+      wrap.removeEventListener("wheel", onWheel);
+      cancelAnimationFrame(s.raf);
+      s.raf = 0;
+    };
+  }, [kick, children]);
+
+  const step = (dir: -1 | 1) => {
+    const first = setRef.current?.firstElementChild as HTMLElement | null;
+    const card = (first?.getBoundingClientRect().width ?? 270) + 14;
+    st.current.nudge += dir * card * 2;
+    kick();
+  };
+
+  const setHover = (v: boolean) => {
+    st.current.hovered = v;
+    kick();
+  };
+
+  const count = Children.count(children);
+
+  return (
+    <div
+      className="discover-rail-wrap"
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      onFocus={() => {
+        st.current.focused = true;
+        kick();
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          st.current.focused = false;
+          kick();
+        }
+      }}
+    >
+      <button type="button" className="discover-rail-btn prev" aria-label={`Slide ${label} back`} onClick={() => step(-1)}>
+        <IconChevronLeft size={16} />
+      </button>
+      <div ref={wrapRef} className={`discover-rail discover-rail-marquee${stale ? " stale" : ""}`}>
+        <div ref={trackRef} className="discover-marquee-track">
+          <div ref={setRef} className="discover-marquee-set">
+            {children}
+          </div>
+          <div
+            className="discover-marquee-set"
+            aria-hidden="true"
+            // @ts-expect-error `inert` is not in this React version's typings
+            inert=""
+            data-count={count}
+          >
+            {children}
+          </div>
+        </div>
+      </div>
+      <button type="button" className="discover-rail-btn next" aria-label={`Slide ${label} forward`} onClick={() => step(1)}>
+        <IconChevronRight size={16} />
+      </button>
+    </div>
+  );
+}
+
+function DiscoverRail({
+  label,
+  stale,
+  rowIndex,
+  paused,
+  itemCount,
+  children,
+}: {
+  label: string;
+  stale: boolean;
+  rowIndex: number;
+  paused: boolean;
+  itemCount: number;
+  children: ReactNode;
+}) {
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const coarse = useMediaQuery("(pointer: coarse)");
+  if (reduced || coarse || itemCount < MARQUEE_MIN_ITEMS) {
+    return (
+      <NativeRail label={label} stale={stale}>
+        {children}
+      </NativeRail>
+    );
+  }
+  return (
+    <MarqueeRail label={label} stale={stale} rowIndex={rowIndex} paused={paused}>
+      {children}
+    </MarqueeRail>
+  );
+}
+
+function PersonalShelf({
+  title,
+  blurb,
+  icon,
+  accent,
+  repos,
+  rowIndex,
+  paused,
+  selectedLower,
+  isSaved,
+  onOpenRepo,
+  onToggleSaved,
+  onFindSimilar,
+  action,
+}: {
+  title: string;
+  blurb?: string;
+  icon: ReactNode;
+  accent: string;
+  repos: Repo[];
+  rowIndex: number;
+  paused: boolean;
+  selectedLower: string;
+  isSaved: (fullName: string) => boolean;
+  onOpenRepo: (fullName: string) => void;
+  onToggleSaved: (fullName: string) => void;
+  onFindSimilar: (repo: Repo) => void;
+  action?: ReactNode;
+}) {
+  return (
+    <section
+      className="discover-shelf discover-shelf-personal"
+      aria-label={title}
+      style={{ "--theme-accent": accent } as CSSProperties}
+    >
+      <div className="discover-shelf-head discover-shelf-band">
+        <span className="discover-shelf-icon" aria-hidden="true">{icon}</span>
+        <div className="discover-shelf-meta">
+          <div className="discover-shelf-title-row">
+            <h2 className="discover-shelf-title">{title}</h2>
+            <span className="discover-count">{repos.length}</span>
+          </div>
+          {blurb && <p className="discover-shelf-blurb">{blurb}</p>}
+        </div>
+        {action && <div className="discover-shelf-actions">{action}</div>}
+      </div>
+      <DiscoverRail label={title} stale={false} rowIndex={rowIndex} paused={paused} itemCount={repos.length}>
+        {repos.map((repo) => (
+          <PosterCard
+            key={repo.ghr_id}
+            repo={repo}
+            selected={selectedLower === repo.full_name.toLowerCase()}
+            saved={isSaved(repo.full_name)}
+            onOpenRepo={onOpenRepo}
+            onToggleSaved={onToggleSaved}
+            onFindSimilar={onFindSimilar}
+          />
+        ))}
+      </DiscoverRail>
+    </section>
+  );
+}
+
+function SimilarSheet({
+  repo,
+  selectedLower,
+  isSaved,
+  onOpenRepo,
+  onToggleSaved,
+  onClose,
+}: {
+  repo: Repo;
+  selectedLower: string;
+  isSaved: (fullName: string) => boolean;
+  onOpenRepo: (fullName: string) => void;
+  onToggleSaved: (fullName: string) => void;
+  onClose: () => void;
+}) {
+  const q = useQuery({
+    queryKey: ["repo", repo.full_name, "similar"],
+    queryFn: () => fetchSimilar(repo.full_name),
+    staleTime: 60_000,
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const repos = q.data?.repos ?? [];
+
+  return (
+    <div className="discover-similar-backdrop" onClick={onClose}>
+      <aside
+        className="discover-similar-sheet"
+        role="dialog"
+        aria-label={`Similar to ${repo.full_name}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="discover-similar-head">
+          <h2>Similar to {repo.full_name}</h2>
+          <button type="button" className="btn" aria-label="Close similar repos" onClick={onClose}>
+            <IconX size={14} />
+          </button>
+        </div>
+        {q.isLoading ? (
+          <div className="muted small"><IconLoader size={12} /> Finding similar repos...</div>
+        ) : q.error ? (
+          <div className="error-banner" role="alert">Could not load similar repos: {q.error.message}</div>
+        ) : repos.length === 0 ? (
+          <div className="muted small">No similar repositories found.</div>
+        ) : (
+          <div className="discover-similar-grid">
+            {repos.slice(0, 12).map((r) => (
+              <PosterCard
+                key={r.ghr_id}
+                repo={r}
+                selected={selectedLower === r.full_name.toLowerCase()}
+                saved={isSaved(r.full_name)}
+                onOpenRepo={onOpenRepo}
+                onToggleSaved={onToggleSaved}
+              />
+            ))}
+          </div>
+        )}
+      </aside>
     </div>
   );
 }
@@ -331,19 +770,112 @@ export default function DiscoverView(props: {
   savedRepos: string[];
   onToggleSaved: (fullName: string) => void;
   totalRepos?: number;
+  recentRepos?: string[];
+  onClearRecent?: () => void;
+  languageOptions?: Facet[];
 }) {
-  const { state, onChange, onOpenRepo, savedRepos, onToggleSaved, totalRepos } = props;
+  const {
+    state, onChange, onOpenRepo, savedRepos, onToggleSaved, totalRepos,
+    recentRepos = [], onClearRecent, languageOptions,
+  } = props;
   const [sessionSeed] = useState<number>(() => getOrCreateSessionSeed());
   const seed = parseSeedParam(state.seed) ?? sessionSeed;
   const isExpanded = Boolean(state.theme);
-  const per = isExpanded ? 24 : 6;
+  const per = isExpanded ? EXPANDED_CARD_COUNT : SHELF_CARD_COUNT;
+  const profile = PROFILES.find((p) => p.id === state.profile) ?? PROFILES[0];
+
+  const lens = useMemo(
+    () => ({
+      languages: state.dlanguages,
+      permissive_only: state.dpermissive,
+      active_only: state.dactive,
+    }),
+    [state.dlanguages, state.dpermissive, state.dactive],
+  );
+  const lensKey = `${state.dlanguages.join(",")}|${state.dpermissive}|${state.dactive}`;
+  const lensActive = state.dlanguages.length > 0 || state.dpermissive || state.dactive;
+
+  const [motionOn, setMotionOn] = useState(() => {
+    try {
+      return localStorage.getItem(MOTION_STORAGE_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const toggleMotion = () => {
+    setMotionOn((prev) => {
+      try { localStorage.setItem(MOTION_STORAGE_KEY, prev ? "off" : "on"); } catch { /* ignore */ }
+      return !prev;
+    });
+  };
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const [similarFor, setSimilarFor] = useState<Repo | null>(null);
+  const railsPaused = !motionOn || Boolean(state.repo) || similarFor !== null;
 
   const q = useQuery({
-    queryKey: ["discover", seed, state.theme] as const,
+    queryKey: ["discover", seed, state.theme, state.theme ? "" : profile.id, lensKey] as const,
     queryFn: ({ signal }) =>
-      fetchDiscover(seed, state.theme ? { theme: state.theme, per } : { per }, signal),
+      fetchDiscover(
+        seed,
+        state.theme ? { theme: state.theme, per, ...lens } : { themes: profile.themes, per, ...lens },
+        signal,
+      ),
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[2] === state.theme ? prev : undefined,
+  });
+
+  const niches = useQuery({
+    queryKey: ["discover-niches", lensKey] as const,
+    queryFn: ({ signal }) => fetchDiscoverNiches({ limit: 8, ...lens }, signal),
+    enabled: !isExpanded,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const savedSources = useMemo(() => savedRepos.slice(-3).reverse(), [savedRepos]);
+  const savedKey = savedSources.join("|");
+  const becauseSaved = useQuery({
+    queryKey: ["discover-because-saved", savedKey] as const,
+    enabled: !isExpanded && savedSources.length > 0,
+    staleTime: 5 * 60_000,
+    retry: false,
+    queryFn: async () => {
+      const results = await Promise.allSettled(savedSources.map((name) => fetchSimilar(name)));
+      const savedLower = new Set(savedRepos.map((r) => r.toLowerCase()));
+      const seen = new Set<number>();
+      const out: Repo[] = [];
+      const used: string[] = [];
+      const lists = results.map((r) => (r.status === "fulfilled" ? r.value.repos : []));
+      for (let round = 0; round < 15 && out.length < SHELF_CARD_COUNT; round++) {
+        lists.forEach((list, i) => {
+          const repo = list[round];
+          if (!repo || out.length >= SHELF_CARD_COUNT) return;
+          if (seen.has(repo.ghr_id) || savedLower.has(repo.full_name.toLowerCase())) return;
+          seen.add(repo.ghr_id);
+          out.push(repo);
+          if (!used.includes(savedSources[i])) used.push(savedSources[i]);
+        });
+      }
+      return { repos: out, sources: used };
+    },
+  });
+
+  const recentKey = recentRepos.join("|");
+  const recent = useQuery({
+    queryKey: ["discover-recent", recentKey] as const,
+    enabled: !isExpanded && recentRepos.length > 0,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams();
+      recentRepos.forEach((n) => params.append("names", n));
+      params.set("page_size", String(recentRepos.length));
+      const page = await fetchRepos(params, signal);
+      const order = new Map(recentRepos.map((n, i) => [n.toLowerCase(), i]));
+      return [...page.items].sort(
+        (a, b) => (order.get(a.full_name.toLowerCase()) ?? 99) - (order.get(b.full_name.toLowerCase()) ?? 99),
+      );
+    },
   });
 
   const [shelfOverrides, setShelfOverrides] = useState<Record<string, DiscoverTheme>>({});
@@ -366,7 +898,7 @@ export default function DiscoverView(props: {
     setShelfBusy({});
     setShelfError({});
     setSpotlightIdx(0);
-  }, [seed]);
+  }, [seed, profile.id, lensKey]);
 
   useEffect(() => {
     return () => {
@@ -408,7 +940,7 @@ export default function DiscoverView(props: {
 
   const retrying = q.isFetching && q.failureCount > 0 && isTransient(q.failureReason);
   const delayedLoading = useDelayedFlag(q.isFetching, 300);
-  const elapsed = useElapsed(q.isFetching, `${seed}-${state.theme}`);
+  const elapsed = useElapsed(q.isFetching, `${seed}-${state.theme}-${profile.id}-${lensKey}`);
   const waitLabel =
     !retrying && q.isFetching && elapsed >= 1.5
       ? elapsed >= 6
@@ -441,7 +973,7 @@ export default function DiscoverView(props: {
     });
 
     try {
-      const res = await fetchDiscover(nextShelfSeed, { theme: themeKey, per: 6 }, ctrl.signal);
+      const res = await fetchDiscover(nextShelfSeed, { theme: themeKey, per: SHELF_CARD_COUNT, ...lens }, ctrl.signal);
       if (ctrl.signal.aborted || shelfReqIdRef.current[themeKey] !== reqId) return;
       const updated = res.themes.find((t) => t.key === themeKey) ?? res.themes[0];
       if (updated) {
@@ -469,8 +1001,26 @@ export default function DiscoverView(props: {
     shelfRefs.current[themeKey]?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const selectProfile = (id: DiscoverProfileId) => {
+    try { localStorage.setItem(PROFILE_STORAGE_KEY, id); } catch { /* ignore */ }
+    onChange({ profile: id }, false);
+  };
+  const toggleLanguage = (lang: string) => {
+    const next = state.dlanguages.includes(lang)
+      ? state.dlanguages.filter((l) => l !== lang)
+      : [...state.dlanguages, lang];
+    onChange({ dlanguages: next }, false);
+  };
+  const resetLenses = () => onChange({ dlanguages: [], dpermissive: false, dactive: false }, false);
+  const openTopic = (topic: string) =>
+    onChange({ view: "list", theme: "", topics: [topic], languages: state.dlanguages });
+  const openNiche = (n: DiscoverNiche) =>
+    onChange({ view: "list", theme: "", topics: [n.topic], sort: "gain_7d", languages: state.dlanguages });
+
   const selectedRepoLower = state.repo.toLowerCase();
   const isSaved = (fullName: string) => savedRepos.includes(fullName);
+  const findSimilar = useCallback((repo: Repo) => setSimilarFor(repo), []);
+  const closeSimilar = useCallback(() => setSimilarFor(null), []);
 
   const errorBanner = retrying ? (
     <div className="error-banner" role="status">Server is busy, retrying…</div>
@@ -480,6 +1030,84 @@ export default function DiscoverView(props: {
         Could not load Discover picks: {q.error.message}
       </div>
     )
+  );
+
+  const quickLangs = [...QUICK_LANGUAGES, ...state.dlanguages.filter((l) => !QUICK_LANGUAGES.includes(l))];
+  const pickerLangs = (
+    languageOptions && languageOptions.length > 0
+      ? languageOptions.slice(0, 40).map((f) => f.value)
+      : EXTRA_LANGUAGES
+  ).filter((l) => !quickLangs.includes(l));
+
+  const lensBar = (
+    <div className="discover-lens-bar" role="group" aria-label="Discover lenses">
+      <span className="discover-lens-label">Lenses</span>
+      {quickLangs.map((lang) => {
+        const on = state.dlanguages.includes(lang);
+        return (
+          <button
+            key={lang}
+            type="button"
+            className={`discover-lens-chip${on ? " active" : ""}`}
+            aria-pressed={on}
+            onClick={() => toggleLanguage(lang)}
+          >
+            <span className="poster-lang-dot" style={{ backgroundColor: langColor(lang) }} aria-hidden="true" />
+            <span>{lang}</span>
+          </button>
+        );
+      })}
+      {pickerLangs.length > 0 && (
+        <select
+          className="discover-lens-select"
+          aria-label="Add language lens"
+          value=""
+          onChange={(e) => {
+            if (e.target.value) toggleLanguage(e.target.value);
+          }}
+        >
+          <option value="">+ Language</option>
+          {pickerLangs.map((l) => (
+            <option key={l} value={l}>{l}</option>
+          ))}
+        </select>
+      )}
+      <button
+        type="button"
+        className={`discover-lens-chip${state.dpermissive ? " active" : ""}`}
+        aria-pressed={state.dpermissive}
+        title="Only permissively licensed repos (safe for commercial use)"
+        onClick={() => onChange({ dpermissive: !state.dpermissive }, false)}
+      >
+        Permissive / SaaS-safe
+      </button>
+      <button
+        type="button"
+        className={`discover-lens-chip${state.dactive ? " active" : ""}`}
+        aria-pressed={state.dactive}
+        title="Pushed within the last 30 days"
+        onClick={() => onChange({ dactive: !state.dactive }, false)}
+      >
+        Active &lt;30d
+      </button>
+      {lensActive && (
+        <button type="button" className="discover-lens-reset" onClick={resetLenses}>
+          <IconReset size={12} />
+          <span>Reset lenses</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const similarSheet = similarFor && (
+    <SimilarSheet
+      repo={similarFor}
+      selectedLower={selectedRepoLower}
+      isSaved={isSaved}
+      onOpenRepo={onOpenRepo}
+      onToggleSaved={onToggleSaved}
+      onClose={closeSimilar}
+    />
   );
 
   if (isExpanded) {
@@ -548,6 +1176,8 @@ export default function DiscoverView(props: {
           </div>
         </div>
 
+        {lensBar}
+
         {errorBanner}
 
         {loadingExpanded ? (
@@ -566,6 +1196,7 @@ export default function DiscoverView(props: {
                 saved={isSaved(repo.full_name)}
                 onOpenRepo={onOpenRepo}
                 onToggleSaved={onToggleSaved}
+                onFindSimilar={findSimilar}
               />
             ))}
           </div>
@@ -575,7 +1206,7 @@ export default function DiscoverView(props: {
               <div className="empty-icon">
                 <IconCompass size={24} />
               </div>
-              <div>No repositories found for this theme.</div>
+              <div>No repositories found for this theme{lensActive ? " with these lenses" : ""}.</div>
               <button
                 type="button"
                 className="btn"
@@ -587,12 +1218,16 @@ export default function DiscoverView(props: {
             </div>
           )
         )}
+        {similarSheet}
       </section>
     );
   }
 
   const loadingInitial = q.isFetching && !data;
   const activeSpotlight = spotlights[spotlightIdx % Math.max(1, spotlights.length)];
+  const nicheList = niches.data ?? [];
+  const savedShelf = becauseSaved.data;
+  const recentList = recent.data ?? [];
 
   return (
     <section className="discover" aria-busy={q.isFetching}>
@@ -616,6 +1251,18 @@ export default function DiscoverView(props: {
               <span>{waitLabel}</span>
             </span>
           )}
+          {!reducedMotion && (
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={!motionOn}
+              title={motionOn ? "Pause shelf motion" : "Resume shelf motion"}
+              onClick={toggleMotion}
+            >
+              {motionOn ? <IconPause size={14} /> : <IconPlay size={14} />}
+              <span>{motionOn ? "Pause motion" : "Play motion"}</span>
+            </button>
+          )}
           <button type="button" className="btn" onClick={handleShuffleAll}>
             {delayedLoading ? <IconLoader size={14} /> : <IconShuffle size={14} />}
             <span>Shuffle all</span>
@@ -631,7 +1278,54 @@ export default function DiscoverView(props: {
         </div>
       </header>
 
+      <div className="discover-profile-bar" role="radiogroup" aria-label="Discover profile">
+        {PROFILES.map((p) => {
+          const on = p.id === profile.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              className={`discover-profile-btn${on ? " active" : ""}`}
+              title={p.blurb}
+              onClick={() => selectProfile(p.id)}
+            >
+              <p.Icon size={14} />
+              <span className="discover-profile-label">{p.label}</span>
+              <span className="discover-profile-blurb">{p.blurb}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {lensBar}
+
       {errorBanner}
+
+      {nicheList.length > 0 && (
+        <div className="discover-niches" role="group" aria-label="Breakout niches this week">
+          <span className="discover-niches-label">
+            <IconTrendingUp size={13} />
+            <span>Breakout niches</span>
+          </span>
+          <div className="discover-niches-strip">
+            {nicheList.map((n) => (
+              <button
+                key={n.topic}
+                type="button"
+                className="discover-niche"
+                title={`${n.repos} repos, median +${n.median_gain}/7d${n.top_repo ? `, top: ${n.top_repo}` : ""}`}
+                onClick={() => openNiche(n)}
+              >
+                <span className="discover-niche-topic">#{n.topic}</span>
+                <span className="discover-niche-gain">+{fmtStars(n.gain_7d)} / 7d</span>
+                <span className="discover-niche-repos">{n.repos} repos</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {!loadingInitial && activeSpotlight && (
         <SpotlightCard
@@ -639,9 +1333,11 @@ export default function DiscoverView(props: {
           index={spotlightIdx}
           onCycle={setSpotlightIdx}
           saved={isSaved(activeSpotlight.repo.full_name)}
+          autoRotate={motionOn && !reducedMotion && !state.repo && similarFor === null}
           onOpenRepo={onOpenRepo}
           onToggleSaved={onToggleSaved}
           onOpenTheme={(themeKey) => onChange({ theme: themeKey }, false)}
+          onOpenTopic={openTopic}
         />
       )}
 
@@ -665,6 +1361,25 @@ export default function DiscoverView(props: {
             );
           })}
         </nav>
+      )}
+
+      {savedShelf && savedShelf.repos.length > 0 && (
+        <div className="discover-shelves">
+          <PersonalShelf
+            title="Because you saved…"
+            blurb={`Similar to ${savedShelf.sources.join(", ")}`}
+            icon={<IconBookmark size={18} />}
+            accent="#6366f1"
+            repos={savedShelf.repos}
+            rowIndex={0}
+            paused={railsPaused}
+            selectedLower={selectedRepoLower}
+            isSaved={isSaved}
+            onOpenRepo={onOpenRepo}
+            onToggleSaved={onToggleSaved}
+            onFindSimilar={findSimilar}
+          />
+        </div>
       )}
 
       {loadingInitial ? (
@@ -692,7 +1407,7 @@ export default function DiscoverView(props: {
         </div>
       ) : shelves.length > 0 ? (
         <div className={`discover-shelves${delayedLoading ? " stale" : ""}`}>
-          {shelves.map((shelf) => {
+          {shelves.map((shelf, shelfIdx) => {
             const busy = Boolean(shelfBusy[shelf.key]);
             const err = shelfError[shelf.key];
             const visual = themeVisual(shelf.key);
@@ -751,8 +1466,14 @@ export default function DiscoverView(props: {
                   </div>
                 )}
 
-                <DiscoverRail label={shelf.title} stale={busy}>
-                  {shelf.items.slice(0, 6).map((repo) => (
+                <DiscoverRail
+                  label={shelf.title}
+                  stale={busy}
+                  rowIndex={shelfIdx}
+                  paused={railsPaused}
+                  itemCount={Math.min(shelf.items.length, SHELF_CARD_COUNT)}
+                >
+                  {shelf.items.slice(0, SHELF_CARD_COUNT).map((repo) => (
                     <PosterCard
                       key={repo.ghr_id}
                       repo={repo}
@@ -760,6 +1481,7 @@ export default function DiscoverView(props: {
                       saved={isSaved(repo.full_name)}
                       onOpenRepo={onOpenRepo}
                       onToggleSaved={onToggleSaved}
+                      onFindSimilar={findSimilar}
                     />
                   ))}
                 </DiscoverRail>
@@ -773,18 +1495,54 @@ export default function DiscoverView(props: {
             <div className="empty-icon">
               <IconCompass size={24} />
             </div>
-            <div>No themed shelves are available yet.</div>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => onChange({ view: "list", theme: "" })}
-            >
-              <span>Browse all</span>
-              <IconChevronRight size={14} />
-            </button>
+            <div>
+              {lensActive ? "No shelves match these lenses." : "No themed shelves are available yet."}
+            </div>
+            {lensActive ? (
+              <button type="button" className="btn" onClick={resetLenses}>
+                <IconReset size={14} />
+                <span>Reset lenses</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onChange({ view: "list", theme: "" })}
+              >
+                <span>Browse all</span>
+                <IconChevronRight size={14} />
+              </button>
+            )}
           </div>
         )
       )}
+
+      {recentList.length > 0 && (
+        <div className="discover-shelves">
+          <PersonalShelf
+            title="Recently viewed"
+            icon={<IconHistory size={18} />}
+            accent="#64748b"
+            repos={recentList}
+            rowIndex={1}
+            paused={railsPaused}
+            selectedLower={selectedRepoLower}
+            isSaved={isSaved}
+            onOpenRepo={onOpenRepo}
+            onToggleSaved={onToggleSaved}
+            onFindSimilar={findSimilar}
+            action={
+              onClearRecent && (
+                <button type="button" className="btn discover-shelf-btn" onClick={onClearRecent}>
+                  <IconX size={12} />
+                  <span>Clear</span>
+                </button>
+              )
+            }
+          />
+        </div>
+      )}
+      {similarSheet}
     </section>
   );
 }

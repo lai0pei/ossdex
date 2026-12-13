@@ -6370,3 +6370,304 @@ mark {
     transition: none;
   }
 }
+
+/* Discover overhaul: profiles, lenses, niches, marquee, similar sheet */
+.discover-rail-marquee {
+  display: block;
+  overflow: hidden;
+  scroll-snap-type: none;
+  padding: 8px 6px 20px;
+}
+
+.discover-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+}
+
+.discover-marquee-set {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  padding-right: 14px;
+}
+
+.discover-marquee-set > * {
+  flex: 0 0 268px;
+  width: 268px;
+}
+
+.discover-profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 10px;
+}
+
+.discover-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.discover-profile-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.discover-profile-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.discover-profile-label {
+  font-weight: 650;
+}
+
+.discover-profile-blurb {
+  display: none;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+@media (min-width: 1100px) {
+  .discover-profile-blurb {
+    display: inline;
+  }
+}
+
+.discover-lens-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.discover-lens-label,
+.discover-niches-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.discover-lens-chip,
+.discover-lens-select,
+.discover-lens-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.discover-lens-chip:hover,
+.discover-lens-select:hover,
+.discover-lens-reset:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.discover-lens-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.discover-lens-reset {
+  border-style: dashed;
+}
+
+.discover-niches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+
+.discover-niches-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.discover-niches-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  min-width: 0;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.discover-niches-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.discover-niche {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: none;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.discover-niche:hover {
+  border-color: var(--accent);
+}
+
+.discover-niche-topic {
+  font-weight: 650;
+}
+
+.discover-niche-gain {
+  color: var(--gain-text);
+  font-weight: 600;
+}
+
+.discover-niche-repos {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+button.discover-spotlight-topic {
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+button.discover-spotlight-topic:hover {
+  border-color: var(--theme-accent, var(--accent));
+  color: var(--text);
+}
+
+.discover-spotlight {
+  position: relative;
+}
+
+.discover-spotlight-chart {
+  margin: 0;
+  flex: 0 0 200px;
+  align-self: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.discover-spotlight-chart svg {
+  display: block;
+  width: 100%;
+  height: 60px;
+}
+
+.spot-chart-fill {
+  fill: var(--theme-accent, var(--accent));
+  fill-opacity: 0.12;
+}
+
+.spot-chart-line {
+  fill: none;
+  stroke: var(--theme-accent, var(--accent));
+  stroke-width: 1.75;
+}
+
+@media (max-width: 760px) {
+  .discover-spotlight-chart {
+    flex-basis: auto;
+    width: 100%;
+  }
+}
+
+.discover-spotlight-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: var(--theme-accent, var(--accent));
+  transform-origin: left center;
+  animation: discover-spotlight-progress 6s linear forwards;
+}
+
+.discover-spotlight:hover .discover-spotlight-progress,
+.discover-spotlight:focus-within .discover-spotlight-progress {
+  animation-play-state: paused;
+}
+
+@keyframes discover-spotlight-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.discover-similar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.discover-similar-sheet {
+  width: min(1100px, 100%);
+  max-height: 78vh;
+  overflow-y: auto;
+  padding: 16px 18px 22px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow-pop);
+}
+
+.discover-similar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.discover-similar-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.discover-similar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .discover-spotlight-progress {
+    display: none;
+  }
+}

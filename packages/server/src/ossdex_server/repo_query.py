@@ -1070,6 +1070,10 @@ class Theme:
     rule: str | None = None
 
 
+RISING_MIN_GAIN = 25  # 7-day star gain needed for the "rising" shelf
+RISING_LIMIT = 400  # the shelf draws from this many top gainers
+NICHE_MIN_REPOS = 5  # a topic needs this many gaining repos to count as a niche
+
 DISCOVER_THEMES: tuple[Theme, ...] = (
     Theme(
         key="open",
@@ -1166,6 +1170,48 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         rule="new",
     ),
     Theme(
+        key="rising",
+        title="Rising this week",
+        blurb="The biggest 7-day star gainers right now.",
+        rule="rising",
+    ),
+    Theme(
+        key="starters",
+        title="SaaS, templates & starter kits",
+        blurb="Boilerplates, starter kits and full-stack templates to build a product on.",
+        any_topics=("boilerplate", "starter-kit", "starter", "template", "saas", "nextjs-template", "fullstack"),
+    ),
+    Theme(
+        key="papers",
+        title="Research & arXiv code",
+        blurb="Repositories whose README links to an arXiv paper.",
+        rule="papers",
+    ),
+    Theme(
+        key="infra",
+        title="Cloud, infra & databases",
+        blurb="Kubernetes, containers, databases, observability and serverless.",
+        any_topics=("kubernetes", "docker", "database", "postgresql", "postgres", "redis", "cloud-native", "observability", "serverless"),
+    ),
+    Theme(
+        key="frontend",
+        title="Frontend, UI & design",
+        blurb="UI frameworks, component libraries and design systems.",
+        any_topics=("react", "nextjs", "vue", "svelte", "tailwindcss", "ui", "components", "design-system", "css"),
+    ),
+    Theme(
+        key="curated",
+        title="Awesome-list favorites",
+        blurb="Projects featured in curated Awesome lists.",
+        rule="curated",
+    ),
+    Theme(
+        key="learning",
+        title="Courses, books & roadmaps",
+        blurb="Tutorials, roadmaps, books and interview prep.",
+        any_topics=("course", "tutorial", "roadmap", "learning", "book", "education", "system-design", "interview"),
+    ),
+    Theme(
         key="random",
         title="Anything goes",
         blurb="A random grab bag across the entire visible catalog.",
@@ -1229,6 +1275,22 @@ def theme_ids(db: ReadDb, theme: Theme | str) -> tuple[int, ...]:
         ids = tuple(sorted(matching_ids(db, RepoFilters(money=["hosted_cloud", "pricing", "enterprise", "support_consulting"]))))
     elif t.rule == "random":
         ids = tuple(sorted(db.visible_ids()))
+    elif t.rule == "rising":
+        snap = gain_snapshot(db, 7)
+        if snap is None:
+            ids = ()
+        else:
+            top = [gid for gid in snap.ranked if snap.gains.get(gid, 0) >= RISING_MIN_GAIN]
+            ids = tuple(sorted(top[:RISING_LIMIT]))
+    elif t.rule == "papers":
+        ids = tuple(sorted(matching_ids(db, RepoFilters(mentions_paper=True)))) if db.has_enrich else ()
+    elif t.rule == "curated":
+        if db.has_enrich:
+            visible = db.visible_ids()
+            rows = db.query("SELECT DISTINCT ghr_id FROM repo_lists")
+            ids = tuple(sorted(r[0] for r in rows if r[0] in visible))
+        else:
+            ids = ()
     else:
         raise ValueError(f"unhandled theme rule: {t.key}")
 
@@ -1252,19 +1314,54 @@ def _sample_shelf_ids(ids: tuple[int, ...], want: int, rng: random.Random, seen:
     return picked
 
 
-def discover(db: ReadDb, seed: int, per: int = 6, theme: str | None = None) -> dict:
-    """Return seeded random repo shelves for the Discover view."""
+def _lens_ids(
+    db: ReadDb, languages: list[str] | None, permissive_only: bool, active_only: bool,
+) -> set[int] | frozenset[int] | None:
+    """Visible ids passing the Discover lenses, or `None` when no lens is active."""
+    langs = [x.strip() for x in languages or [] if x and x.strip()]
+    if not (langs or permissive_only or active_only):
+        return None
+    anchor = date.fromisoformat(day) if (day := db.latest_day()) else date.today()
+    return matching_ids(db, RepoFilters(
+        languages=langs,
+        license_kinds=["permissive"] if permissive_only else [],
+        pushed_after=anchor - timedelta(days=30) if active_only else None,
+    ))
+
+
+def discover(
+    db: ReadDb,
+    seed: int,
+    per: int = 6,
+    theme: str | None = None,
+    *,
+    themes_filter: list[str] | None = None,
+    languages: list[str] | None = None,
+    permissive_only: bool = False,
+    active_only: bool = False,
+) -> dict:
+    """Return seeded random repo shelves for the Discover view.
+
+    `themes_filter` selects (and orders) shelves; `theme` is the single-shelf form. The lens
+    arguments restrict every shelf to matching repos, and `total` counts only those."""
     theme = theme or None
-    if theme is not None:
-        themes: tuple[Theme, ...] = (_resolve_theme(theme),)
-        seen: set[int] | None = None
+    keys = list(dict.fromkeys(k for k in themes_filter or [] if k))
+    if keys:
+        themes: tuple[Theme, ...] = tuple(_resolve_theme(k) for k in keys)
+        seen: set[int] | None = set() if len(themes) > 1 else None
+    elif theme is not None:
+        themes = (_resolve_theme(theme),)
+        seen = None
     else:
         themes = DISCOVER_THEMES
         seen = set()
+    allowed = _lens_ids(db, languages, permissive_only, active_only)
 
     shelves: list[tuple[Theme, int, list[int]]] = []
     for t in themes:
         ids = theme_ids(db, t)
+        if allowed is not None:
+            ids = tuple(gid for gid in ids if gid in allowed)
         if not ids:
             continue
         want = max(0, min(per, len(ids)))
@@ -1289,3 +1386,56 @@ def discover(db: ReadDb, seed: int, per: int = 6, theme: str | None = None) -> d
             for t, total, picked in shelves
         ],
     }
+
+
+def discover_niches(
+    db: ReadDb,
+    *,
+    languages: list[str] | None = None,
+    permissive_only: bool = False,
+    active_only: bool = False,
+    limit: int = 8,
+    min_repos: int = NICHE_MIN_REPOS,
+) -> dict:
+    """Topics whose repos gained the most stars over 7 days. A niche needs `min_repos` gaining
+    repos; language names are not niches. Built from the cached gain snapshot and the narrow
+    `repo_facts` table (or `repos` on old databases), never a full scan."""
+    snap = gain_snapshot(db, 7)
+    if snap is None:
+        return {"niches": []}
+    allowed = _lens_ids(db, languages, permissive_only, active_only)
+    cand = [gid for gid, g in snap.gains.items() if g > 0 and (allowed is None or gid in allowed)]
+    cand.sort(key=lambda gid: -snap.gains[gid])
+    cand = cand[:3000]
+
+    table, name_col, lang_col = (
+        ("repo_facts", "full_name", "language") if db.has_facts else ("repos", "full_name", "lower(language)")
+    )
+    by_topic: dict[str, list[tuple[int, str]]] = {}
+    langs: set[str] = set()
+    for i in range(0, len(cand), 500):
+        batch = cand[i:i + 500]
+        marks = ",".join("?" * len(batch))
+        for gid, name, lang, topics in db.query(
+            f"SELECT ghr_id, {name_col}, {lang_col}, topics FROM {table} WHERE ghr_id IN ({marks})", batch,
+        ):
+            if lang:
+                langs.add(lang.lower())
+            for topic in {t.lower() for t in _topics(topics) if t}:
+                by_topic.setdefault(topic, []).append((gid, name))
+
+    niches = []
+    for topic, members in by_topic.items():
+        if topic in langs or len(members) < min_repos:
+            continue
+        gains = sorted((snap.gains[gid] for gid, _ in members), reverse=True)
+        _, top_name = max(members, key=lambda m: (snap.gains[m[0]], -m[0]))
+        niches.append({
+            "topic": topic,
+            "repos": len(members),
+            "gain_7d": sum(gains),
+            "median_gain": int(statistics.median(gains)),
+            "top_repo": top_name,
+        })
+    niches.sort(key=lambda n: (-n["gain_7d"], -n["repos"], n["topic"]))
+    return {"niches": niches[:limit]}
