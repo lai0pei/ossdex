@@ -20,7 +20,7 @@ import {
   IconStar,
 } from "./icons";
 import { RepoInitial, RepoName } from "./PosterCard";
-import { DetailsButton, fmtStars } from "./RepoList";
+import { DetailsButton, fmtStars, openExternal } from "./RepoList";
 import type { TrendingRepo, TrendingSince } from "./types";
 
 const PERIOD_LABEL: Record<TrendingSince, string> = {
@@ -34,10 +34,6 @@ const PERIOD_MEASURED: Record<TrendingSince, string> = {
   weekly: "the last 7 days",
   monthly: "the last 30 days",
 };
-
-function openExternal(url: string) {
-  window.open(url, "_blank", "noopener,noreferrer");
-}
 
 function RankPill({ rank }: { rank: number }) {
   return <b className="trending-rank" aria-label={`Rank ${rank}`}>№ {String(rank).padStart(2, "0")}</b>;
@@ -69,7 +65,7 @@ export function TrendingRepoCard({
   const liveUrl = item.homepage && /^https?:\/\//i.test(item.homepage) ? item.homepage : null;
   const tier = starTier(item.stars);
 
-  const open = () => (indexed ? onOpenRepo(item.full_name) : openExternal(ghUrl));
+  const open = () => openExternal(ghUrl);
   const gainTitle =
     item.stars_gained != null
       ? `${item.stars_gained.toLocaleString()} stars in ${PERIOD_MEASURED[period]} (measured from ossdex snapshots)`

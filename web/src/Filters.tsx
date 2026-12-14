@@ -181,6 +181,9 @@ function ThresholdField(props: {
   const hasValue = Boolean(min || max);
   const matchedPreset = !max && presets.some((p) => min === String(p));
   const customText = hasValue && !matchedPreset ? rangeText(min, max) : "";
+  // A reversed range would match nothing, so swap it.
+  const commit = (lo: string, hi: string) =>
+    props.onChange(...((lo && hi && Number(lo) > Number(hi) ? [hi, lo] : [lo, hi]) as [string, string]));
   return (
     <div className="adv-field">
       <div className="adv-field-head">
@@ -210,7 +213,38 @@ function ThresholdField(props: {
           );
         })}
       </div>
+      <div className="adv-range">
+        <RangeInput label={`${label} from`} placeholder="From" value={min} onCommit={(v) => commit(v, max)} />
+        <span aria-hidden="true">–</span>
+        <RangeInput label={`${label} to`} placeholder="To" value={max} onCommit={(v) => commit(min, v)} />
+      </div>
     </div>
+  );
+}
+
+/** A digits-only box that applies on blur or Enter, so typing doesn't refetch on every keystroke. */
+function RangeInput(props: { label: string; placeholder: string; value: string; onCommit: (v: string) => void }) {
+  const [draft, setDraft] = useState(props.value);
+  useEffect(() => setDraft(props.value), [props.value]);
+  const apply = () => {
+    const v = draft.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+    setDraft(v);
+    if (v !== props.value) props.onCommit(v);
+  };
+  return (
+    <input
+      className="adv-range-input"
+      type="text"
+      inputMode="numeric"
+      aria-label={props.label}
+      placeholder={props.placeholder}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={apply}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") apply();
+      }}
+    />
   );
 }
 
@@ -511,14 +545,14 @@ function AdvancedPanel(props: {
               <section className="adv-section" aria-label="Popularity">
                 <h3 className="adv-legend">Popularity</h3>
                 <ThresholdField
-                  label="Minimum stars"
+                  label="Stars"
                   min={s.min_stars}
                   max={s.max_stars}
                   presets={STAR_PRESETS}
                   onChange={(min_stars, max_stars) => onChange({ min_stars, max_stars })}
                 />
                 <ThresholdField
-                  label="Minimum forks"
+                  label="Forks"
                   min={s.min_forks}
                   max={s.max_forks}
                   presets={FORK_PRESETS}

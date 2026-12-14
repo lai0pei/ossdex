@@ -155,7 +155,7 @@ export interface DiscoverResponse {
   themes: DiscoverTheme[];
 }
 
-export type DiscoverProfileId = "all" | "founder" | "ai" | "dev" | "learn";
+export type DiscoverProfileId = "all" | "founder" | "ai" | "dev" | "learn" | "solutions";
 
 export interface DiscoverNiche {
   topic: string;

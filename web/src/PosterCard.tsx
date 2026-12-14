@@ -11,7 +11,7 @@ import {
   starTier,
 } from "./discoverBadges";
 import { IconBookmark, IconExternal, IconGlobe, IconSimilar, IconStar } from "./icons";
-import { DetailsButton, fmtStars } from "./RepoList";
+import { DetailsButton, fmtStars, openExternal } from "./RepoList";
 import type { Repo } from "./types";
 
 export function RepoInitial({ fullName }: { fullName: string }) {
@@ -59,13 +59,13 @@ export function PosterCard({
       role="button"
       tabIndex={0}
       title={repo.description ?? undefined}
-      aria-label={`Open ${repo.full_name}`}
-      onClick={() => onOpenRepo(repo.full_name)}
+      aria-label={`Open ${repo.full_name} on GitHub`}
+      onClick={() => openExternal(ghUrl)}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onOpenRepo(repo.full_name);
+          openExternal(ghUrl);
         }
       }}
     >

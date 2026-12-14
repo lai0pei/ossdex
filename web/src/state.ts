@@ -44,7 +44,7 @@ export interface ListState {
 }
 
 export const PROFILE_STORAGE_KEY = "ossdex.discoverProfile";
-export const PROFILE_IDS: readonly DiscoverProfileId[] = ["all", "founder", "ai", "dev", "learn"];
+export const PROFILE_IDS: readonly DiscoverProfileId[] = ["all", "founder", "ai", "dev", "learn", "solutions"];
 
 export function isProfileId(v: unknown): v is DiscoverProfileId {
   return typeof v === "string" && (PROFILE_IDS as readonly string[]).includes(v);

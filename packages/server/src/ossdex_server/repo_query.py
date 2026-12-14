@@ -1256,6 +1256,30 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         any_topics=("course", "tutorial", "roadmap", "learning", "book", "education", "system-design", "interview"),
     ),
     Theme(
+        key="ship",
+        title="Ship & deploy",
+        blurb="Deployment platforms, self-hosting and CI/CD to get a project live.",
+        any_topics=("deployment", "deploy", "paas", "self-hosting", "hosting", "ci-cd", "continuous-delivery", "heroku-alternative"),
+    ),
+    Theme(
+        key="automate",
+        title="Automate repetitive work",
+        blurb="Workflow automation, scraping, bots and no-code tools.",
+        any_topics=("automation", "workflow-automation", "workflow", "no-code", "low-code", "scraping", "web-scraping", "bot", "rpa"),
+    ),
+    Theme(
+        key="productivity",
+        title="Personal productivity",
+        blurb="Dotfiles, notes, launchers and cheat sheets for a faster day.",
+        any_topics=("productivity", "dotfiles", "note-taking", "notes", "pkm", "knowledge-management", "launcher", "time-tracking", "cheatsheet", "cheatsheets"),
+    ),
+    Theme(
+        key="coding_agents",
+        title="Coding agents: Claude Code, Codex, Gemini CLI",
+        blurb="Plugins, skills, MCP servers and configs for AI coding agents.",
+        any_topics=("claude-code", "claude-code-plugin", "codex", "codex-cli", "gemini-cli", "mcp-server", "model-context-protocol", "agent-skills", "claude-skills", "cursor-rules"),
+    ),
+    Theme(
         key="random",
         title="Anything goes",
         blurb="A random grab bag across the entire visible catalog.",

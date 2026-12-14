@@ -205,6 +205,10 @@ def test_mcp_exposes_tools_prompts_and_a_readme_resource(tb):
         "learn_repo_80_20",
         "learn_stack_80_20",
     }
+    sol = asyncio.run(mcp.get_prompt("oss_solution", {"problem": "retry logic", "constraints": "Python"}))
+    sol_text = sol.messages[0].content.text
+    assert "retry logic" in sol_text and "Python" in sol_text
+    assert "at most 5" in sol_text and "current approach" in sol_text and "do not edit" in sol_text
     text = saas.messages[0].content.text
     assert "a CRM" in text and "in Go" in text and "permissive" in text and "not legal advice" in text
     v_text = vertical.messages[0].content.text

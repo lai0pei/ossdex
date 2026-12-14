@@ -597,6 +597,15 @@ def _seed_discover_db(path):
     add("org/alt-one", ["self-hosted"])
     add("org/alt-two", ["alternative"])
     add("org/llm-one", ["ollama"])
+    add("org/ship-one", ["deployment"])
+    add("org/ship-two", ["paas"])
+    add("org/auto-one", ["automation"])
+    add("org/auto-two", ["scraping"])
+    add("org/prod-one", ["dotfiles"])
+    add("org/prod-two", ["productivity"])
+    add("org/cagent-one", ["claude-code"])
+    add("org/cagent-two", ["gemini-cli"])
+    add("org/cagent-hidden", ["claude-code"], status="filtered")
     add("org/llm-two", ["chatgpt"])
     add("org/agent-one", ["mcp"])
     add("org/agent-two", ["ai-agents"])
@@ -666,6 +675,10 @@ def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
         assert names("starters") == {"org/start-one", "org/start-two"}
         assert names("infra") == {"org/infra-one", "org/infra-two", "acme/rust-db"}
         assert names("frontend") == {"org/ui-one", "org/ui-two"}
+        assert names("ship") == {"org/ship-one", "org/ship-two"}
+        assert names("automate") == {"org/auto-one", "org/auto-two"}
+        assert names("productivity") == {"org/prod-one", "org/prod-two"}
+        assert names("coding_agents") == {"org/cagent-one", "org/cagent-two"}
         assert names("learning") == {"org/learn-one", "org/learn-two"}
         assert names("papers") == {"org/paper-one"}
         assert names("curated") == {"org/curated-one"}

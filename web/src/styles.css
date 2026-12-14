@@ -6543,3 +6543,29 @@ button.discover-spotlight-topic:hover {
     animation: none;
   }
 }
+
+.adv-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+
+.adv-range-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel-subtle);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.adv-range-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}

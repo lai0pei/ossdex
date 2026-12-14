@@ -106,6 +106,13 @@ const PROFILES: ProfileDef[] = [
     Icon: IconBookOpen,
     themes: ["curated", "learning", "rising", "gems", "new", "random"],
   },
+  {
+    id: "solutions",
+    label: "Solutions",
+    blurb: "Ship, reuse, learn",
+    Icon: IconTerminal,
+    themes: ["ship", "coding_agents", "starters", "automate", "learning", "productivity", "alternatives"],
+  },
 ];
 
 function useMediaQuery(query: string): boolean {

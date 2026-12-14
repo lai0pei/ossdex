@@ -235,6 +235,10 @@ export function OwnerAvatar({ owner, size = 36 }: { owner: string; size?: number
   );
 }
 
+export function openExternal(url: string) {
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 export function DetailsButton(props: {
   fullName: string;
   onOpen: () => void;
@@ -320,8 +324,11 @@ export function RepoRow(props: {
   const highlightDesc = Boolean(desc && hq.trim() && (r.why?.includes("description") || NON_ASCII_RE.test(hq)));
   const descRanges = highlightDesc && desc ? highlightSnippetRange(desc, hq) : [];
   const snippetRanges = isReadme && r.snippet && hq.trim() ? highlightSnippetRange(r.snippet, hq) : [];
-  const open = () => {
+  const openDetails = () => {
     if (indexed && !blocked) onChange({ repo: r.full_name }, false);
+  };
+  const open = () => {
+    if (!blocked) openExternal(ghUrl);
   };
 
   useEffect(() => {
@@ -334,13 +341,13 @@ export function RepoRow(props: {
       ref={ref}
       className={[
         "rt-row",
-        indexed && !blocked && "clickable",
+        !blocked && "clickable",
         blocked && "loading",
         props.stale && "stale",
         props.selected && "active",
       ].filter(Boolean).join(" ")}
       role="row"
-      onClick={indexed && !blocked ? open : undefined}
+      onClick={!blocked ? open : undefined}
     >
       <div className="rt-cell rt-num rt-rank" role="cell">{props.rank}</div>
 
@@ -450,7 +457,7 @@ export function RepoRow(props: {
           </button>
         )}
         {indexed && (
-          <DetailsButton fullName={r.full_name} onOpen={open} disabled={blocked} />
+          <DetailsButton fullName={r.full_name} onOpen={openDetails} disabled={blocked} />
         )}
       </div>
     </li>
@@ -513,7 +520,8 @@ export default function RepoList(props: {
         setFocusIdx((i) => Math.max(0, i <= 0 ? 0 : i - 1));
       } else if (e.key === "Enter" && !props.loading && focusIdx >= 0 && focusIdx < items.length) {
         e.preventDefault();
-        onChange({ repo: items[focusIdx].full_name }, false);
+        const it = items[focusIdx];
+        openExternal(it.url || `https://github.com/${it.full_name}`);
       }
     };
     window.addEventListener("keydown", onKey);
