@@ -99,7 +99,6 @@ function Directory({ onOpen, onOpenRepo }: { onOpen: (lang: string) => void; onO
   const query = useQuery({
     queryKey: ["explore", "languages", dq, sort],
     queryFn: ({ signal }) => fetchExploreLanguages({ q: dq, sort }, signal),
-    staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const data = query.data;
@@ -220,7 +219,6 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
   const langs = useQuery({
     queryKey: ["explore", "languages", "", "repos"],
     queryFn: ({ signal }) => fetchExploreLanguages({ q: "", sort: "repos" }, signal),
-    staleTime: 60_000,
   });
   const card = langs.data?.items.find((c) => c.language.toLowerCase() === language.toLowerCase());
   const name = card?.language ?? language;
@@ -232,7 +230,6 @@ function Hub({ language, onBack, onTable, onOpenRepo, savedRepos, onToggleSaved,
       if (q) params.set("q", q);
       return fetchRepos(params, signal);
     },
-    staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const items = repos.data?.items ?? [];

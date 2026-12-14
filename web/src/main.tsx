@@ -16,8 +16,9 @@ const MAX_RETRIES = 4;
 const client = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 15_000,
+      staleTime: Infinity,
       refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
       // A busy server (503/429) or a dropped connection usually clears up within seconds, so ride it
       // out quietly; a 4xx means the request itself is wrong and retrying will not help.
       retry: (failures, err) => isTransient(err) && failures < MAX_RETRIES,

@@ -64,8 +64,6 @@ export default function TrendingView(props: {
     queryKey: ["trending", s.tsince],
     queryFn: ({ signal }) => fetchTrending(s.tsince, signal),
     placeholderData: keepPreviousData,
-    // ossdex rows are skipped while the server's gain cache is cold; poll until warm
-    refetchInterval: (query) => (query.state.data?.backfill_pending ? 5000 : false),
   });
 
   const data = q.data;

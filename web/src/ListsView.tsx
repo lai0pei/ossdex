@@ -75,7 +75,6 @@ function Directory({ onChange }: Props) {
     queryKey: ["explore", "lists", q, sort],
     queryFn: ({ signal }) => fetchExploreLists({ q, sort, limit: 60 }, signal),
     placeholderData: keepPreviousData,
-    staleTime: 60_000,
   });
   const items = query.data ?? [];
   return (
@@ -135,7 +134,6 @@ function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Prop
   const query = useQuery({
     queryKey: ["explore", "list", name],
     queryFn: ({ signal }) => fetchExploreListDetail(name, signal),
-    staleTime: 60_000,
   });
   const d = query.data;
   const saved = new Set(savedRepos.map((r) => r.toLowerCase()));

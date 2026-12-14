@@ -29,6 +29,9 @@ from .tools import Toolbox
 
 log = logging.getLogger("ossdex.api")
 
+WARM_BUDGET = 60  # seconds the cache warmup may spend on one step (visitors get 5)
+WARM_RETRY = 60  # seconds before a failed warmup tries again
+
 WARM_SEARCH_TERMS = (
     "agent",
     "llm",
@@ -137,9 +140,14 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
             for path, qs, fn in steps:
                 if stopped.is_set() or db.data_version() != version:
                     return
-                with db.budget(lane="api"):
+                with db.budget(seconds=WARM_BUDGET, lane="warm"):
                     payload = fn()
                 cache.put_api_json(path, qs, payload, version)
+            for days in (1, 7, 30):
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                with db.budget(seconds=WARM_BUDGET, lane="warm"):
+                    rq.gain_snapshot(db, days)
             for path, fn in (
                 ("/api/explore/topics", lambda: rq.explore_topics(db)),
                 ("/api/explore/lists", lambda: rq.explore_lists(db)),
@@ -147,19 +155,14 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
             ):
                 if stopped.is_set() or db.data_version() != version:
                     return
-                with db.budget(lane="api"):
+                with db.budget(seconds=WARM_BUDGET, lane="warm"):
                     payload = fn()
                 cache.put_api_json(path, "", payload, version)
             for t in rq.DISCOVER_THEMES:
                 if stopped.is_set() or db.data_version() != version:
                     return
-                with db.budget(lane="api"):
+                with db.budget(seconds=WARM_BUDGET, lane="warm"):
                     rq.theme_ids(db, t)
-            for days in (1, 7, 30):
-                if stopped.is_set() or db.data_version() != version:
-                    return
-                with db.budget(lane="api"):
-                    rq.gain_snapshot(db, days)
             for term in WARM_SEARCH_TERMS:
                 for readme_flag in (False, True):
                     if stopped.is_set() or db.data_version() != version:
@@ -168,14 +171,19 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                     if readme_flag:
                         params["readme"] = "true"
                     qs = urlencode(params)
-                    with db.budget(lane="api"):
+                    with db.budget(seconds=WARM_BUDGET, lane="warm"):
                         payload = _search_payload(
                             term, empty, within=[], readme=readme_flag, sort="relevance",
                             page=1, page_size=100,
                         )
                     cache.put_api_json("/api/repos", qs, payload, version)
         except Exception:  # background warmup must never crash or block serving
-            log.debug("cache warmup stopped early", exc_info=True)
+            log.warning("cache warmup failed; retrying in %ss", WARM_RETRY, exc_info=True)
+            with warm_lock:
+                warming_version[0] = None
+            retry = threading.Timer(WARM_RETRY, trigger_warmup)
+            retry.daemon = True
+            retry.start()
 
     def trigger_warmup(version: int | None = None) -> None:
         if stopped.is_set():

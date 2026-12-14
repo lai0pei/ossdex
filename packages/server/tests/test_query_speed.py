@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -282,3 +283,42 @@ def test_cache_warmup_populates_first_visit_endpoints_and_retriggers_on_commit(t
         assert len(changes) == 1
     finally:
         db.close()
+
+
+def test_data_version_waits_for_the_database_to_settle(tmp_path):
+    path = _build_rich_db(tmp_path / "settle.db")
+    for settle, moves in ((3600, False), (0, True)):
+        db = ReadDb(path, settle_seconds=settle)
+        v0 = db.data_version()
+        conn = connect(path)
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('t', ?)", (str(settle),))
+        conn.commit()
+        conn.close()
+        assert (db.data_version() != v0) is moves
+        db.close()
+
+
+def test_failed_warmup_is_retried(tmp_path, monkeypatch):
+    from ossdex_server import api
+
+    path = _build_rich_db(tmp_path / "retry.db")
+    conn = connect(path)
+    finish(conn)
+    conn.close()
+    monkeypatch.setattr(api, "WARM_RETRY", 0)
+    real, calls = rq.explore_topics, []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return real(*a, **k)
+
+    monkeypatch.setattr(rq, "explore_topics", flaky)
+    app = create_app(Settings(db_path=path))
+    app.state.warm_cache()  # fails once and schedules a retry
+    for _ in range(100):
+        if len(calls) > 1:
+            break
+        time.sleep(0.05)
+    assert len(calls) > 1

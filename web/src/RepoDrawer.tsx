@@ -171,7 +171,7 @@ export default function RepoDrawer({
         ? "Still working — taking longer than usual…"
         : "Loading…"
       : null;
-  const similar = useQuery({ queryKey: ["repo", name, "similar"], queryFn: () => fetchSimilar(name), staleTime: 60_000 });
+  const similar = useQuery({ queryKey: ["repo", name, "similar"], queryFn: () => fetchSimilar(name) });
   const [chartMetric, setChartMetric] = useState<"stars" | "forks">("stars");
   const [copiedSlug, setCopiedSlug] = useState(false);
   const [copiedTemplateId, setCopiedTemplateId] = useState<string | null>(null);

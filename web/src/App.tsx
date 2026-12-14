@@ -132,7 +132,7 @@ export default function App() {
   }, [facetKey, debouncedFacetKey]);
   const effectiveFacetKey = inDiscover || inExplore ? "" : debouncedFacetKey;
 
-  const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000 });
+  const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus });
   const repos = useQuery({
     queryKey: ["repos", listKey],
     queryFn: ({ signal }) => fetchRepos(listParams, signal),

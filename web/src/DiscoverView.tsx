@@ -724,7 +724,6 @@ export function SimilarSheet({
   const q = useQuery({
     queryKey: ["repo", repo.full_name, "similar"],
     queryFn: () => fetchSimilar(repo.full_name),
-    staleTime: 60_000,
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -842,7 +841,6 @@ export default function DiscoverView(props: {
     queryKey: ["discover-niches", lensKey] as const,
     queryFn: ({ signal }) => fetchDiscoverNiches({ limit: 8, ...lens }, signal),
     enabled: !isExpanded,
-    staleTime: 5 * 60_000,
     retry: false,
   });
 
@@ -851,7 +849,6 @@ export default function DiscoverView(props: {
   const becauseSaved = useQuery({
     queryKey: ["discover-because-saved", savedKey] as const,
     enabled: !isExpanded && savedSources.length > 0,
-    staleTime: 5 * 60_000,
     retry: false,
     queryFn: async () => {
       const results = await Promise.allSettled(savedSources.map((name) => fetchSimilar(name)));
@@ -878,7 +875,6 @@ export default function DiscoverView(props: {
   const recent = useQuery({
     queryKey: ["discover-recent", recentKey] as const,
     enabled: !isExpanded && recentRepos.length > 0,
-    staleTime: 60_000,
     retry: false,
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams();

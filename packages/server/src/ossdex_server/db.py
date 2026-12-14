@@ -78,10 +78,11 @@ class ReadDb:
 
     PROGRESS_STEPS = 20_000  # SQLite VM instructions between deadline checks
 
-    LANES = ("api", "mcp")
+    LANES = ("api", "mcp", "warm")
 
     def __init__(self, path: Path, *, check_schema: bool = True, max_concurrent: int | None = None,
-                 max_concurrent_mcp: int | None = None, query_timeout: float | None = None):
+                 max_concurrent_mcp: int | None = None, query_timeout: float | None = None,
+                 settle_seconds: float = 0):
         self.path = Path(path)
         if not self.path.exists():
             raise DbError(f"database not found: {self.path} "
@@ -91,6 +92,7 @@ class ReadDb:
         self._gates: dict[str, threading.BoundedSemaphore | None] = {
             "api": threading.BoundedSemaphore(max_concurrent) if max_concurrent else None,
             "mcp": threading.BoundedSemaphore(mcp_cap) if mcp_cap else None,
+            "warm": threading.BoundedSemaphore(1),  # cache warmup never queues behind visitors
         }
         self._gate = self._gates["api"]  # the lane for plain queries outside a budget() block
         self._local = threading.local()
@@ -103,6 +105,10 @@ class ReadDb:
         self._cjk_ready: bool | None = None
         self._ver_conn: sqlite3.Connection | None = None
         self._ver_lock = threading.Lock()
+        self.settle_seconds = settle_seconds
+        self._raw_ver: int | None = None
+        self._raw_at = 0.0
+        self._settled_ver: int | None = None
         self._gain_lock = threading.Lock()
         self._gain_version: int | None = None
         self._gain_cache: dict[int, object] = {}
@@ -272,13 +278,21 @@ class ReadDb:
         return ids
 
     def data_version(self) -> int:
-        """Changes whenever another connection (the collector) commits. It is only meaningful on one
-        long-lived connection, so this uses its own, not the per-thread ones."""
+        """Changes whenever another connection (the collector) commits, but only once the database
+        has been quiet for `settle_seconds`: a collector run commits for hours, and every change
+        drops all caches. It is only meaningful on one long-lived connection, so this uses its own,
+        not the per-thread ones."""
         with self._ver_lock:
             if self._ver_conn is None:
                 self._ver_conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=10,
                                                  check_same_thread=False)
-            return self._ver_conn.execute("PRAGMA data_version").fetchone()[0]
+            raw = self._ver_conn.execute("PRAGMA data_version").fetchone()[0]
+            now = time.monotonic()
+            if raw != self._raw_ver:
+                self._raw_ver, self._raw_at = raw, now
+            if self._settled_ver is None or now - self._raw_at >= self.settle_seconds:
+                self._settled_ver = raw
+            return self._settled_ver
 
     def get_gain_cache(self, version: int, days: int):
         """Return the cached gain snapshot for `(version, days)`, clearing stale versions."""
@@ -415,4 +429,6 @@ def open_db(path: Path) -> ReadDb:
     cap = int(os.environ.get("OSSDEX_MAX_QUERIES") or 1)
     mcp_cap = int(os.environ.get("OSSDEX_MAX_QUERIES_MCP") or 1)
     timeout = float(os.environ.get("OSSDEX_QUERY_TIMEOUT") or 5)
-    return ReadDb(path, max_concurrent=cap, max_concurrent_mcp=mcp_cap, query_timeout=timeout)
+    settle = float(os.environ.get("OSSDEX_SETTLE_SECONDS") or 120)  # caches outlive a collector run
+    return ReadDb(path, max_concurrent=cap, max_concurrent_mcp=mcp_cap, query_timeout=timeout,
+                  settle_seconds=settle)

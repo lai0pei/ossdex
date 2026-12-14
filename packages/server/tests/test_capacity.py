@@ -356,7 +356,7 @@ def test_the_mcp_lane_defaults_to_the_api_cap(db_path):
     db = ReadDb(db_path, max_concurrent=2)
     assert db._gates["mcp"] is not None and db._gates["mcp"]._value == 2
     unbounded = ReadDb(db_path)
-    assert unbounded._gates == {"api": None, "mcp": None}
+    assert unbounded._gates["api"] is None and unbounded._gates["mcp"] is None
     with pytest.raises(ValueError), db.budget(lane="nope"):
         pass
     unbounded.close()

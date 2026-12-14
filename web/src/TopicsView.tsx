@@ -65,7 +65,6 @@ function Directory({ onChange, onOpenRepo }: Props) {
     queryKey: ["explore", "topics", q, sort, re ? "wide" : "std"],
     queryFn: ({ signal }) => fetchExploreTopics({ q, sort, limit: re ? 200 : 60 }, signal),
     placeholderData: keepPreviousData,
-    staleTime: 60_000,
   });
   const items = (query.data?.items ?? []).filter((c) => !re || re.test(c.topic));
   const focus = (t: string) => onChange({ focus: t }, false);
@@ -127,7 +126,6 @@ function Hub({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Props) 
   const meta = useQuery({
     queryKey: ["explore", "topics", "focus", topic],
     queryFn: ({ signal }) => fetchExploreTopics({ q: topic, focus: topic, limit: 5 }, signal),
-    staleTime: 60_000,
   });
   const card = meta.data?.items.find((c) => c.topic === topic);
   const repos = useQuery({
@@ -143,7 +141,6 @@ function Hub({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Props) 
       return fetchRepos(p, signal);
     },
     placeholderData: keepPreviousData,
-    staleTime: 60_000,
   });
   const saved = new Set(savedRepos.map((r) => r.toLowerCase()));
   const selected = state.repo.toLowerCase();

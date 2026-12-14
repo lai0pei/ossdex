@@ -35,7 +35,7 @@ export function clearOssdexLocalData() {
 }
 
 export default function LegalModal({ isOpen, onClose }: LegalModalProps) {
-  const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, staleTime: 30_000, enabled: isOpen });
+  const status = useQuery({ queryKey: ["status"], queryFn: fetchStatus, enabled: isOpen });
   const contact = status.data?.contact_email ?? null;
   const dialogRef = useRef<HTMLElement>(null);
 
