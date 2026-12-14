@@ -954,3 +954,78 @@ def test_explore_without_enrichment_tables(db_path):
     assert rq.explore_list_detail(db, "acme/rust-db") is None
     assert rq.explore_topics(db)["total_topics"] > 0 and rq.explore_languages(db)["total_languages"] == 3
     db.close()
+
+
+def test_explore_topic_cards_are_built_on_demand_and_match_the_roll_up(xdb):
+    d = rq._explore_data(xdb)
+    for light in d["topic_cards"]:
+        ids = d["by_topic"][light["topic"]]
+        full = rq._topic_card(d, light["topic"])
+        roll = d["rollup"](ids)
+        assert (light["repos"], light["total_stars"], light["gain_7d"]) == (
+            roll["repos"], roll["total_stars"], roll["gain_7d"])
+        assert full == {"topic": light["topic"], "repos": roll["repos"],
+                        "total_stars": roll["total_stars"], "gain_7d": roll["gain_7d"],
+                        "active_pct": roll["active_pct"], "top_language": d["dominant"](ids),
+                        "top_repos": d["top_repos"](ids, 3)}
+
+
+def test_explore_topics_presorted_matches_fresh_sort(xdb):
+    d = rq._explore_data(xdb)
+    for sort, key in rq._TOPIC_SORTS.items():
+        want = [c["topic"] for c in sorted(d["topic_cards"], key=key)]
+        assert [c["topic"] for c in rq.explore_topics(xdb, sort=sort, limit=500)["items"]] == want
+    assert rq.explore_topics(xdb, sort="bogus", limit=500) == rq.explore_topics(
+        xdb, sort="gain_7d", limit=500)
+
+
+def test_concurrent_cold_explore_builds_once(xdb, monkeypatch):
+    import threading
+    import time
+
+    real, calls = rq._build_explore, []
+
+    def slow(db):
+        calls.append(1)
+        time.sleep(0.2)
+        return real(db)
+
+    monkeypatch.setattr(rq, "_build_explore", slow)
+    xdb._explore_cache = None
+    threads = [threading.Thread(target=rq._explore_data, args=(xdb,)) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(calls) == 1
+
+
+def test_niches_on_facts_match_the_wide_table_path(xdb, monkeypatch):
+    if not xdb.has_facts:
+        pytest.skip("needs the repo_facts tables")
+    for kw in ({}, {"sort": "momentum"}, {"sort": "size"}, {"days": 30},
+               {"f": rq.RepoFilters(languages=["python"])}):
+        args = {"f": rq.RepoFilters(), "min_repos": 1, **kw}
+        fast = rq.niches(xdb, **args)
+        monkeypatch.setattr(ReadDb, "has_facts", property(lambda self: False))
+        slow = rq.niches(xdb, **args)
+        monkeypatch.undo()
+        assert fast == slow, kw
+
+
+def test_unfiltered_facets_are_computed_once_per_version(xdb):
+    if not xdb.has_facts:
+        pytest.skip("needs the repo_facts tables")
+    seen = []
+    real = xdb.query
+
+    def counting(sql, params=()):
+        seen.append(" ".join(sql.split()))
+        return real(sql, params)
+
+    xdb.query = counting
+    rq.facets(xdb, rq.RepoFilters(languages=["python"]))  # fills the cache for every other facet
+    seen.clear()
+    rq.facets(xdb, rq.RepoFilters(languages=["python"], topics=["x"]))
+    assert not any(q.startswith(("SELECT topic AS v", "SELECT signal AS v")) for q in seen)
+    seen.clear()
+    rq.facets(xdb, rq.RepoFilters(min_stars=1))  # languages and licenses are filtered now
+    assert any("GROUP BY r.language" in q for q in seen)

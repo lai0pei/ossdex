@@ -12,7 +12,9 @@ import heapq
 import json
 import random
 import statistics
+import threading
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
@@ -131,17 +133,33 @@ def gain_snapshot(db: ReadDb, days: int, *, cached_only: bool = False) -> GainSn
     anchor = db.latest_day()
     if anchor is None:
         return None
-    # A window with a collector gap in it has no trustworthy baseline: a date before all history
-    # makes every gain NULL, so the repos rank by stars only.
-    rows = db.query(_gain_snapshot_sql(days, use_facts=db.has_facts),
-                    (anchor if window_ok(anchor, days) else "0001-01-01",))
-    snap = GainSnapshot(
-        ranked=tuple(r[0] for r in rows),
-        gains={r[0]: r[1] for r in rows if r[1] is not None},
-    )
-    if db.data_version() == version:
-        db.set_gain_cache(version, days, snap)
-    return snap
+    with _one_build(db._gain_build_lock, db):  # concurrent cold callers share one build
+        cached = db.get_gain_cache(version, days)
+        if cached is not None:
+            return cached
+        # A window with a collector gap in it has no trustworthy baseline: a date before all history
+        # makes every gain NULL, so the repos rank by stars only.
+        rows = db.query(_gain_snapshot_sql(days, use_facts=db.has_facts),
+                        (anchor if window_ok(anchor, days) else "0001-01-01",))
+        snap = GainSnapshot(
+            ranked=tuple(r[0] for r in rows),
+            gains={r[0]: r[1] for r in rows if r[1] is not None},
+        )
+        if db.data_version() == version:
+            db.set_gain_cache(version, days, snap)
+        return snap
+
+
+@contextmanager
+def _one_build(lock: threading.Lock, db: ReadDb):
+    """Hold `lock` while building a cache entry. A waiter gives up after the query timeout rather
+    than sit behind a long warmup build."""
+    if not lock.acquire(timeout=db.query_timeout if db.query_timeout else -1):
+        raise QueryTimeout("server busy: a cache is still being built")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _gain_days(sort: str) -> int | None:
@@ -536,80 +554,89 @@ def _escape_like(q: str) -> str:
     return q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _unfiltered(db: ReadDb, where: str, key: tuple, build):
+    """A facet whose own filter is the only one set changes only with the data: compute it once
+    per data version instead of on every filter click."""
+    if where != "1 = 1":
+        return build()
+    version = db.data_version()
+    with db._gain_lock:
+        if db._facet_cache[0] == version and key in db._facet_cache[1]:
+            return db._facet_cache[1][key]
+    value = build()
+    with db._gain_lock:
+        if db._facet_cache[0] != version:
+            db._facet_cache = (version, {})
+        db._facet_cache[1][key] = value
+    return value
+
+
 def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
     """Fast `facets()` over the narrow `repo_facts` / `repo_topics` / `repo_signals` tables."""
     anchor = db.latest_day()
 
+    def rows(sql: str, params) -> list[dict]:
+        return [{"value": r["v"], "count": r["n"]} for r in db.query(sql, params)]
+
     # Languages
     where, params = where_clause(f.model_copy(update={"languages": []}), anchor, use_facts=True)
-    langs = [{"value": r["v"], "count": r["n"]} for r in db.query(
+    langs = _unfiltered(db, where, ("languages",), lambda: rows(
         f"SELECT r.language AS v, COUNT(*) AS n FROM repo_facts r "
         f"WHERE {where} AND r.language IS NOT NULL AND r.language <> '' "
-        "GROUP BY r.language ORDER BY n DESC, v",
-        params,
-    )]
+        "GROUP BY r.language ORDER BY n DESC, v", params))
 
     # Topics
     where, params = where_clause(f.model_copy(update={"topics": []}), anchor, use_facts=True)
     if where == "1 = 1":
-        topics = [{"value": r["v"], "count": r["n"]} for r in db.query(
+        topics = _unfiltered(db, where, ("topics", topic_limit), lambda: rows(
             "SELECT topic AS v, COUNT(*) AS n FROM repo_topics "
-            "GROUP BY topic ORDER BY n DESC, v LIMIT ?",
-            (topic_limit,),
-        )]
+            "GROUP BY topic ORDER BY n DESC, v LIMIT ?", (topic_limit,)))
     else:
-        topics = [{"value": r["v"], "count": r["n"]} for r in db.query(
+        topics = rows(
             "SELECT t.topic AS v, COUNT(*) AS n FROM repo_facts r "
             f"JOIN repo_topics t ON t.ghr_id = r.ghr_id WHERE {where} "
             "GROUP BY t.topic ORDER BY n DESC, v LIMIT ?",
-            [*params, topic_limit],
-        )]
+            [*params, topic_limit])
 
     # Licenses (preserves original casing, e.g. 'MIT', 'Apache-2.0')
     where, params = where_clause(f.model_copy(update={"licenses": []}), anchor, use_facts=True)
-    licenses = [{"value": r["v"], "count": r["n"]} for r in db.query(
+    licenses = _unfiltered(db, where, ("licenses", topic_limit), lambda: rows(
         f"SELECT r.license AS v, COUNT(*) AS n FROM repo_facts r "
         f"WHERE {where} AND r.license IS NOT NULL AND r.license <> '' "
         "GROUP BY r.license ORDER BY n DESC, v LIMIT ?",
-        [*params, topic_limit * 4],
-    )]
+        [*params, topic_limit * 4]))
 
     # Curated lists
     lists: list[dict] = []
     if db.has_enrich:
         where, params = where_clause(f.model_copy(update={"in_lists": []}), anchor, use_facts=True)
-        lists = [{"value": r["v"], "count": r["n"]} for r in db.query(
+        lists = _unfiltered(db, where, ("lists",), lambda: rows(
             "SELECT (SELECT l.full_name FROM repos l WHERE l.ghr_id = rl.list_id) AS v, "
             "COUNT(*) AS n FROM repo_facts r JOIN repo_lists rl ON rl.ghr_id = r.ghr_id "
             f"WHERE {where} GROUP BY rl.list_id HAVING v IS NOT NULL ORDER BY n DESC, v",
-            params,
-        )]
+            params))
 
     # Business signals (money)
     money: list[dict] = []
     if db.has_money:
         where, params = where_clause(f.model_copy(update={"money": []}), anchor, use_facts=True)
         if where == "1 = 1":
-            money = [{"value": r["v"], "count": r["n"]} for r in db.query(
+            money = _unfiltered(db, where, ("money",), lambda: rows(
                 "SELECT signal AS v, COUNT(*) AS n FROM repo_signals "
-                "GROUP BY signal ORDER BY n DESC, v",
-            )]
+                "GROUP BY signal ORDER BY n DESC, v", ()))
         else:
-            money = [{"value": r["v"], "count": r["n"]} for r in db.query(
+            money = rows(
                 "SELECT rs.signal AS v, COUNT(*) AS n FROM repo_facts r "
                 f"JOIN repo_signals rs ON rs.ghr_id = r.ghr_id WHERE {where} "
-                "GROUP BY rs.signal ORDER BY n DESC, v",
-                params,
-            )]
+                "GROUP BY rs.signal ORDER BY n DESC, v", params)
 
     # Trended
     trended = 0
     if db.has_trending:
         where, params = where_clause(f.model_copy(update={"trended": False}), anchor, use_facts=True)
-        trended = db.scalar(
+        trended = _unfiltered(db, where, ("trended",), lambda: db.scalar(
             f"SELECT COUNT(*) FROM repo_facts r WHERE {where} AND {_TRENDED_EXISTS}",
-            params,
-        ) or 0
+            params) or 0)
 
     return {"languages": langs, "topics": topics, "licenses": licenses, "lists": lists,
             "money": money, "trended": trended}
@@ -832,17 +859,26 @@ def niches(db: ReadDb, f: RepoFilters, days: int = 7, min_repos: int = 5, sort: 
     that its best repo carries. Few repos and a high median gain is room to specialise."""
     days = 30 if days >= 30 else (7 if days >= 7 else 1)
     anchor = db.latest_day()
-    cols, cparams = _select_cols(anchor)
-    where, params = where_clause(f, anchor)
-    rows = rows_to_dtos(db.query(f"SELECT {cols} FROM repos r WHERE {where}", cparams + params))
-    cutoff = (date.fromisoformat(anchor) if anchor else date.today()) - timedelta(days=90)
+    key = f"gain_{days}d"
+    if db.has_facts:  # narrow table + the cached gains: no wide rows, no per-row gain subqueries
+        where, params = where_clause(f, anchor, use_facts=True)
+        gains = (gain_snapshot(db, days) or GainSnapshot((), {})).gains
+        rows = [{"full_name": n, "stars": s, "language": lang, "topics": _topics(t),
+                 "pushed_at": pushed, key: gains.get(g)}
+                for g, n, s, lang, t, pushed in db.query(
+                    "SELECT r.ghr_id, r.full_name, r.stars, r.language, r.topics, r.pushed_at "
+                    f"FROM repo_facts r WHERE {where}", params)]
+    else:
+        cols, cparams = _select_cols(anchor)
+        where, params = where_clause(f, anchor)
+        rows = rows_to_dtos(db.query(f"SELECT {cols} FROM repos r WHERE {where}", cparams + params))
+    cutoff = ((date.fromisoformat(anchor) if anchor else date.today()) - timedelta(days=90)).isoformat()
     # a topic that is just a programming language (python, rust...) says nothing about a niche
     langs = {(r["language"] or "").lower() for r in rows}
     by_topic: dict[str, list[dict]] = {}
     for r in rows:
         for t in {x.lower() for x in r["topics"] if x.strip()} - langs:
             by_topic.setdefault(t, []).append(r)
-    key = f"gain_{days}d"
     out = []
     for topic, repos in by_topic.items():
         if len(repos) < min_repos:
@@ -860,7 +896,7 @@ def niches(db: ReadDb, f: RepoFilters, days: int = 7, min_repos: int = 5, sort: 
             "median_gain": int(statistics.median(gains)) if gains else None,
             "top_share": round(100 * top_gain / gain) if gain > 0 else None,
             "active_pct": round(100 * sum(1 for r in repos if (r["pushed_at"] or "")[:10]
-                                          >= cutoff.isoformat()) / len(repos)),
+                                          >= cutoff) / len(repos)),
             "top_repos": [{"repo": r["full_name"], "stars": r["stars"], "gain": r[key]}
                           for r in sorted((r for r in repos if r[key] is not None),
                                           key=lambda r: -r[key])[:3]],
@@ -1455,6 +1491,13 @@ EXPLORE_DETAIL_REPOS = 500  # a list detail hydrates at most this many repos (th
 OTHER_SECTION = "Other"
 
 
+_TOPIC_SORTS = {
+    "gain_7d": lambda c: (-c["gain_7d"], -c["repos"], c["topic"]),
+    "repos": lambda c: (-c["repos"], -c["total_stars"], c["topic"]),
+    "stars": lambda c: (-c["total_stars"], c["topic"]),
+}
+
+
 def _explore_data(db: ReadDb) -> dict:
     """Per-database-version aggregates behind the explore pages: every visible repo's narrow facts,
     plus per-topic, per-language and per-list roll-ups. Built from `repo_facts` when it is ready,
@@ -1464,11 +1507,16 @@ def _explore_data(db: ReadDb) -> dict:
         cached = getattr(db, "_explore_cache", None)
         if cached is not None and cached[0] == version:
             return cached[1]
-    data = _build_explore(db)
-    if db.data_version() == version:
+    with _one_build(db._build_lock, db):
         with db._gain_lock:
-            db._explore_cache = (version, data)
-    return data
+            cached = getattr(db, "_explore_cache", None)
+            if cached is not None and cached[0] == version:
+                return cached[1]
+        data = _build_explore(db)
+        if db.data_version() == version:
+            with db._gain_lock:
+                db._explore_cache = (version, data)
+        return data
 
 
 def _build_explore(db: ReadDb) -> dict:
@@ -1525,20 +1573,21 @@ def _build_explore(db: ReadDb) -> dict:
 
     by_topic: dict[str, list[int]] = {}
     by_lang: dict[str, list[int]] = {}
+    light: dict[str, list[int]] = {}  # topic -> [repos, total_stars, gain_7d]
     for gid, r in rows.items():
         for t in r[3]:
             by_topic.setdefault(t, []).append(gid)
+            tot = light.setdefault(t, [0, 0, 0])
+            tot[0] += 1
+            tot[1] += r[1]
+            tot[2] += r[6]
         if r[2]:
             by_lang.setdefault(r[2], []).append(gid)
 
-    topic_cards = []
-    for topic, ids in by_topic.items():
-        roll = rollup(ids)
-        topic_cards.append({
-            "topic": topic, "repos": roll["repos"], "total_stars": roll["total_stars"],
-            "gain_7d": roll["gain_7d"], "active_pct": roll["active_pct"],
-            "top_language": dominant(ids), "top_repos": top_repos(ids, 3),
-        })
+    # Light cards carry what the sorts need; the full card (roll-up, language, top repos) is built
+    # on demand for the few topics a page shows (`_topic_card`).
+    topic_cards = [{"topic": t, "repos": n, "total_stars": st, "gain_7d": g}
+                   for t, (n, st, g) in light.items()]
 
     lang_cards = []
     for lang, ids in by_lang.items():
@@ -1551,9 +1600,11 @@ def _build_explore(db: ReadDb) -> dict:
         })
 
     lists = _build_lists(db, rows, top_repos, rollup) if db.has_enrich else {}
+    topic_sorted = {k: sorted(topic_cards, key=fn) for k, fn in _TOPIC_SORTS.items()}
     return {"rows": rows, "display": display, "by_topic": by_topic, "by_lang": by_lang,
-            "topic_cards": topic_cards, "lang_cards": lang_cards, "lists": lists,
-            "top_repos": top_repos, "rollup": rollup}
+            "topic_cards": topic_cards, "topic_sorted": topic_sorted,
+            "lang_cards": lang_cards, "lists": lists,
+            "top_repos": top_repos, "rollup": rollup, "dominant": dominant, "topic_full": {}}
 
 
 def _build_lists(db: ReadDb, rows: dict, top_repos, rollup) -> dict[str, dict]:
@@ -1595,26 +1646,35 @@ def _build_lists(db: ReadDb, rows: dict, top_repos, rollup) -> dict[str, dict]:
     return out
 
 
+def _topic_card(d: dict, topic: str) -> dict:
+    """The full directory card for one topic, built once per data version."""
+    card = d["topic_full"].get(topic)
+    if card is None:
+        ids = d["by_topic"][topic]
+        roll = d["rollup"](ids)
+        card = d["topic_full"][topic] = {
+            "topic": topic, "repos": roll["repos"], "total_stars": roll["total_stars"],
+            "gain_7d": roll["gain_7d"], "active_pct": roll["active_pct"],
+            "top_language": d["dominant"](ids), "top_repos": d["top_repos"](ids, 3),
+        }
+    return card
+
+
 def explore_topics(db: ReadDb, *, q: str = "", sort: str = "gain_7d", limit: int = 60,
                    focus: str | None = None) -> dict:
     """Topic directory: one card per topic over visible repos. With `focus`, also the co-occurring
     topics and language mix of that topic (its card is always among the items)."""
     d = _explore_data(db)
     needle = q.strip().lower()
-    cards = [c for c in d["topic_cards"] if needle in c["topic"]] if needle else d["topic_cards"]
-    keys = {
-        "gain_7d": lambda c: (-c["gain_7d"], -c["repos"], c["topic"]),
-        "repos": lambda c: (-c["repos"], -c["total_stars"], c["topic"]),
-        "stars": lambda c: (-c["total_stars"], c["topic"]),
-    }
-    cards = sorted(cards, key=keys.get(sort, keys["gain_7d"]))
-    items = cards[:max(limit, 0)]
+    ordered = d["topic_sorted"].get(sort) or d["topic_sorted"]["gain_7d"]  # presorted per build
+    cards = [c for c in ordered if needle in c["topic"]] if needle else ordered
+    items = [_topic_card(d, c["topic"]) for c in cards[:max(limit, 0)]]
     out: dict = {"total_topics": len(cards), "items": items}
     topic = (focus or "").strip().lower()
     if topic:
         members = d["by_topic"].get(topic, [])
         if members and not any(c["topic"] == topic for c in items):
-            out["items"] = [next(c for c in d["topic_cards"] if c["topic"] == topic), *items]
+            out["items"] = [_topic_card(d, topic), *items]
         rows = d["rows"]
         related = Counter(t for g in members for t in rows[g][3] if t != topic)
         out["related_topics"] = [{"topic": t, "count": n} for t, n in

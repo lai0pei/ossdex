@@ -110,6 +110,9 @@ class ReadDb:
         self._raw_at = 0.0
         self._settled_ver: int | None = None
         self._gain_lock = threading.Lock()
+        self._facet_cache: tuple[int | None, dict] = (None, {})  # unfiltered facets per version
+        self._build_lock = threading.Lock()  # one explore build at a time
+        self._gain_build_lock = threading.Lock()  # one gain-snapshot build at a time
         self._gain_version: int | None = None
         self._gain_cache: dict[int, object] = {}
         self._anchor_version: int | None = None
