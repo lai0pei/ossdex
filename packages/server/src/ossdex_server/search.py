@@ -4,6 +4,7 @@ fused with Reciprocal Rank Fusion."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 
@@ -23,6 +24,21 @@ from .repo_query import (
 RRF_K = 60
 CANDIDATES = 300
 LEXICAL_WEIGHT = 1.0
+POPULARITY_WEIGHT = 0.003  # x log10(stars); 0.005+ beats README-only matches in test_similar (see scripts/golden_search.py)
+NAME_PIN_BOOST = 1.0  # an exact repo-name match always ranks first
+AND_MIN_HITS = 20  # fewer AND matches than this get topped up with the OR query
+
+# Query-side aliases; both directions are expanded before FTS and the lexical pass.
+_SYNONYM_PAIRS = [
+    ("k8s", "kubernetes"), ("js", "javascript"), ("ts", "typescript"), ("postgres", "postgresql"),
+    ("llm", "large language model"), ("ml", "machine learning"), ("py", "python"),
+    ("golang", "go"), ("db", "database"),
+    ("向量数据库", "vector database"), ("大模型", "llm"), ("爬虫", "crawler"), ("数据库", "database"),
+]
+SYNONYMS: dict[str, list[str]] = {}
+for _a, _b in _SYNONYM_PAIRS:
+    SYNONYMS.setdefault(_a, []).append(_b)
+    SYNONYMS.setdefault(_b, []).append(_a)
 
 STOPWORDS = frozenset(
     ["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "which", "who", "with", "would", "could", "should", "can", "do", "does", "did", "me", "my", "show", "list", "find", "give", "tell", "about", "any", "some", "good", "best", "top", "projects", "project", "repos", "repo", "repositories"]
@@ -72,6 +88,14 @@ def query_terms(q: str) -> list[str]:
     words = _tokenize_query(q)
     terms = [w for w in words if w not in STOPWORDS and (len(w) > 1 or _has_unspaced(w))]
     return terms or words
+
+
+def expand_synonyms(terms: list[str]) -> list[str]:
+    out = list(terms)
+    for t in terms:
+        for alias in SYNONYMS.get(t, ()):
+            out += _tokenize_query(alias)
+    return list(dict.fromkeys(out))
 
 
 MAX_LEXICAL_TERMS = 8  # a long query (find_similar sends a repo's whole description + topics)
@@ -263,26 +287,40 @@ def search(
         key=len,
         reverse=True,
     )
-    match = fts_query(" ".join(fts_terms))
-    if match:
+    or_match = fts_query(" ".join(expand_synonyms(fts_terms)))
+    and_match = (" AND ".join(f'"{t}"' for t in dict.fromkeys(fts_terms))
+                 if len(set(fts_terms)) > 1 else None)
+
+    def _fts_keys(match: str) -> list[str]:
         if has_filters:
             rows = db.query(
                 "SELECT f.rowid AS id, c.ghr_id, c.kind "
                 "FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
                 f"WHERE chunks_fts MATCH ? AND c.ghr_id IN (SELECT r.ghr_id FROM {table} r WHERE {where}) "
-                "ORDER BY bm25(chunks_fts) LIMIT ?",
+                "ORDER BY bm25(chunks_fts, 1.0, 3.0) LIMIT ?",  # heading matches count 3x
                 [match, *wparams, CANDIDATES],
             )
         else:
             rows = db.query(
                 "SELECT f.rowid AS id, c.ghr_id, c.kind FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-                "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?", (match, CANDIDATES),
+                "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts, 1.0, 3.0) LIMIT ?",
+                (match, CANDIDATES),
             )
+        keys = []
         for r in rows:
             if r["ghr_id"] in allowed:
                 key = f"c{r['id']}"
                 chunk_info[key] = (r["ghr_id"], r["kind"])
-                bm25_keys.append(key)
+                keys.append(key)
+        return keys
+
+    if or_match:
+        if and_match:  # chunks with every word first; the OR query only tops up a thin result
+            bm25_keys = _fts_keys(and_match)
+            if len(bm25_keys) < AND_MIN_HITS:
+                bm25_keys += [k for k in _fts_keys(or_match) if k not in set(bm25_keys)]
+        else:
+            bm25_keys = _fts_keys(or_match)
         bm25_keys = bm25_keys[:100]
 
     unspaced_keys: list[str] = []
@@ -328,9 +366,34 @@ def search(
         repo_why[g] = set().union(*(via[k] for _, k in lst))
         snippet_key[g] = next((k for _, k in lst if chunk_info[k][1] == "readme"), "")
 
-    for rank, (g, _, reason) in enumerate(_lexical(db, terms, allowed), start=1):
+    for rank, (g, _, reason) in enumerate(_lexical(db, expand_synonyms(terms), allowed), start=1):
         repo_score[g] = repo_score.get(g, 0.0) + LEXICAL_WEIGHT / (RRF_K + rank)
         repo_why.setdefault(g, set()).add(reason)
+
+    # An exact repo-name match goes first: the most-starred repo called `q` (or `owner/q`), and the
+    # same for each one-word alias ("k8s" also pins kubernetes/kubernetes). 0.01 x log10(stars)
+    # orders the pins, so the big project beats a tiny repo that happens to share the literal name.
+    q_name = _normalize_query(q).strip().lower()
+    if q_name and " " not in q_name and q_name.isascii():
+        for name in [q_name, *(a for a in SYNONYMS.get(q_name, ()) if " " not in a)]:
+            pin_sql = (f"SELECT ghr_id, stars FROM {table} r WHERE (r.full_name_lower = ? "
+                       if use_facts else
+                       "SELECT ghr_id, stars FROM repos r WHERE (lower(r.full_name) = ? ")
+            like_col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
+            pinned = None
+            for r in db.query(f"{pin_sql}OR {like_col} LIKE ? ESCAPE '\\') AND {where}",
+                              [name, "%/" + re.sub(r"([%_\\])", r"\\\1", name), *wparams]):
+                if r["ghr_id"] in allowed and (pinned is None or (r["stars"] or 0) > (pinned["stars"] or 0)):
+                    pinned = r
+            if pinned is not None:
+                g = pinned["ghr_id"]
+                repo_score[g] = (repo_score.get(g, 0.0) + NAME_PIN_BOOST
+                                 + 0.01 * math.log10(max(pinned["stars"] or 0, 1)))
+                repo_why.setdefault(g, set()).add("name")
+
+    stars = _stars_for_ids(db, list(repo_score))
+    for g in repo_score:
+        repo_score[g] += POPULARITY_WEIGHT * math.log10(max(stars.get(g, 0), 1))
 
     top = sorted(repo_score.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
     dtos = dtos_for_ids(db, [g for g, _ in top], f)

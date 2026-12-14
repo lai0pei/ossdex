@@ -652,3 +652,9 @@ def test_cjk_and_multilingual_search_across_descriptions_readmes_within_and_mcp(
         assert "cn/seg-engine" in names(mcp_seg)
     finally:
         rdb.close()
+
+
+def test_exact_name_pinned_first_and_synonyms_expand(db):
+    assert names(search(db, "langchain-agent"))[0] == "acme/langchain-agent"
+    from ossdex_server.search import expand_synonyms
+    assert expand_synonyms(["k8s"]) == ["k8s", "kubernetes"]

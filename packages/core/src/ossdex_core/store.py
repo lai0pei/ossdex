@@ -389,6 +389,8 @@ def finish(conn: sqlite3.Connection, *, full_rebuild: bool = False) -> bool:
     never stop (the web server) would otherwise keep the WAL file growing. Returns False if readers
     held it up (it is retried on the next run)."""
     rebuild_facts(conn, full=full_rebuild)
+    conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')")  # merge FTS segments
+    conn.commit()
     conn.execute("PRAGMA optimize")
     busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     return not busy
