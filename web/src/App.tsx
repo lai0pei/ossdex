@@ -19,7 +19,7 @@ import TrendingView from "./TrendingView";
 import TopicsView from "./TopicsView";
 import ListsView from "./ListsView";
 import LanguagesView from "./LanguagesView";
-import { DEFAULTS, serialize, useListState } from "./state";
+import { facetFilters, serialize, useListState } from "./state";
 
 const RepoDrawer = lazy(() => import("./RepoDrawer"));
 
@@ -37,7 +37,8 @@ export default function App() {
   const [savedRepos, setSavedRepos] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("ossdex.savedRepos");
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
     } catch {
       return [];
     }
@@ -114,16 +115,8 @@ export default function App() {
   const listParams = new URLSearchParams(api);
   listParams.set("page", String(state.page));
   listParams.set("page_size", String(PAGE_SIZE));
-  const facetParams = inDiscover || inExplore ? new URLSearchParams() : new URLSearchParams(api);
-  if (!inDiscover && !inExplore) {
-    facetParams.delete("q");
-    facetParams.delete("within");
-    facetParams.delete("readme");
-    facetParams.delete("sort");
-  }
-
   const listKey = listParams.toString();
-  const facetKey = facetParams.toString();
+  const facetKey = inDiscover || inExplore ? "" : facetFilters(state).toString();
   const [debouncedFacetKey, setDebouncedFacetKey] = useState(facetKey);
   useEffect(() => {
     if (facetKey === debouncedFacetKey) return;
@@ -180,7 +173,7 @@ export default function App() {
             style={{ background: "transparent", border: "none", padding: "0 4px 0 0", font: "inherit", color: "inherit", borderRadius: 8 }}
             title="Return to Discover home"
             onClick={() => {
-              update({ ...DEFAULTS, view: "discover", theme: "", seed: state.seed });
+              update({ view: "discover", theme: "", seed: state.seed });
             }}
           >
             <span className="brand-logo">

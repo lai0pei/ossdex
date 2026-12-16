@@ -522,7 +522,7 @@ class Toolbox:
         return out
 
     def _readme(self, a: ReadmeArgs) -> dict:
-        row = self.db.one("SELECT ghr_id FROM repos WHERE lower(full_name) = lower(?)", (a.full_name,))
+        row = self.db.one("SELECT ghr_id FROM repos WHERE lower(full_name) = lower(?) AND " + VISIBLE, (a.full_name,))
         if row is None:
             return {"error": f"{a.full_name} is not in the database",
                     "suggest": not_found_suggest(a.full_name)}

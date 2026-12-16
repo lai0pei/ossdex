@@ -1004,7 +1004,7 @@ def test_concurrent_cold_explore_builds_once(xdb, monkeypatch):
         return real(db)
 
     monkeypatch.setattr(rq, "_build_explore", slow)
-    xdb._explore_cache = None
+    xdb._memo = (None, {})
     threads = [threading.Thread(target=rq._explore_data, args=(xdb,)) for _ in range(4)]
     [t.start() for t in threads]
     [t.join() for t in threads]
@@ -1042,3 +1042,23 @@ def test_unfiltered_facets_are_computed_once_per_version(xdb):
     seen.clear()
     rq.facets(xdb, rq.RepoFilters(min_stars=1))  # languages and licenses are filtered now
     assert any("GROUP BY r.language" in q for q in seen)
+
+
+@pytest.mark.parametrize("days,gain", [(1, 40), (7, 130), (30, 500)])
+def test_facets_min_gain_uses_snapshot_and_matches_the_sql_path(db, monkeypatch, days, gain):
+    f = rq.RepoFilters(min_gain=gain, gain_days=days)
+    fast = rq.facets(db, f)
+    monkeypatch.setattr(rq, "gain_snapshot", lambda *a, **k: None)  # force the per-row SQL
+    assert fast == rq.facets(db, f)
+    assert fast["languages"] or days == 30  # the window really matched something
+
+
+def test_build_wait_is_limited_by_the_remaining_request_budget(db):
+    import time
+    db.query_timeout = 30  # the old code would have waited this long
+    lock = rq.threading.Lock()
+    lock.acquire()
+    start = time.monotonic()
+    with pytest.raises(rq.QueryTimeout), db.budget(0.2), rq._one_build(lock, db):
+        pass
+    assert time.monotonic() - start < 2

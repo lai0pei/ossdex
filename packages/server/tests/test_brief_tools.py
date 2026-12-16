@@ -362,6 +362,68 @@ def test_evaluate_brief_end_to_end(custom_db):
     # Repo with pip install in README triggers get_package_adoption suggestion
     py_sdk = bt.evaluate_brief(custom_db, "dev/py-client")
     assert "get_package_adoption" in {c["tool"] for c in py_sdk["suggested_calls"]}
+    assert "competitors" not in res
+    assert "competitors" not in bt.evaluate_brief(custom_db, "nobody/nothing")
+
+
+def test_evaluate_brief_angles_not_assessed(custom_db):
+    res = bt.evaluate_brief(custom_db, "enterprise/flow-app", angles=["saas", "services", "plugin"])
+    by = {a["name"]: a for a in res["angles"]}
+    assert by["saas"]["score"] == 8.5
+    for name in ("services", "plugin"):
+        assert by[name]["score"] is None
+        assert by[name]["why"].startswith("not assessed")
+
+
+@pytest.mark.parametrize(
+    "repo,claim,status",
+    [
+        ("enterprise/flow-app", "permissive", "confirmed"),
+        ("enterprise/flow-app", "Apache-2.0", "confirmed"),
+        ("enterprise/flow-app", "MIT", "wrong"),
+        ("enterprise/flow-app", "copyleft", "wrong"),
+        ("enterprise/flow-app", "friendly terms", "unverified"),
+        ("media/transcode-srv", "MIT", "wrong"),
+        ("media/transcode-srv", "permissive", "wrong"),
+        ("media/transcode-srv", "network_copyleft", "confirmed"),
+    ],
+)
+def test_evaluate_brief_license_claims(custom_db, repo, claim, status):
+    res = bt.evaluate_brief(custom_db, repo, brief_claims={"license": claim})
+    sig = next(s for s in res["corrected_signals"] if s["claim"].startswith("license posture"))
+    assert sig["status"] == status
+
+
+def test_classify_growth_declining(custom_db_path):
+    conn = connect(custom_db_path)
+    conn.execute(
+        "INSERT INTO repos (ghr_id, node_id, full_name, url, language, description, topics, "
+        "license, stars, forks, open_issues, enrich_status, pushed_at, created_at, readme, "
+        "first_seen, last_seen, enriched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            107, "node107", "fall/shrinking-lib", "https://github.com/fall/shrinking-lib",
+            "Python", "A shrinking library", json.dumps(["lib"]),
+            "MIT", 4860, 50, 5, "ok", "2026-10-25", "2024-01-01",
+            "# Shrinking lib\nLosing stars.\n",
+            "2026-10-01T00:00:00Z", "2026-10-27T00:00:00Z", "2026-10-27T00:00:00Z"
+        )
+    )
+    for d in range(1, 12):
+        conn.execute(f"INSERT INTO repo_stats (ghr_id, day, stars, forks) VALUES (107, '2026-10-{d:02d}', 5000, 50)")
+    for i, d in enumerate(range(12, 26), start=1):
+        conn.execute(
+            f"INSERT INTO repo_stats (ghr_id, day, stars, forks) VALUES (107, '2026-10-{d:02d}', {5000 - 10 * i}, 50)"
+        )
+    conn.commit()
+    conn.close()
+    db = ReadDb(custom_db_path)
+    try:
+        assert bt.classify_growth(db, "fall/shrinking-lib")["pattern"] == "declining"
+        ev = bt.evaluate_brief(db, "fall/shrinking-lib", brief_claims={"velocity": "stable"})
+        sig = next(s for s in ev["corrected_signals"] if s["claim"].startswith("velocity"))
+        assert sig["status"] == "wrong"
+    finally:
+        db.close()
 
 
 # -----------------------------------------------------------------------------

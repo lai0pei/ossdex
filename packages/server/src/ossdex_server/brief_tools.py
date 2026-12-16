@@ -27,7 +27,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from ossdex_core.licenses import LicenseKind
+from ossdex_core.licenses import KINDS, LicenseKind, known_ids
 from pydantic import BaseModel, Field
 
 from . import repo_query as rq
@@ -374,6 +374,7 @@ def classify_growth(db: ReadDb, full_name: str, days: int = 60) -> dict:
         diff = history[i]["stars"] - history[i - 1]["stars"]
         daily_deltas.append(max(0, float(diff)))
 
+    net_14d = history[-1]["stars"] - history[max(0, len(history) - 15)]["stars"]
     peak = max(daily_deltas) if daily_deltas else 0.0
     current = daily_deltas[-1] if daily_deltas else 0.0
     recent_14 = daily_deltas[-14:] if len(daily_deltas) >= 14 else daily_deltas
@@ -389,10 +390,10 @@ def classify_growth(db: ReadDb, full_name: str, days: int = 60) -> dict:
         decay_steps = max(1, len(daily_deltas))
         decay_rate = math.log(max(1.0, peak) / max(0.5, current)) / decay_steps
         half_life_days = round(math.log(2) / max(0.01, decay_rate), 1) if decay_rate > 0 else None
+    elif net_14d < 0:
+        pattern = "declining"
     elif median_14d <= 1.0 and current <= 1.0:
         pattern = "flat"
-    elif current < 0:
-        pattern = "declining"
     elif len(daily_deltas) > 20 and sum(daily_deltas[:10]) <= 5 and sum(daily_deltas[-10:]) > 50:
         pattern = "revived"
     else:
@@ -1113,7 +1114,6 @@ def evaluate_brief(
             "repo": full_name,
             "verdict": "reject",
             "corrected_signals": [],
-            "competitors": {"oss": [], "commercial": []},
             "angles": [],
             "recommended_wedge": None,
             "kill_tests": [],
@@ -1178,10 +1178,16 @@ def evaluate_brief(
 
     # Check claim: license
     if "license" in claims:
-        lic_claim = str(claims["license"]).lower()
-        status = "confirmed"
-        if "permissive" in lic_claim and repo.get("license_kind") != "permissive":
+        claim = str(claims["license"]).strip().lower()
+        kind = repo.get("license_kind")
+        own = (repo.get("license") or "").lower()
+        # shortcut: exact id match; "-only"/"-or-later" variants count as different, upgrade if claims use them
+        if claim in (own, kind) or ("permissive" in claim and kind == "permissive"):
+            status = "confirmed"
+        elif claim in KINDS or claim in known_ids() or "permissive" in claim:
             status = "wrong"
+        else:
+            status = "unverified"
         corrected_signals.append({
             "claim": f"license posture: {claims['license']}",
             "status": status,
@@ -1208,10 +1214,13 @@ def evaluate_brief(
     candidate_angles = angles or ["saas", "services", "vertical", "plugin"]
     scored_angles: list[dict] = []
     for ang in candidate_angles:
-        score = 8.5
-        why = "Strong alignment with repo capabilities."
+        score = None
+        why = "not assessed: no check in ossdex backs this angle"
         ang_blockers = []
-        if ang == "saas" and not artifact["deployable"]:
+        if ang == "saas" and artifact["deployable"]:
+            score = 8.5
+            why = "Deployable standalone app: a hosted offering is feasible."
+        elif ang == "saas":
             score = 3.0
             why = f"Artifact is a {artifact['kind']}; not a standalone deployable SaaS app."
             ang_blockers.append("Not a standalone deployable app")
@@ -1268,7 +1277,6 @@ def evaluate_brief(
         "repo": full_name,
         "verdict": verdict,
         "corrected_signals": corrected_signals,
-        "competitors": {"oss": [], "commercial": []},
         "angles": scored_angles,
         "recommended_wedge": recommended_wedge,
         "kill_tests": kill_tests,

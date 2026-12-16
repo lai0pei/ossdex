@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { serialize, type ListState } from "./state";
+import { facetFilters, type ListState } from "./state";
 import type {
   DiscoverNiche,
   DiscoverResponse,
@@ -74,9 +74,11 @@ export const fetchRepos = (params: URLSearchParams, signal?: AbortSignal) =>
   getJson<RepoPage>(`/api/repos?${params}`, signal);
 export const fetchFacets = (params: URLSearchParams, signal?: AbortSignal) =>
   getJson<Facets>(`/api/facets?${params}`, signal);
-export const fetchRepo = (fullName: string) => getJson<RepoDetail>(`/api/repos/${fullName}`);
+/** Escape each path segment: `repo` comes from the page URL and must not reach other endpoints. */
+const repoPath = (fullName: string) => fullName.split("/").map(encodeURIComponent).join("/");
+export const fetchRepo = (fullName: string) => getJson<RepoDetail>(`/api/repos/${repoPath(fullName)}`);
 export const fetchSimilar = (fullName: string) =>
-  getJson<{ repos: Repo[]; note?: string }>(`/api/repos/${fullName}/similar`);
+  getJson<{ repos: Repo[]; note?: string }>(`/api/repos/${repoPath(fullName)}/similar`);
 export const fetchTrending = (since: TrendingSince, signal?: AbortSignal) =>
   getJson<TrendingResponse<TrendingRepo>>(`/api/trending?since=${since}&limit=50&backfill=1`, signal);
 export interface DiscoverOpts {
@@ -103,7 +105,6 @@ export const fetchDiscover = (seed: number, opts: DiscoverOpts = {}, signal?: Ab
   return getJson<DiscoverResponse>(`/api/discover?${params}`, signal);
 };
 
-/** Tolerates a bare array or an envelope such as {niches: [...]} / {items: [...]}. */
 export async function fetchDiscoverNiches(
   opts: DiscoverOpts & { limit?: number } = {},
   signal?: AbortSignal,
@@ -111,14 +112,8 @@ export async function fetchDiscoverNiches(
   const params = new URLSearchParams();
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
   lensParams(params, opts);
-  const body = await getJson<unknown>(`/api/discover/niches?${params}`, signal);
-  if (Array.isArray(body)) return body as DiscoverNiche[];
-  if (body && typeof body === "object") {
-    for (const v of Object.values(body as Record<string, unknown>)) {
-      if (Array.isArray(v)) return v as DiscoverNiche[];
-    }
-  }
-  return [];
+  const body = await getJson<{ niches?: DiscoverNiche[] }>(`/api/discover/niches?${params}`, signal);
+  return body.niches ?? [];
 }
 
 export function fetchFacetValues(
@@ -127,11 +122,7 @@ export function fetchFacetValues(
   state: ListState,
   signal?: AbortSignal,
 ) {
-  const params = serialize(state, false);
-  params.delete("q");
-  params.delete("within");
-  params.delete("readme");
-  params.delete("sort");
+  const params = facetFilters(state);
   params.set("kind", kind);
   params.set("q", q);
   return getJson<Facet[]>(`/api/facets/values?${params}`, signal);
@@ -154,16 +145,7 @@ export function useFacetValues(
     return () => clearTimeout(t);
   }, [trimmed]);
 
-  const filterKey = state
-    ? (() => {
-        const p = serialize(state, false);
-        p.delete("q");
-        p.delete("within");
-        p.delete("readme");
-        p.delete("sort");
-        return p.toString();
-      })()
-    : "";
+  const filterKey = state ? facetFilters(state).toString() : "";
 
   return useQuery({
     queryKey: ["facet-values", kind, debounced, filterKey],
@@ -191,24 +173,20 @@ function exploreParams(opts: ExploreOpts): string {
 }
 
 export const fetchExploreTopics = async (opts: ExploreOpts = {}, signal?: AbortSignal) => {
-  const body = await getJson<ExploreTopicsResponse | ExploreTopicsResponse["items"]>(
-    `/api/explore/topics${exploreParams(opts)}`,
-    signal,
-  );
-  if (Array.isArray(body)) return { total_topics: body.length, items: body } as ExploreTopicsResponse;
+  const body = await getJson<ExploreTopicsResponse>(`/api/explore/topics${exploreParams(opts)}`, signal);
   return { ...body, items: body.items ?? [] };
 };
 
 export const fetchExploreLists = async (opts: ExploreOpts = {}, signal?: AbortSignal) => {
-  const body = await getJson<{ items?: ExploreListCard[] } | ExploreListCard[]>(
+  const body = await getJson<{ items?: ExploreListCard[] }>(
     `/api/explore/lists${exploreParams({ ...opts, focus: undefined })}`,
     signal,
   );
-  return Array.isArray(body) ? body : (body.items ?? []);
+  return body.items ?? [];
 };
 
 export const fetchExploreListDetail = async (fullName: string, signal?: AbortSignal) => {
-  const body = await getJson<ExploreListDetail>(`/api/explore/lists/${fullName}`, signal);
+  const body = await getJson<ExploreListDetail>(`/api/explore/lists/${repoPath(fullName)}`, signal);
   return { ...body, sections: body.sections ?? [], repos: body.repos ?? [] };
 };
 

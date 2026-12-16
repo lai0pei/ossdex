@@ -512,6 +512,8 @@ export default function RepoList(props: {
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) return;
+      // Enter on a focused button/link must do its own job, and open modals (Guide, Legal) own the keys.
+      if (el?.closest("button, a") || document.querySelector('[aria-modal="true"]')) return;
       if (e.key === "j" || e.key === "ArrowDown") {
         e.preventDefault();
         setFocusIdx((i) => Math.min(items.length - 1, i + 1));

@@ -98,33 +98,6 @@ export interface Status {
   as_of: string | null;
 }
 
-export interface PackageManager {
-  id: string;
-  name: string;
-  install_template: string;
-  path: string;
-}
-
-export interface CliTool {
-  id: string;
-  description: string;
-  path: string;
-}
-
-export interface DetectedPaidProduct {
-  catalog_id: string;
-  name: string;
-  category: string;
-  reason: string;
-  known_repos: string[];
-}
-
-export interface InferredHabit {
-  habit: string;
-  label: string;
-  evidence: string;
-}
-
 export type TrendingSince = "daily" | "weekly" | "monthly";
 
 export interface TrendingRepo extends Repo {
@@ -199,10 +172,6 @@ export interface ExploreListCard {
   active_pct: number;
   top_sections: { name: string; count: number }[];
   sample_repos: { full_name: string; stars: number | null }[];
-}
-
-export interface ExploreListsResponse {
-  items: ExploreListCard[];
 }
 
 export interface ExploreListDetail extends Partial<ExploreListCard> {

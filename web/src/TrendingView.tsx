@@ -64,6 +64,8 @@ export default function TrendingView(props: {
     queryKey: ["trending", s.tsince],
     queryFn: ({ signal }) => fetchTrending(s.tsince, signal),
     placeholderData: keepPreviousData,
+    // The server flags a cold gain cache and expects a refetch; staleTime is Infinity, so poll.
+    refetchInterval: (query) => (query.state.data?.backfill_pending ? 3000 : false),
   });
 
   const data = q.data;

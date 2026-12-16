@@ -99,10 +99,6 @@ class ReadDb:
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
         self._have: set[str] = set()
-        self._facts_ready_version: int | None = None
-        self._facts_ready: bool | None = None
-        self._cjk_ready_version: int | None = None
-        self._cjk_ready: bool | None = None
         self._ver_conn: sqlite3.Connection | None = None
         self._ver_lock = threading.Lock()
         self.settle_seconds = settle_seconds
@@ -110,19 +106,11 @@ class ReadDb:
         self._raw_at = 0.0
         self._settled_ver: int | None = None
         self._gain_lock = threading.Lock()
-        self._facet_cache: tuple[int | None, dict] = (None, {})  # unfiltered facets per version
+        # everything derived from the data (gains, themes, facets, explore, ...), dropped as one
+        # when `data_version()` moves on; see `memo`
+        self._memo: tuple[int | None, dict] = (None, {})
         self._build_lock = threading.Lock()  # one explore build at a time
         self._gain_build_lock = threading.Lock()  # one gain-snapshot build at a time
-        self._gain_version: int | None = None
-        self._gain_cache: dict[int, object] = {}
-        self._anchor_version: int | None = None
-        self._anchor: Anchor | None = None
-        self._theme_version: int | None = None
-        self._theme_cache: dict[str, tuple[int, ...]] = {}
-        self._chunks_count_version: int | None = None
-        self._chunks_count: int | None = None
-        self._visible_ids_version: int | None = None
-        self._visible_ids: frozenset[int] | None = None
         if check_schema:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version != SCHEMA_VERSION:
@@ -176,6 +164,11 @@ class ReadDb:
         finally:
             self._local.deadline = previous
 
+    def time_left(self) -> float | None:
+        """Seconds left in this thread's request budget, or None outside a `budget()` block."""
+        deadline = getattr(self._local, "deadline", None)
+        return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
     def _run(self, sql: str, params: tuple) -> list[sqlite3.Row]:
         deadline = getattr(self._local, "deadline", None)
         conn = self.conn
@@ -221,64 +214,52 @@ class ReadDb:
     def has_trending(self) -> bool:  # trending_repos snapshots
         return self._has("trending_repos")
 
-    @property
-    def has_facts(self) -> bool:  # narrow visible-only lookup tables (repo_facts/topics/signals)
+    def memo(self, key, build):
+        """`build()`'s result, remembered until the database changes. Concurrent cold callers may
+        each build; a result computed under an older version is never stored."""
         version = self.data_version()
         with self._gain_lock:
-            if self._facts_ready_version == version and self._facts_ready is not None:
-                return self._facts_ready
-        ok = self._has("repo_facts", "repo_topics", "repo_signals") and self.meta("facts_ready") == "1"
+            if self._memo[0] == version and key in self._memo[1]:
+                return self._memo[1][key]
+        value = build()
+        self.memo_put(version, key, value)
+        return value
+
+    def memo_get(self, version: int, key, default=None):
         with self._gain_lock:
-            self._facts_ready_version = version
-            self._facts_ready = ok
-        return ok
+            return self._memo[1].get(key, default) if self._memo[0] == version else default
+
+    def memo_put(self, version: int, key, value) -> None:
+        with self._gain_lock:
+            if self._memo[0] != version:
+                self._memo = (version, {})
+            self._memo[1][key] = value
+
+    @property
+    def has_facts(self) -> bool:  # narrow visible-only lookup tables (repo_facts/topics/signals)
+        return self.memo("has_facts", lambda: self._has(
+            "repo_facts", "repo_topics", "repo_signals") and self.meta("facts_ready") == "1")
 
     @property
     def has_cjk_fts(self) -> bool:  # trigram FTS5 index over unspaced-script chunks
-        version = self.data_version()
-        with self._gain_lock:
-            if self._cjk_ready_version == version and self._cjk_ready is not None:
-                return self._cjk_ready
-        ok = False
-        if self._has("chunks_cjk", "chunks_cjk_fts") and self.meta("cjk_fts_ready") == "1":
+        def build() -> bool:
+            if not (self._has("chunks_cjk", "chunks_cjk_fts") and self.meta("cjk_fts_ready") == "1"):
+                return False
             raw_max = self.meta("cjk_fts_max_id")
-            if raw_max is not None:
-                cur_max = self.scalar("SELECT COALESCE(MAX(id), 0) FROM chunks") or 0
-                ok = int(cur_max) <= int(raw_max)
-            else:
-                ok = True
-        with self._gain_lock:
-            self._cjk_ready_version = version
-            self._cjk_ready = ok
-        return ok
+            if raw_max is None:
+                return True
+            return int(self.scalar("SELECT COALESCE(MAX(id), 0) FROM chunks") or 0) <= int(raw_max)
+        return self.memo("has_cjk_fts", build)
 
     def chunks_count(self) -> int:
         """Total rows in `chunks`, cached per database version."""
-        version = self.data_version()
-        with self._gain_lock:
-            if self._chunks_count_version == version and self._chunks_count is not None:
-                return self._chunks_count
-        count = int(self.scalar("SELECT COUNT(*) FROM chunks") or 0)
-        with self._gain_lock:
-            self._chunks_count_version = version
-            self._chunks_count = count
-        return count
+        return self.memo("chunks_count", lambda: int(self.scalar("SELECT COUNT(*) FROM chunks") or 0))
 
     def visible_ids(self) -> frozenset[int]:
         """All visible `ghr_id`s, cached per database version."""
-        version = self.data_version()
-        with self._gain_lock:
-            if self._visible_ids_version == version and self._visible_ids is not None:
-                return self._visible_ids
-        if self.has_facts:
-            sql = "SELECT ghr_id FROM repo_facts"
-        else:
-            sql = f"SELECT ghr_id FROM repos WHERE {VISIBLE}"
-        ids = frozenset(r[0] for r in self.query(sql))
-        with self._gain_lock:
-            self._visible_ids_version = version
-            self._visible_ids = ids
-        return ids
+        sql = ("SELECT ghr_id FROM repo_facts" if self.has_facts
+               else f"SELECT ghr_id FROM repos WHERE {VISIBLE}")
+        return self.memo("visible_ids", lambda: frozenset(r[0] for r in self.query(sql)))
 
     def data_version(self) -> int:
         """Changes whenever another connection (the collector) commits, but only once the database
@@ -298,38 +279,18 @@ class ReadDb:
             return self._settled_ver
 
     def get_gain_cache(self, version: int, days: int):
-        """Return the cached gain snapshot for `(version, days)`, clearing stale versions."""
-        with self._gain_lock:
-            if self._gain_version != version:
-                self._gain_cache.clear()
-                self._gain_version = version
-                return None
-            return self._gain_cache.get(days)
+        """The cached gain snapshot for `(version, days)`, or None."""
+        return self.memo_get(version, ("gain", days))
 
     def set_gain_cache(self, version: int, days: int, value: object) -> None:
-        """Store a gain snapshot for `(version, days)`, discarding older versions."""
-        with self._gain_lock:
-            if self._gain_version != version:
-                self._gain_cache.clear()
-                self._gain_version = version
-            self._gain_cache[days] = value
+        self.memo_put(version, ("gain", days), value)
 
     def get_theme_cache(self, version: int, key: str) -> tuple[int, ...] | None:
-        """Return cached sorted repo IDs for `(version, key)`, clearing stale versions."""
-        with self._gain_lock:
-            if self._theme_version != version:
-                self._theme_cache.clear()
-                self._theme_version = version
-                return None
-            return self._theme_cache.get(key)
+        """Cached sorted repo IDs for `(version, key)`, or None."""
+        return self.memo_get(version, ("theme", key))
 
     def set_theme_cache(self, version: int, key: str, ids: tuple[int, ...]) -> None:
-        """Store sorted repo IDs for `(version, key)`, discarding older versions."""
-        with self._gain_lock:
-            if self._theme_version != version:
-                self._theme_cache.clear()
-                self._theme_version = version
-            self._theme_cache[key] = ids
+        self.memo_put(version, ("theme", key), ids)
 
     def query(self, sql: str, params: Iterable = ()) -> list[sqlite3.Row]:
         params = tuple(params)
@@ -373,23 +334,19 @@ class ReadDb:
     def latest_day(self) -> str | None:
         """The newest star-snapshot day. Growth is measured back from it, not from the wall clock,
         so a few days without a collector run don't turn every gain into "no data"."""
-        version = self.data_version()
-        with self._gain_lock:
-            if self._anchor_version == version:
-                return self._anchor
+        return self.memo("latest_day", self._build_anchor)
+
+    def _build_anchor(self) -> Anchor | None:
         day = self.scalar("SELECT MAX(day) FROM repo_stats")
-        anchor = None
-        if day:
-            runs = [r[0] for r in self.query(
-                "WITH RECURSIVE d(day) AS (SELECT MAX(day) FROM repo_stats UNION ALL "
-                "SELECT (SELECT MAX(day) FROM repo_stats WHERE day < d.day) FROM d "
-                "WHERE d.day IS NOT NULL AND d.day > date(?, ?)) "
-                "SELECT day FROM d WHERE day IS NOT NULL", (day, f"-{_RUN_DAYS_BACK} days"))]
-            runs += [d for d in (self.meta("stats_run_days") or "").split(",") if d]
-            anchor = Anchor(day, valid_gain_windows(runs, day))
-        with self._gain_lock:
-            self._anchor_version, self._anchor = version, anchor
-        return anchor
+        if not day:
+            return None
+        runs = [r[0] for r in self.query(
+            "WITH RECURSIVE d(day) AS (SELECT MAX(day) FROM repo_stats UNION ALL "
+            "SELECT (SELECT MAX(day) FROM repo_stats WHERE day < d.day) FROM d "
+            "WHERE d.day IS NOT NULL AND d.day > date(?, ?)) "
+            "SELECT day FROM d WHERE day IS NOT NULL", (day, f"-{_RUN_DAYS_BACK} days"))]
+        runs += [d for d in (self.meta("stats_run_days") or "").split(",") if d]
+        return Anchor(day, valid_gain_windows(runs, day))
 
     def history_days(self) -> int:
         """How many days of star snapshots exist (a growth window needs at least that many)."""
@@ -410,18 +367,7 @@ class ReadDb:
             self._ver_conn.close()
             self._ver_conn = None
         with self._gain_lock:
-            self._gain_cache.clear()
-            self._gain_version = None
-            self._theme_cache.clear()
-            self._theme_version = None
-            self._chunks_count = None
-            self._chunks_count_version = None
-            self._visible_ids = None
-            self._visible_ids_version = None
-            self._facts_ready = None
-            self._facts_ready_version = None
-            self._cjk_ready = None
-            self._cjk_ready_version = None
+            self._memo = (None, {})
 
 
 def open_db(path: Path) -> ReadDb:

@@ -121,18 +121,20 @@ def _lexical(db: ReadDb, terms: list[str], allowed: set[int] | None) -> list[tup
 
     conds, params = [], []
     use_facts = db.has_facts
-    if all(t.isascii() for t in terms):  # SQLite's lower() is ASCII-only
-        name_col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
-        lang_col = "r.language" if use_facts else "lower(r.language)"
-        for t in terms:
+    name_col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
+    lang_col = "r.language" if use_facts else "lower(r.language)"
+    for t, _, unspaced, _ in prepared:  # one condition per term, so a mixed query still gets a prefilter
+        if t.isascii():  # SQLite's lower() is ASCII-only
             conds.append(f"instr({name_col}, ?) > 0 OR instr(lower(r.description), ?) > 0 "
                          f"OR instr(lower(r.topics), ?) > 0 OR {lang_col} = ?")
             params += [t, t, t, t]
-    elif all(_has_unspaced(t) for t in terms):  # caseless scripts: direct instr() prefilter
-        for t in terms:
+        elif unspaced:  # caseless scripts: direct instr()
             conds.append("instr(r.full_name, ?) > 0 OR instr(COALESCE(r.description, ''), ?) > 0 "
                          "OR instr(COALESCE(r.topics, ''), ?) > 0")
             params += [t, t, t]
+        else:  # accented term: the scorer folds diacritics, SQL can't, so scan everything
+            conds, params = [], []
+            break
     if use_facts:
         where = f" WHERE {' OR '.join(conds)}" if conds else ""
         sql = f"SELECT r.ghr_id, r.full_name, r.description, r.topics, r.language FROM repo_facts r{where}"
@@ -318,7 +320,8 @@ def search(
         if and_match:  # chunks with every word first; the OR query only tops up a thin result
             bm25_keys = _fts_keys(and_match)
             if len(bm25_keys) < AND_MIN_HITS:
-                bm25_keys += [k for k in _fts_keys(or_match) if k not in set(bm25_keys)]
+                have = set(bm25_keys)
+                bm25_keys += [k for k in _fts_keys(or_match) if k not in have]
         else:
             bm25_keys = _fts_keys(or_match)
         bm25_keys = bm25_keys[:100]
@@ -456,8 +459,21 @@ def similar(db: ReadDb, full_name: str, filters: RepoFilters | None = None,
     if row is None:
         return None
     f = filters or RepoFilters()
-    topics = " ".join(t for t in json.loads(row["topics"] or "[]") if isinstance(t, str))
-    text = f"{row['description'] or ''} {topics}".strip() or full_name
+    topic_list = [t for t in json.loads(row["topics"] or "[]") if isinstance(t, str)]
+    if db.has_facts and topic_list:
+        # Shared topics are an index lookup (~10 ms); the keyword search below costs 1-2 s because
+        # a whole description is a long query. It only runs when topics find too few repos.
+        where, params = where_clause(f, db.latest_day(), use_facts=True)
+        ids = [r[0] for r in db.query(
+            "SELECT r.ghr_id FROM repo_topics t1 "
+            "JOIN repo_topics t2 ON t2.topic = t1.topic AND t2.ghr_id <> t1.ghr_id "
+            f"JOIN repo_facts r ON r.ghr_id = t2.ghr_id WHERE t1.ghr_id = ? AND {where} "
+            "GROUP BY r.ghr_id HAVING COUNT(*) >= ? "
+            "ORDER BY COUNT(*) DESC, r.stars DESC, r.ghr_id LIMIT ?",
+            [row["ghr_id"], *params, min(2, len(topic_list)), limit])]
+        if len(ids) >= limit:
+            return {"repos": dtos_for_ids(db, ids, f), "note": "matched by shared topics"}
+    text = f"{row['description'] or ''} {' '.join(topic_list)}".strip() or full_name
     hits = [h for h in search(db, text, f, limit + 1) if h["ghr_id"] != row["ghr_id"]]
     return {"repos": hits[:limit], "note": "matched by keywords in the description and topics"}
 

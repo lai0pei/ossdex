@@ -166,3 +166,13 @@ def test_cli_without_a_token_explains_what_to_do(tmp_path, monkeypatch):
     monkeypatch.setattr("ossdex_core.config.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     res = CliRunner().invoke(app, ["discover", "--dry-run"])
     assert res.exit_code == 1 and "GITHUB_TOKEN" in res.output
+
+
+def test_warm_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("OSSDEX_DB", str(build_fixture_db(tmp_path / "o.db")))
+    out = CliRunner().invoke(app, ["warm"])
+    assert out.exit_code == 0, out.output
+    assert "warm: " in out.output
+    monkeypatch.setenv("OSSDEX_DB", str(tmp_path / "missing.db"))
+    out = CliRunner().invoke(app, ["warm"])
+    assert out.exit_code == 1 and "database not found" in out.output

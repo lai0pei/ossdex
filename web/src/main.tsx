@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
+import ErrorBoundary from "./ErrorBoundary";
 import { HttpError, isTransient } from "./api";
 import "./styles.css";
 import "./paper/base.css";
@@ -16,7 +17,7 @@ const MAX_RETRIES = 4;
 const client = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: Infinity,
+      staleTime: 60 * 60_000, // data refreshes daily; an hour keeps long-open tabs from going stale
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
       // A busy server (503/429) or a dropped connection usually clears up within seconds, so ride it
@@ -35,8 +36,10 @@ const client = new QueryClient({
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={client}>
-      <App />
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

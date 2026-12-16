@@ -294,33 +294,3 @@ export function analyzeSingleRepo(r: RepoDetail, overrideType?: RepoTypeId): Sin
     risks,
   };
 }
-
-export function buildMcpSingleBrief(
-  repo: RepoDetail,
-  draft?: { title?: string; targetUser?: string; notes?: string }
-): string {
-  const analysis = analyzeSingleRepo(repo);
-  const promptLines = [
-    `# Product Idea Brief: ${draft?.title || repo.full_name}`,
-    `**Base Repository**: https://github.com/${repo.full_name} (${repo.stars?.toLocaleString() ?? 0}★, ${repo.forks?.toLocaleString() ?? 0} forks)`,
-    `**License**: ${repo.license || "None"} (${analysis.licensePosture.badge})`,
-    `**Target User / Market**: ${draft?.targetUser || "Developers and teams needing a robust solution"}`,
-    "",
-    "## Validation & Market Signals",
-    `- **Deployment Ratio**: ${analysis.deploymentSignal}`,
-    `- **Velocity**: ${analysis.velocitySignal}`,
-    `- **Commercial Signals**: ${analysis.businessPrecedents.length > 0 ? analysis.businessPrecedents.join(", ") : "None detected in README"}`,
-    "",
-    "## Candidate Product Angles",
-    ...analysis.playbooks.map((p) => `- **${p.title}** (${p.type}): ${p.description}\n  *Rationale*: ${p.rationale}`),
-    "",
-    draft?.notes ? `## User Concept Notes\n${draft.notes}\n` : "",
-    "## MCP Exploration Instructions",
-    "Use the ossdex MCP tools to validate and deepen this product concept:",
-    `1. \`get_repo(full_name="${repo.full_name}")\` for star history and full README preview.`,
-    `2. \`find_similar(full_name="${repo.full_name}", license_kinds=["permissive"])\` to discover alternative components or competitors.`,
-    `3. \`saas_base(idea="${draft?.title || repo.full_name}")\` to evaluate commercial packaging tradeoffs.`,
-  ];
-
-  return promptLines.filter(Boolean).join("\n");
-}

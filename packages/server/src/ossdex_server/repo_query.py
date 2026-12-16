@@ -152,9 +152,12 @@ def gain_snapshot(db: ReadDb, days: int, *, cached_only: bool = False) -> GainSn
 
 @contextmanager
 def _one_build(lock: threading.Lock, db: ReadDb):
-    """Hold `lock` while building a cache entry. A waiter gives up after the query timeout rather
-    than sit behind a long warmup build."""
-    if not lock.acquire(timeout=db.query_timeout if db.query_timeout else -1):
+    """Hold `lock` while building a cache entry. A waiter gives up when its request budget runs
+    out (the query timeout if it has none) rather than sit behind a long warmup build."""
+    wait = db.time_left()
+    if wait is None:
+        wait = db.query_timeout if db.query_timeout else -1
+    if not lock.acquire(timeout=wait):
         raise QueryTimeout("server busy: a cache is still being built")
     try:
         yield
@@ -557,36 +560,38 @@ def _escape_like(q: str) -> str:
 def _unfiltered(db: ReadDb, where: str, key: tuple, build):
     """A facet whose own filter is the only one set changes only with the data: compute it once
     per data version instead of on every filter click."""
-    if where != "1 = 1":
-        return build()
-    version = db.data_version()
-    with db._gain_lock:
-        if db._facet_cache[0] == version and key in db._facet_cache[1]:
-            return db._facet_cache[1][key]
-    value = build()
-    with db._gain_lock:
-        if db._facet_cache[0] != version:
-            db._facet_cache = (version, {})
-        db._facet_cache[1][key] = value
-    return value
+    return build() if where != "1 = 1" else db.memo(("facet", *key), build)
 
 
 def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
     """Fast `facets()` over the narrow `repo_facts` / `repo_topics` / `repo_signals` tables."""
     anchor = db.latest_day()
+    # `min_gain` reads the cached gain snapshot once; the per-row subquery in `where_clause` would
+    # re-derive every repo's gain for each facet below (about 1.3 s on 180k repos).
+    gain_ids = None
+    if f.min_gain is not None and window_ok(anchor, f.gain_days):
+        snap = gain_snapshot(db, f.gain_days)
+        if snap is not None:
+            gain_ids = json.dumps([g for g, v in snap.gains.items() if v >= f.min_gain])
+
+    def wc(ff: RepoFilters) -> tuple[str, list]:
+        if gain_ids is None:
+            return where_clause(ff, anchor, use_facts=True)
+        where, params = where_clause(ff.model_copy(update={"min_gain": None}), anchor, use_facts=True)
+        return f"({where}) AND r.ghr_id IN (SELECT value FROM json_each(?))", [*params, gain_ids]
 
     def rows(sql: str, params) -> list[dict]:
         return [{"value": r["v"], "count": r["n"]} for r in db.query(sql, params)]
 
     # Languages
-    where, params = where_clause(f.model_copy(update={"languages": []}), anchor, use_facts=True)
+    where, params = wc(f.model_copy(update={"languages": []}))
     langs = _unfiltered(db, where, ("languages",), lambda: rows(
         f"SELECT r.language AS v, COUNT(*) AS n FROM repo_facts r "
         f"WHERE {where} AND r.language IS NOT NULL AND r.language <> '' "
         "GROUP BY r.language ORDER BY n DESC, v", params))
 
     # Topics
-    where, params = where_clause(f.model_copy(update={"topics": []}), anchor, use_facts=True)
+    where, params = wc(f.model_copy(update={"topics": []}))
     if where == "1 = 1":
         topics = _unfiltered(db, where, ("topics", topic_limit), lambda: rows(
             "SELECT topic AS v, COUNT(*) AS n FROM repo_topics "
@@ -599,7 +604,7 @@ def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
             [*params, topic_limit])
 
     # Licenses (preserves original casing, e.g. 'MIT', 'Apache-2.0')
-    where, params = where_clause(f.model_copy(update={"licenses": []}), anchor, use_facts=True)
+    where, params = wc(f.model_copy(update={"licenses": []}))
     licenses = _unfiltered(db, where, ("licenses", topic_limit), lambda: rows(
         f"SELECT r.license AS v, COUNT(*) AS n FROM repo_facts r "
         f"WHERE {where} AND r.license IS NOT NULL AND r.license <> '' "
@@ -609,7 +614,7 @@ def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
     # Curated lists
     lists: list[dict] = []
     if db.has_enrich:
-        where, params = where_clause(f.model_copy(update={"in_lists": []}), anchor, use_facts=True)
+        where, params = wc(f.model_copy(update={"in_lists": []}))
         lists = _unfiltered(db, where, ("lists",), lambda: rows(
             "SELECT (SELECT l.full_name FROM repos l WHERE l.ghr_id = rl.list_id) AS v, "
             "COUNT(*) AS n FROM repo_facts r JOIN repo_lists rl ON rl.ghr_id = r.ghr_id "
@@ -619,7 +624,7 @@ def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
     # Business signals (money)
     money: list[dict] = []
     if db.has_money:
-        where, params = where_clause(f.model_copy(update={"money": []}), anchor, use_facts=True)
+        where, params = wc(f.model_copy(update={"money": []}))
         if where == "1 = 1":
             money = _unfiltered(db, where, ("money",), lambda: rows(
                 "SELECT signal AS v, COUNT(*) AS n FROM repo_signals "
@@ -633,7 +638,7 @@ def _facets_from_facts(db: ReadDb, f: RepoFilters, topic_limit: int) -> dict:
     # Trended
     trended = 0
     if db.has_trending:
-        where, params = where_clause(f.model_copy(update={"trended": False}), anchor, use_facts=True)
+        where, params = wc(f.model_copy(update={"trended": False}))
         trended = _unfiltered(db, where, ("trended",), lambda: db.scalar(
             f"SELECT COUNT(*) FROM repo_facts r WHERE {where} AND {_TRENDED_EXISTS}",
             params) or 0)
@@ -1527,19 +1532,16 @@ def _explore_data(db: ReadDb) -> dict:
     plus per-topic, per-language and per-list roll-ups. Built from `repo_facts` when it is ready,
     else from `repos` (old databases); `repo_lists` only when the enrichment tables exist."""
     version = db.data_version()
-    with db._gain_lock:
-        cached = getattr(db, "_explore_cache", None)
-        if cached is not None and cached[0] == version:
-            return cached[1]
+    cached = db.memo_get(version, "explore")
+    if cached is not None:
+        return cached
     with _one_build(db._build_lock, db):
-        with db._gain_lock:
-            cached = getattr(db, "_explore_cache", None)
-            if cached is not None and cached[0] == version:
-                return cached[1]
+        cached = db.memo_get(version, "explore")
+        if cached is not None:
+            return cached
         data = _build_explore(db)
         if db.data_version() == version:
-            with db._gain_lock:
-                db._explore_cache = (version, data)
+            db.memo_put(version, "explore", data)
         return data
 
 

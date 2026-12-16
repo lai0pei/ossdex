@@ -254,6 +254,10 @@ def update(
         if not finish(conn, full_rebuild=full_rebuild):
             typer.echo("note: readers held up the WAL checkpoint; it is retried on the next run",
                        err=True)
+        try:
+            typer.echo(f"warm: {_warm(settings.db_path)}")
+        except Exception as e:  # noqa: BLE001
+            typer.echo(f"warm failed (update is done): {e}", err=True)
     finally:
         note = " (dropped to 1 worker after secondary rate limit)" if getattr(gh, "backed_off", False) else ""
         typer.echo(f"GitHub: {gh.requests} requests, {gh.spent} GraphQL points used{note}", err=True)
@@ -303,6 +307,22 @@ def _readonly(path):
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _warm(path) -> str:
+    from ossdex_core.store import warm_page_cache
+
+    r = warm_page_cache(path)
+    return f"{r['tables']} tables read into the page cache ({r['scans']} scans)"
+
+
+@app.command()
+def warm() -> None:
+    """Read the hot tables once so the OS keeps them in memory (`update` already does this)."""
+    path = load_settings().db_path
+    if not path.exists():
+        raise _fail(f"database not found: {path} (run `ossdex-collector update` first)")
+    typer.echo(f"warm: {_warm(path)}")
 
 
 @app.command()

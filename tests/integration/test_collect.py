@@ -410,6 +410,7 @@ def test_cli_dry_run_and_update(world, monkeypatch):
     assert out.exit_code == 0, out.output
     assert "6 new" in out.output and "unlicensed" in out.output and "readmes: 6 stored" in out.output
     assert "refresh: 0 checked" in out.output
+    assert "warm: " in out.output
     assert "keyword search: " in out.output  # keyword-search chunks are rebuilt
     assert "vector" not in out.output
     assert world.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] > 0
@@ -422,6 +423,24 @@ def test_cli_dry_run_and_update(world, monkeypatch):
     monkeypatch.setenv("OSSDEX_VECTORS", "off")
     off = runner.invoke(cli.app, ["update"])
     assert off.exit_code == 0 and "ossdex index" not in off.output  # nothing else to run
+
+
+def test_cli_update_survives_a_failing_warm(world, monkeypatch):
+    from ossdex_collector import cli, trending
+    from typer.testing import CliRunner
+
+    def boom(path):
+        raise OSError("boom")
+
+    monkeypatch.setattr(cli, "_github", lambda settings, budget: world.gh)
+    monkeypatch.setattr(trending, "collect_trending", lambda *a, **k: trending.TrendingReport())
+    monkeypatch.setattr("ossdex_core.store.warm_page_cache", boom)
+    monkeypatch.setenv("OSSDEX_DB", str(world.path))
+    monkeypatch.setenv("OSSDEX_MIN_STARS", "1000")
+    monkeypatch.setenv("OSSDEX_EXCLUDE_TOPICS", "awesome")
+    out = CliRunner().invoke(cli.app, ["update"])
+    assert out.exit_code == 0, out.output
+    assert "warm failed" in out.output
 
 
 def test_cli_stops_cleanly_on_a_rate_limit_and_resumes(world, monkeypatch):

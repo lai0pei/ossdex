@@ -16,10 +16,4 @@ exec 9>>"$DATA_DIR/update.lock"
 {
   "$UV" --directory "$OSSDEX_DIR" run --package ossdex-collector \
     ossdex-collector update
-  status=$?
-  if [ "$status" -eq 0 ]; then
-    "$UV" --directory "$OSSDEX_DIR" run --package ossdex-collector \
-      python -c "from ossdex_core.config import load_settings; from ossdex_core.store import warm_page_cache; warm_page_cache(load_settings().db_path)"
-  fi
-  exit "$status"
 } >> "$DATA_DIR/update.log" 2>&1

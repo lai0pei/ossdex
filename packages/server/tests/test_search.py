@@ -2,6 +2,7 @@
 import pytest
 from ossdex_server import repo_query as rq
 from ossdex_server.search import (
+    _lexical,
     fts_query,
     query_terms,
     readme_sections,
@@ -22,6 +23,18 @@ def test_query_terms_drop_stopwords():
     assert query_terms("what would be the AI project which are based on langchain") == [
         "ai", "based", "langchain"]
     assert query_terms("the and of") == ["the", "and", "of"]  # never empty
+
+
+def test_lexical_prefilters_mixed_scripts_without_changing_results(db, monkeypatch):
+    sqls = []
+    real = db.query
+    monkeypatch.setattr(db, "query", lambda sql, params=(): sqls.append(sql) or real(sql, params))
+    mixed = _lexical(db, ["langchain", "数据库"], None)
+    assert "instr(" in sqls[-1]  # an ASCII term next to a CJK one still narrows the table in SQL
+    assert mixed == _lexical(db, ["langchain"], None)  # no fixture repo mentions 数据库
+    assert mixed and mixed[0][1] > 0
+    _lexical(db, ["café", "langchain"], None)
+    assert "instr(" not in sqls[-1]  # an accented term can't be matched in SQL: scan everything
 
 
 def test_langchain_ranks_the_langchain_repo_first(db):
@@ -658,3 +671,13 @@ def test_exact_name_pinned_first_and_synonyms_expand(db):
     assert names(search(db, "langchain-agent"))[0] == "acme/langchain-agent"
     from ossdex_server.search import expand_synonyms
     assert expand_synonyms(["k8s"]) == ["k8s", "kubernetes"]
+
+
+def test_similar_ranks_by_shared_topics_before_falling_back_to_keywords(db, db_path):
+    import sqlite3
+    with sqlite3.connect(db_path) as w:  # give rag-kit two topics in common with langchain-agent
+        w.executemany("INSERT OR IGNORE INTO repo_topics(topic, ghr_id) VALUES (?, 3)",
+                      [("ai",), ("llm",)])
+    res = similar(db, "acme/langchain-agent", limit=1)
+    assert names(res["repos"]) == ["acme/rag-kit"] and "topics" in res["note"]
+    assert "keywords" in similar(db, "acme/langchain-agent", limit=3)["note"]  # too few: falls back

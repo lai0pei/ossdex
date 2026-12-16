@@ -74,16 +74,6 @@ function repoContextLines(repo: RepoDetail, analysis?: SingleRepoAnalysis, overr
 // Single Repository Prompts (Tailored by Repo Type + General)
 // -------------------------------------------------------------
 
-export const SINGLE_REPO_CATEGORIES = [
-  "All",
-  "Ideation & Brainstorming",
-  "Learning & 80/20 Mastery",
-  "SaaS & Monetization",
-  "Architecture & Forking",
-  "Market Analysis",
-  "Services & Research",
-] as const;
-
 export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
   // =============================================================
   // General Prompts (always relevant to every repository)

@@ -30,39 +30,6 @@
 .trending-more[aria-expanded=true] svg { transform: rotate(180deg); }
 .trending-extra { display: grid; gap: 12px; }
 
-.trending-section-band {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 22px 0 12px;
-  padding: 8px 14px;
-  font-family: var(--font-title);
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: var(--text);
-  background: transparent;
-  border: 0;
-  border-bottom: 3px double var(--text);
-  border-radius: 0;
-}
-
-.trending-section-band .muted {
-  font-weight: 500;
-}
-
-/* ---------- repo card ---------- */
-
-.trending-card-top {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 24px;
-}
-
 .trending-card-status {
   display: inline-flex;
   align-items: center;
@@ -170,12 +137,6 @@
   flex-shrink: 0;
 }
 
-.trending-skel-box.skeleton-line {
-  flex: 1;
-  min-height: 70px;
-  border-radius: var(--paper-radius);
-}
-
 /* ---------- filter bar, chips, sort, watchlist, view toggle ---------- */
 
 .trending-chips {
@@ -214,11 +175,6 @@
   border-color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
-}
-
-.trending-chips .chip-count {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .trending-watch {

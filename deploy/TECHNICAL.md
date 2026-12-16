@@ -126,9 +126,10 @@ codex mcp add ossdex --url http://127.0.0.1:8200/mcp                 # Codex CLI
 | `ossdex-collector readmes [--limit N] [--days D]` | Download READMEs, biggest repos first. Refetch ones older than D days (default 30). |
 | `ossdex-collector enrich [--offline]` | Tag repos with the Awesome lists they appear in and the arXiv papers they link to. |
 | `ossdex-collector index [--full] [--full-rebuild]` | Rebuild the keyword-search index. `--full-rebuild` also rebuilds the lookup tables from scratch instead of only the repos that changed. |
-| `ossdex-collector update [--min-stars N] [--budget P] [--full] [--full-rebuild]` | Daily run: recent-repos search + light ID star snapshot on normal days, full search once a week (or with `--full` / when filters change), then trending → READMEs → enrich → index. Waits out hourly rate limits. Safe to stop and run again. |
+| `ossdex-collector update [--min-stars N] [--budget P] [--full] [--full-rebuild]` | Daily run: recent-repos search + light ID star snapshot on normal days, full search once a week (or with `--full` / when filters change), then trending → READMEs → enrich → index → warm the page cache. Waits out hourly rate limits. Safe to stop and run again. |
 | `ossdex-collector prune [--yes]` | Delete hidden repos (asks first). |
 | `ossdex-collector status` | Show what is in the database. |
+| `ossdex-collector warm` | Read the hot tables once so the OS keeps them in memory. `update` already runs it at the end; run it by hand after a reboot or restart. |
 | `ossdex-collector schedule install` | Run `update` daily (prints the crontab line to add with `crontab -e`). |
 | `ossdex-server serve [--workers N]` | MCP + website + API on port 8200. |
 | `ossdex-server mcp [--transport stdio\|sse\|streamable-http]` | MCP only (stdio by default, for local clients). |

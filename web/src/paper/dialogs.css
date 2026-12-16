@@ -192,8 +192,7 @@
   box-shadow: var(--shadow-md);
 }
 .repo-modal .product-brief-badge,
-.repo-modal .playbook-name,
-.repo-modal .playbooks-title { font-family: var(--font-title); color: var(--text); }
+.repo-modal .playbook-name { font-family: var(--font-title); color: var(--text); }
 .repo-modal .product-brief-summary { font-family: var(--font-title); font-size: 13.5px; color: var(--text-secondary); }
 .repo-modal .product-signal-item,
 .repo-modal .playbook-card {
@@ -222,12 +221,6 @@
 .repo-modal .product-verdict-pill.level-safe { background: var(--gain-bg); color: var(--gain-text); }
 .repo-modal .product-verdict-pill.level-caution { background: transparent; color: var(--warn); }
 .repo-modal .product-verdict-pill.level-restrictive { background: transparent; color: var(--bad); }
-.repo-modal .product-risks-callout {
-  background: transparent;
-  border: 1px solid var(--bad);
-  border-radius: var(--paper-radius);
-}
-.repo-modal .risks-title,
 .repo-modal .brief-fold.risk > summary { color: var(--bad); }
 .repo-modal .brief-fold {
   background: var(--panel-subtle);
@@ -259,9 +252,7 @@
 .repo-modal .repo-type-option.active { background: var(--accent-soft); color: var(--accent); }
 .repo-modal .repo-type-reset { color: var(--accent); }
 
-/* ---------- Prompts ---------- */
-.repo-modal .prompt-library-box,
-.repo-modal .prompt-library-section {
+.repo-modal .prompt-library-box {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--paper-radius);
@@ -423,8 +414,7 @@
 .guide-modal-dialog .guide-section-content h3,
 .guide-modal-dialog .platform-guide-pane h3,
 .guide-modal-dialog .guide-card h4,
-.guide-modal-dialog .guide-step-body h4,
-.guide-modal-dialog .step-head h4 {
+.guide-modal-dialog .guide-step-body h4 {
   font-family: var(--font-title);
   color: var(--text);
 }

@@ -154,3 +154,11 @@ def test_license_filters_and_paging_in_the_tools(tb):
     assert "error" in tb.call("list_repos", {"license_kinds": ["nonsense"]})
     assert "license_note" in tb.call("get_repo", {"full_name": "acme/rag-kit"})
     assert tb.call("get_repo", {"full_name": "acme/rag-kit"})["license_kind"] == "permissive"
+
+
+def test_get_readme_section_hides_hidden_repos(tb):
+    for name in ("gone/deleted", "old/archived-go", "low/below-threshold"):
+        res = tb.call("get_readme_section", {"full_name": name, "query": "x"})
+        assert "is not in the database" in res["error"] and "suggest" in res
+    ok = tb.call("get_readme_section", {"full_name": "acme/rag-kit", "query": "rag"})
+    assert "error" not in ok and ok["repo"] == "acme/rag-kit"

@@ -233,13 +233,16 @@ export default function RepoDrawer({
   const [owner, repoSlug] = name.includes("/") ? name.split("/", 2) : ["", name];
 
   // Rewrite relative markdown image / link URLs so they point to GitHub
-  const transformUri = (uri: string) => {
+  // Images load from raw.githubusercontent; links open the rendered page on github.com.
+  const transformUri = (uri: string, key: string) => {
     if (!uri || !r) return uri;
     if (uri.startsWith("http://") || uri.startsWith("https://") || uri.startsWith("mailto:") || uri.startsWith("#")) {
       return uri;
     }
     const cleanPath = uri.replace(/^\.?\//, "");
-    return `https://raw.githubusercontent.com/${r.full_name}/HEAD/${cleanPath}`;
+    return key === "src"
+      ? `https://raw.githubusercontent.com/${r.full_name}/HEAD/${cleanPath}`
+      : `https://github.com/${r.full_name}/blob/HEAD/${cleanPath}`;
   };
 
   const content = (

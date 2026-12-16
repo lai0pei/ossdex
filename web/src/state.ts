@@ -133,6 +133,9 @@ export function parse(search: string): ListState {
       } else {
         s.view = LIST_PARAMS.some((param) => p.has(param)) ? "list" : "discover";
       }
+    } else if (k === "repo") {
+      const v = p.get("repo") ?? "";
+      s.repo = /^[^/]+\/[^/]+$/.test(v) ? v : ""; // exactly owner/name, never another API path
     } else if (k === "profile") {
       const v = p.get("profile");
       s.profile = isProfileId(v) ? v : savedProfile();
@@ -177,6 +180,13 @@ export function serialize(s: ListState, withUi: boolean): URLSearchParams {
     // the API's own gain_days default (7) differs from ours (1), so always say which window min_gain means
     if (s.min_gain) p.set("gain_days", s.gain_days);
   }
+  return p;
+}
+
+/** API filters for facets: the list filters minus the search-only keys facets ignore. */
+export function facetFilters(s: ListState): URLSearchParams {
+  const p = serialize(s, false);
+  for (const k of ["q", "within", "readme", "sort"]) p.delete(k);
   return p;
 }
 
