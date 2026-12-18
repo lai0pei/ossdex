@@ -115,12 +115,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: "all",
     summary:
       "Learn what knowledge you need before starting, the 20% high-value core that delivers 80% of capabilities, what noise to skip, and a 60-minute fast-track lab.",
-    toolsUsed: [
-      "classify_artifact",
-      "get_repo",
-      "get_readme_section",
-      "get_runtime_dependencies",
-    ],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, draft }) => {
       const userBg = draft?.targetUser || draft?.notes ? `\n- **Learner Context / Background**: ${draft?.targetUser || draft?.notes}` : "";
 
@@ -138,9 +133,9 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         "",
         "## Tool-Assisted Investigation Instructions",
         "Execute the following ossdex MCP tools to inspect this codebase:",
-        `1. Run \`classify_artifact(full_name='${repo.full_name}')\` to determine the artifact kind (library, CLI, web app, framework, or template) and deployment profile.`,
+        `1. Run \`get_repo(full_name='${repo.full_name}')\` to determine the artifact kind (library, CLI, web app, framework, or template) and deployment profile.`,
         `2. Run \`get_repo(full_name='${repo.full_name}')\` and \`get_readme_section(full_name='${repo.full_name}', query='quickstart installation usage getting-started example api')\` to extract primary entry points and recommended DX.`,
-        `3. Run \`get_runtime_dependencies(full_name='${repo.full_name}')\` to check required API keys, cloud backends, database engines, or system tools.`,
+        `3. Run \`get_readme_section(full_name='${repo.full_name}', query='requirements api key database backend')\` to check required API keys, cloud backends, database engines, or system tools.`,
         "",
         "## Required Output Deliverables",
         "",
@@ -206,7 +201,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: "all",
     summary:
       "Get a fast, honest go / no-go fit assessment based on your goals, maintenance risks, license terms, and adoption friction.",
-    toolsUsed: ["classify_artifact", "get_maintainer_health", "license_audit"],
+    toolsUsed: ["get_repo"],
     generate: ({ repo, analysis, overrideType, draft }) =>
       [
         `# Fit & Risk Check: Should I Use ${repo.full_name}?`,
@@ -217,7 +212,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         draft?.notes ? `- **My Goal / Context**: ${draft.notes}` : "- **My Goal / Context**: (I will paste my requirements or ask follow-up questions here.)",
         "",
         "## Optional MCP Investigation",
-        `If ossdex MCP tools are connected, inspect \`classify_artifact(full_name="${repo.full_name}")\`, \`get_maintainer_health(full_name="${repo.full_name}")\`, and \`license_audit(full_name="${repo.full_name}")\`.`,
+        `If ossdex MCP tools are connected, inspect \`get_repo(full_name="${repo.full_name}")\` (kind, license, last push).`,
         "",
         "## Output Deliverables",
         "1. **Fit Verdict (`Good fit` / `Use with caveats` / `Skip`)**: Why it matches or misses common needs.",
@@ -383,7 +378,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["knowledge"],
     summary:
       "Spot missing categories, developer friction, and commercialization opportunities hidden inside this ecosystem directory.",
-    toolsUsed: ["get_repo", "get_readme_section", "find_niches"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# White-Space & Gap Analysis: ${repo.full_name}`,
@@ -394,7 +389,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         "",
         "## Optional MCP Investigation",
         `1. Run \`get_readme_section(full_name="${repo.full_name}", query="contents tools platforms")\` to see what is crowded vs. sparse.`,
-        `2. Optionally run \`find_niches\` on related topics to cross-check star velocity and commercial gaps.`,
+        `2. Optionally run \`trending(topic="<related topic>")\` to cross-check star velocity.`,
         "",
         "## Output Deliverables",
         "1. **Overcrowded Slots**: Areas where dozens of redundant tools already compete.",
@@ -414,7 +409,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["library"],
     summary:
       "Design a minimal wrapper/adapter, dependency footprint check, and production rollout plan to adopt this library cleanly.",
-    toolsUsed: ["get_repo", "get_readme_section", "get_package_adoption", "license_audit"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType, draft }) =>
       [
         `# Stack Integration Plan: ${repo.full_name}`,
@@ -425,7 +420,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         draft?.notes ? `- **Target Application Stack**: ${draft.notes}` : "",
         "",
         "## Optional MCP Investigation",
-        `If ossdex MCP tools are connected, call \`get_readme_section(full_name="${repo.full_name}", query="install usage quickstart api")\`, \`get_package_adoption(full_name="${repo.full_name}")\`, and \`license_audit(full_name="${repo.full_name}")\`.`,
+        `If ossdex MCP tools are connected, call \`get_readme_section(full_name="${repo.full_name}", query="install usage quickstart api")\` and \`get_repo(full_name="${repo.full_name}")\`.`,
         "",
         "## Output Deliverables",
         "1. **Install & Runtime Footprint**: Package install command, native/system dependencies, and bundle or memory overhead.",
@@ -443,12 +438,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["library", "app_service"],
     summary:
       "Build an architectural mental model of the codebase, pinpoint the top 20% files/directories to read first, and map clean extension points.",
-    toolsUsed: [
-      "classify_artifact",
-      "get_repo",
-      "get_readme_section",
-      "analyze_forks",
-    ],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, draft }) => {
       const userBg = draft?.notes ? `\n- **Customization Goal**: ${draft.notes}` : "";
 
@@ -462,9 +452,9 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `- **Primary Language**: ${repo.language || "code"}${userBg}`,
         "",
         "## Tool-Assisted Investigation Instructions",
-        `1. Run \`classify_artifact(full_name='${repo.full_name}')\` to review architecture and host ecosystem.`,
+        `1. Run \`get_repo(full_name='${repo.full_name}')\` to review architecture and host ecosystem.`,
         `2. Run \`get_repo(full_name='${repo.full_name}')\` and \`get_readme_section(full_name='${repo.full_name}', query='architecture design components overview data-flow')\` to inspect architectural documentation.`,
-        `3. Run \`analyze_forks(full_name='${repo.full_name}')\` to see whether forks modify deployment configs, UI, or core algorithms.`,
+        `3. Run \`get_repo(full_name='${repo.full_name}')\` to see whether forks modify deployment configs, UI, or core algorithms.`,
         "",
         "## Required Output Deliverables",
         "",
@@ -498,12 +488,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["app_service"],
     summary:
       "Explore this repo with ossdex tools to discover, brainstorm, and articulate 5 concrete, commercially viable product/startup ideas.",
-    toolsUsed: [
-      "classify_artifact",
-      "get_repo",
-      "get_commercial_landscape",
-      "license_audit",
-    ],
+    toolsUsed: ["get_repo"],
     generate: ({ repo, analysis, overrideType, draft }) => {
       const a = analysis || analyzeSingleRepo(repo, overrideType);
       const targetUser = draft?.targetUser || "";
@@ -523,10 +508,10 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         "",
         "## Tool-Assisted Discovery Workflow",
         "Execute the following ossdex MCP diagnostic tools to uncover real capabilities and market gaps:",
-        `1. Run \`classify_artifact(full_name='${repo.full_name}')\` to determine the artifact kind (app vs library vs framework vs cli vs template) and viable SaaS shapes.`,
+        `1. Run \`get_repo(full_name='${repo.full_name}')\` to determine the artifact kind (app vs library vs framework vs cli vs template) and viable SaaS shapes.`,
         `2. Run \`get_repo(full_name='${repo.full_name}')\` and \`get_readme_section(full_name='${repo.full_name}', query='architecture api installation configuration')\` to inspect capabilities and technical friction.`,
-        `3. Run \`get_commercial_landscape(full_name='${repo.full_name}')\` and \`find_similar(full_name='${repo.full_name}')\` to see what paid products or competitors exist in this niche.`,
-        `4. Run \`license_audit(full_name='${repo.full_name}')\` to ensure that closed/hosted commercialization is permitted.`,
+        `3. Run \`get_repo(full_name='${repo.full_name}')\` and \`find_similar(full_name='${repo.full_name}')\` to see what paid products or competitors exist in this niche.`,
+        `4. Run \`get_repo(full_name='${repo.full_name}')\` to ensure that closed/hosted commercialization is permitted.`,
         "",
         "## Required Output Deliverables",
         "Formulate **5 distinct, high-conviction product concepts** (e.g., Turnkey Multi-Tenant SaaS, Managed Cloud API, Vertical Industry Edition, Developer DX/GUI Plugin, Productized Workflow Automation).",
@@ -550,11 +535,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["app_service"],
     summary:
       "Map this repository into 4 high-value vertical industries and formulate tailored product concepts, buyer titles, and workflows for each.",
-    toolsUsed: [
-      "classify_artifact",
-      "get_repo",
-      "get_readme_section",
-    ],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType, draft }) => {
       const a = analysis || analyzeSingleRepo(repo, overrideType);
       return [
@@ -594,18 +575,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["app_service"],
     summary:
       "Run evidence-based evaluation of a Product Idea Brief against the 10 commercialization failure modes (F1-F10) to verify claims and produce a pursue/narrow/reject verdict.",
-    toolsUsed: [
-      "classify_artifact",
-      "get_runtime_dependencies",
-      "classify_growth",
-      "analyze_forks",
-      "get_package_adoption",
-      "get_commercial_landscape",
-      "check_name_collision",
-      "license_audit",
-      "platform_compat",
-      "evaluate_brief",
-    ],
+    toolsUsed: ["get_repo"],
     generate: ({ repo, analysis, draft }) => {
       const a = analysis || analyzeSingleRepo(repo);
       const targetUser = draft?.targetUser || "Technical teams & enterprises";
@@ -621,16 +591,11 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `- **Proposed Commercial Angle**: ${notes}`,
         "",
         "### Verification Workflow (Preventing F1–F10 Failure Modes)",
-        "Please invoke the ossdex MCP diagnostic tools in sequence:",
-        `1. **F1 & F10 (Category Error & Provenance)**: Call \`classify_artifact(full_name='${repo.full_name}')\`. Confirm whether it is a deployable app, library, template, or awesome-list, and which SaaS shapes are feasible.`,
-        `2. **F2 (Hidden Lock-In)**: Call \`get_runtime_dependencies(full_name='${repo.full_name}')\`. Audit required upstream APIs, backends, or vendor credentials and evaluate lock-in risk.`,
-        `3. **F3 (Velocity Misread)**: Call \`classify_growth(full_name='${repo.full_name}', days=60)\`. Distinguish launch spikes from sustained momentum; inspect half-life and 30-day projection.`,
-        `4. **F4 (Fork Misread)**: Call \`analyze_forks(full_name='${repo.full_name}')\` and \`get_package_adoption(full_name='${repo.full_name}')\` to verify genuine production customization vs template copies.`,
-        `5. **F5 (Commercial Precedent)**: Call \`get_commercial_landscape(full_name='${repo.full_name}')\` and \`get_company_events(full_name='${repo.full_name}')\` to audit existing paid vendors and funding history.`,
-        `6. **F6 (Name Collision)**: Call \`check_name_collision(name='${repo.full_name.split("/")[1]}')\` to spot conflicting repos or trademarks.`,
-        `7. **F7 (License Audit)**: Call \`license_audit(full_name='${repo.full_name}')\` to verify system binaries (e.g. ffmpeg), model weights, and reciprocal copyleft gates.`,
-        `8. **F8 (Platform Compatibility)**: Call \`platform_compat(full_name='${repo.full_name}')\` to test serverless, GPU, and persistent disk constraints.`,
-        `9. **Composite Synthesis**: Call \`evaluate_brief(full_name='${repo.full_name}', angles=['saas', 'services', 'vertical', 'plugin'])\`.`,
+        "Please verify the idea with these ossdex MCP tools:",
+        `1. Call \`get_repo(full_name='${repo.full_name}')\` and \`get_readme_section(full_name='${repo.full_name}', query='install deploy requirements api key')\`. Confirm whether it is a deployable app or only a library or template, and what external services it needs.`,
+        `2. Read \`license_kind\` and \`license_note\` from that result: can it be sold or hosted as a service? Check the star growth numbers for a launch spike versus steady growth.`,
+        `3. Call \`find_similar(full_name='${repo.full_name}')\` to see which competitors or paid products already exist.`,
+        `4. Call \`search_repos(query='${repo.full_name.split("/")[1]}')\` to spot projects with a conflicting name.`,
         "",
         "### Required Output Deliverables",
         "1. **Signal Verdict**: Clear verdict (`pursue`, `narrow`, or `reject`) with corrected assumptions.",
@@ -649,7 +614,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["app_service"],
     summary:
       "Turn this open-source tool into a turnkey multi-tenant SaaS with authentication, managed infrastructure, and team billing.",
-    toolsUsed: ["get_repo", "find_similar", "saas_base"],
+    toolsUsed: ["get_repo", "find_similar"],
     generate: ({ repo, analysis, draft }) => {
       const a = analysis || analyzeSingleRepo(repo);
       return [
@@ -669,7 +634,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         "Act as a Principal Product Architect. Run the following ossdex MCP tools to validate and design the hosted SaaS product:",
         `1. Execute \`get_repo(full_name="${repo.full_name}")\` to inspect recent star velocity, releases, and README dependencies.`,
         `2. Execute \`find_similar(full_name="${repo.full_name}", license_kinds=["permissive"])\` to map alternative engines or competitor products.`,
-        `3. Execute \`saas_base(idea="${draft?.title || repo.full_name}", language="${repo.language || ""}")\` to evaluate commercial hosting considerations.`,
+        `3. Execute \`get_repo(idea="${draft?.title || repo.full_name}", language="${repo.language || ""}")\` to evaluate commercial hosting considerations.`,
         "",
         "## Output Deliverables",
         "- **Value Proposition**: Why users will pay $29-$199/month rather than self-host (e.g. 1-click deploys, automated upgrades, SOC2/SSO, managed storage).",
@@ -690,7 +655,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["app_service"],
     summary:
       "Specialize this project for an underserved vertical (FinTech, Healthcare, Legal, Cyber) with compliance and prebuilt workflows.",
-    toolsUsed: ["get_repo", "saas_base"],
+    toolsUsed: ["get_repo"],
     generate: ({ repo, analysis, draft }) => {
       const a = analysis || analyzeSingleRepo(repo);
       return [
@@ -878,7 +843,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         `**Offer Goal**: High-margin productized services and enterprise SLA retainers`,
         draft?.notes ? `\n## Notes\n${draft.notes}\n` : "",
         "## MCP Client Instructions",
-        `1. Run \`get_repo(full_name="${repo.full_name}")\` to inspect commercial signals, funding, and enterprise adoption.`,
+        `1. Run \`get_readme_section(full_name="${repo.full_name}", query="pricing cloud enterprise sponsors support")\` to inspect commercial signals, funding, and enterprise adoption.`,
         "",
         "## Output Deliverables",
         "- **Tier 1: Turnkey Deployment Package (\$3,000 - \$7,500 one-off)**: Hardened deployment, SSO configuration, custom branding, and automated backups.",
@@ -930,7 +895,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["end_user_app"],
     summary:
       "Inspect what network calls, local storage, telemetry, OS permissions, and third-party services this app uses.",
-    toolsUsed: ["get_repo", "get_readme_section", "get_runtime_dependencies"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Privacy & Permissions Audit: ${repo.full_name}`,
@@ -940,7 +905,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`get_runtime_dependencies(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="privacy telemetry permissions network account")\` to inspect external connections.`,
+        `Call \`get_repo(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="privacy telemetry permissions network account")\` to inspect external connections.`,
         "",
         "## Output Deliverables",
         "1. **Local vs. Cloud Footprint**: Does it work 100% offline, or what hits external servers?",
@@ -958,7 +923,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["end_user_app"],
     summary:
       "Map how to build an extension, sync backend, or tailored niche build on top of this app's license and architecture.",
-    toolsUsed: ["get_repo", "get_readme_section", "license_audit"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Companion Plugin / Niche Fork Plan: ${repo.full_name}`,
@@ -968,7 +933,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`license_audit(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="plugin theme build compile contributing")\` to check redistribution terms and build tooling.`,
+        `Call \`get_repo(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="plugin theme build compile contributing")\` to check redistribution terms and build tooling.`,
         "",
         "## Output Deliverables",
         "1. **Plugin vs. Fork Decision**: Whether an official plugin/IPC API exists vs. needing a soft fork.",
@@ -988,7 +953,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["ai_dev_tool"],
     summary:
       "Get exact install steps, MCP/editor config snippets, and high-leverage prompts/commands to integrate this tool into your daily workflow.",
-    toolsUsed: ["get_repo", "get_readme_section", "get_runtime_dependencies"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Setup & Workflow Guide (Claude Code / Cursor / CLI): ${repo.full_name}`,
@@ -998,7 +963,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`get_readme_section(full_name="${repo.full_name}", query="install mcp claude cursor config usage")\` and \`get_runtime_dependencies(full_name="${repo.full_name}")\`.`,
+        `Call \`get_readme_section(full_name="${repo.full_name}", query="install mcp claude cursor config usage")\` and \`get_repo(full_name="${repo.full_name}")\`.`,
         "",
         "## Output Deliverables",
         "1. **Fastest Install & Config**: Exact CLI command and sample JSON/TOML config (e.g. `mcpServers` or plugin config).",
@@ -1016,7 +981,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["ai_dev_tool"],
     summary:
       "Review shell execution, file access, API scopes, prompt-injection surface, and safe sandboxing rules before granting permissions.",
-    toolsUsed: ["get_repo", "get_readme_section", "get_runtime_dependencies"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Security & Blast-Radius Audit: ${repo.full_name}`,
@@ -1026,7 +991,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`get_runtime_dependencies(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="security permissions tools shell network env")\`.`,
+        `Call \`get_repo(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="security permissions tools shell network env")\`.`,
         "",
         "## Output Deliverables",
         "1. **Capability & Access Surface**: Filesystem read/write, shell/subprocess execution, network calls, and credentials touched.",
@@ -1044,7 +1009,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["ai_dev_tool"],
     summary:
       "Distill the core architecture, protocol contracts, and an MVP blueprint to build a stripped-down custom version for your exact workflow.",
-    toolsUsed: ["classify_artifact", "get_repo", "get_readme_section"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType, draft }) =>
       [
         `# Build-Your-Own Blueprint Inspired by ${repo.full_name}`,
@@ -1055,7 +1020,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         draft?.notes ? `- **My Custom Focus**: ${draft.notes}` : "",
         "",
         "## Optional MCP Investigation",
-        `Call \`get_readme_section(full_name="${repo.full_name}", query="architecture design tools protocol")\` and \`classify_artifact(full_name="${repo.full_name}")\`.`,
+        `Call \`get_readme_section(full_name="${repo.full_name}", query="architecture design tools protocol")\` and \`get_repo(full_name="${repo.full_name}")\`.`,
         "",
         "## Output Deliverables",
         "1. **Core Loop & Protocol**: How the tool receives context, invokes capabilities/hooks, and formats structured results.",
@@ -1110,7 +1075,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["research"],
     summary:
       "Map GPU/VRAM requirements, environment pinning, checkpoint & dataset downloads, and a minimal smoke-test command before training.",
-    toolsUsed: ["get_repo", "get_readme_section", "platform_compat", "get_runtime_dependencies"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Reproducibility Checklist: ${repo.full_name}`,
@@ -1120,7 +1085,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`get_readme_section(full_name="${repo.full_name}", query="install requirements download weights dataset training eval")\` and \`platform_compat(full_name="${repo.full_name}")\`.`,
+        `Call \`get_readme_section(full_name="${repo.full_name}", query="install requirements download weights dataset training eval")\` and \`get_repo(full_name="${repo.full_name}")\`.`,
         "",
         "## Output Deliverables",
         "1. **Hardware & Compute Budget**: Estimated VRAM, disk space for datasets/checkpoints, and CPU/MPS vs. CUDA feasibility.",
@@ -1205,7 +1170,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["dataset"],
     summary:
       "Separate repository code license from underlying data/CC0/NC/attribution terms before redistributing, training models, or selling apps.",
-    toolsUsed: ["get_repo", "get_readme_section", "license_audit"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType }) =>
       [
         `# Dataset Usage Rights & Compliance Checklist: ${repo.full_name}`,
@@ -1215,7 +1180,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         ...repoContextLines(repo, analysis, overrideType),
         "",
         "## Optional MCP Investigation",
-        `Call \`license_audit(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="license citation terms attribution commercial cc0")\`.`,
+        `Call \`get_repo(full_name="${repo.full_name}")\` and \`get_readme_section(full_name="${repo.full_name}", query="license citation terms attribution commercial cc0")\`.`,
         "",
         "## Output Deliverables",
         "1. **Code vs. Data License Split**: Whether the repo license governs the data or separate CC-BY / CC-NC / CC0 / custom terms apply.",
@@ -1376,7 +1341,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
     fits: ["browser_extension"],
     summary:
       "Build from source, load unpacked in Chrome/Firefox, tweak key behaviors safely, and keep upstream updates easy to merge.",
-    toolsUsed: ["get_repo", "get_readme_section", "license_audit"],
+    toolsUsed: ["get_repo", "get_readme_section"],
     generate: ({ repo, analysis, overrideType, draft }) =>
       [
         `# Personal Fork & Customization Guide: ${repo.full_name}`,
@@ -1387,7 +1352,7 @@ export const SINGLE_REPO_PROMPTS: PromptTemplate<SingleRepoPromptContext>[] = [
         draft?.notes ? `- **What I Want to Customize**: ${draft.notes}` : "",
         "",
         "## Optional MCP Investigation",
-        `Call \`get_readme_section(full_name="${repo.full_name}", query="build dev install chrome firefox")\` and \`license_audit(full_name="${repo.full_name}")\`.`,
+        `Call \`get_readme_section(full_name="${repo.full_name}", query="build dev install chrome firefox")\` and \`get_repo(full_name="${repo.full_name}")\`.`,
         "",
         "## Output Deliverables",
         "1. **Build & Load Unpacked**: Step-by-step dev build + loading in Chrome/Arc/Brave/Firefox.",

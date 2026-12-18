@@ -27,7 +27,7 @@ GitHub API ─► ossdex-collector ─► data/ossdex.db (SQLite, WAL) ─► se
 - **Server code:**
   - `repo_query.py`: filters, sorts, detail, growth, discover shelves
   - `search.py`: keyword search
-  - `tools.py` and `mcp.py`: the 25 MCP tools and 13 prompts
+  - `tools.py` and `mcp.py`: the 9 MCP tools (small-model friendly: 4 filters, compact rows, no prompts)
   - `cache.py`
   - `limits.py`: rate limits
   - `db.py`: read-only connections, query timeout
@@ -78,7 +78,7 @@ If a repo stops matching later, it is **hidden**, not deleted.
 ### Star growth needs time
 
 GitHub only reports today's star count. So ossdex saves a snapshot **every day it runs**, and works
-out "stars gained in 7 / 30 days" from those snapshots. `get_rising`, `find_niches` and others depend
+out "stars gained in 7 / 30 days" from those snapshots. `trending` and others depend
 on this.
 - The 7-day numbers fill in after a week, and the 30-day numbers after a month.
 - A missed day uses the closest older snapshot.

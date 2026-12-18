@@ -129,12 +129,10 @@ def test_sparklines_and_history_match(pair):
         assert da["history"] == db_["history"] and da == db_
 
 
-def test_trending_backfill_and_niches_match(pair):
+def test_trending_backfill_matches(pair):
     dense, sparse = pair
     for since in ("daily", "weekly", "monthly"):
         assert rq.trending(dense, since, 20, backfill=True) == rq.trending(sparse, since, 20, backfill=True)
-    f = rq.RepoFilters()
-    assert rq.niches(dense, f, 7, min_repos=1) == rq.niches(sparse, f, 7, min_repos=1)
 
 
 def test_gain_queries_keep_index_use(pair):

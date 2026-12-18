@@ -82,9 +82,8 @@ def test_overlong_text_is_rejected_by_the_api(client, path):
 def test_overlong_tool_arguments_are_rejected(tb):
     assert tb.call("search_repos", {"query": "a" * 201})["error"] == "invalid arguments"
     assert tb.call("get_repo", {"full_name": "a/" + "b" * 100})["error"] == "invalid arguments"
-    assert tb.call("saas_base", {"idea": "x" * 501})["error"] == "invalid arguments"
     assert tb.call("search_repos", {"query": "a" * 200})["count"] >= 0
-    assert tb.call("search_repos", {"languages": ["go"] * 51, "query": "x"})["error"] == "invalid arguments"
+    assert tb.call("search_repos", {"query": "x", "limit": 999})["error"] == "invalid arguments"
 
 
 def test_server_never_imports_the_collector():

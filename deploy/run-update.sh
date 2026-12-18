@@ -8,7 +8,8 @@
 
 OSSDEX_DIR=${OSSDEX_DIR:-/www/ossdex}
 DATA_DIR=${DATA_DIR:-$OSSDEX_DIR/data}
-UV=${UV:-/root/.local/share/mise/installs/uv/0.13.6/uv-x86_64-unknown-linux-musl/uv}
+# The pinned path breaks on a uv upgrade, so prefer whatever uv is on PATH.
+UV=${UV:-$(command -v uv || echo /root/.local/share/mise/installs/uv/0.13.6/uv-x86_64-unknown-linux-musl/uv)}
 
 mkdir -p "$DATA_DIR"
 exec 9>>"$DATA_DIR/update.lock"

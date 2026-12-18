@@ -1011,19 +1011,6 @@ def test_concurrent_cold_explore_builds_once(xdb, monkeypatch):
     assert len(calls) == 1
 
 
-def test_niches_on_facts_match_the_wide_table_path(xdb, monkeypatch):
-    if not xdb.has_facts:
-        pytest.skip("needs the repo_facts tables")
-    for kw in ({}, {"sort": "momentum"}, {"sort": "size"}, {"days": 30},
-               {"f": rq.RepoFilters(languages=["python"])}):
-        args = {"f": rq.RepoFilters(), "min_repos": 1, **kw}
-        fast = rq.niches(xdb, **args)
-        monkeypatch.setattr(ReadDb, "has_facts", property(lambda self: False))
-        slow = rq.niches(xdb, **args)
-        monkeypatch.undo()
-        assert fast == slow, kw
-
-
 def test_unfiltered_facets_are_computed_once_per_version(xdb):
     if not xdb.has_facts:
         pytest.skip("needs the repo_facts tables")

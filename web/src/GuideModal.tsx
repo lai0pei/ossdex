@@ -142,13 +142,11 @@ const STARTER_QUESTIONS = [
 
 const CAN_DO: { ask: string; tool: string }[] = [
   { ask: "Find projects for an idea or a keyword", tool: "search_repos" },
-  { ask: "See what is trending this week", tool: "get_rising" },
+  { ask: "See what is trending this week", tool: "trending" },
   { ask: "Compare 2 to 6 projects side by side", tool: "compare_repos" },
-  { ask: "Spot fast-growing niches", tool: "find_niches · opportunity_report" },
-  { ask: "Check if you may sell it (license check)", tool: "license_audit" },
-  { ask: "Check if it is still maintained", tool: "get_maintainer_health" },
-  { ask: "See who already sells it as a product", tool: "get_commercial_landscape" },
-  { ask: "Stress-test your product idea", tool: "evaluate_brief" },
+  { ask: "Find alternatives to a project", tool: "find_similar" },
+  { ask: "Check its license and read its install steps", tool: "get_repo · get_readme_section" },
+  { ask: "Size a niche by language, license or topic", tool: "count_repos · facets" },
 ];
 
 export default function GuideModal({

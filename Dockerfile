@@ -14,3 +14,6 @@ COPY packages packages
 RUN uv sync --frozen --package ossdex-server --no-dev
 COPY --from=web /web/dist web/dist
 ENV PATH="/app/.venv/bin:$PATH" OSSDEX_HOME=/app
+EXPOSE 8200
+# Listen on all interfaces: inside a container 127.0.0.1 is unreachable. Override CMD to change workers.
+CMD ["ossdex-server", "serve", "--host", "0.0.0.0"]

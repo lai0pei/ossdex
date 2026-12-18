@@ -1,6 +1,6 @@
 """Rule-based repository type classifier for prompt tailoring and artifact classification.
 
-Stateless and database-free so both `brief_tools` and `repo_query.public_detail` can use it
+Stateless and database-free so `repo_query.public_detail` can use it
 without circular imports. Pre-compiled regexes and bounded README slices keep per-repo runtime
 under ~1 ms even on huge awesome-list READMEs.
 

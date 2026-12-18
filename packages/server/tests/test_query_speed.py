@@ -238,8 +238,6 @@ def test_cache_warmup_populates_first_visit_endpoints_and_retriggers_on_commit(t
     assert app.state.toolbox.db.get_gain_cache(app.state.toolbox.db.data_version(), 1) is not None
     assert app.state.toolbox.db.get_gain_cache(app.state.toolbox.db.data_version(), 7) is not None
     assert app.state.toolbox.db.get_gain_cache(app.state.toolbox.db.data_version(), 30) is not None
-    for name in ("find_niches", "opportunity_report"):  # slow MCP tools are cached before a visitor asks
-        assert app.state.cache.get_tool(name, {}) is not None, name
 
     with TestClient(app) as client:
         for url in ("/api/status", "/api/facets", "/api/repos?page=1&page_size=100", "/api/repos"):

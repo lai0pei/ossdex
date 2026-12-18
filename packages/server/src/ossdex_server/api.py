@@ -163,11 +163,6 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                     return
                 with db.budget(seconds=WARM_BUDGET, lane="warm"):
                     rq.theme_ids(db, t)
-            for name in ("find_niches", "opportunity_report"):  # ~1 s each, and an MCP slot is scarce
-                if stopped.is_set() or db.data_version() != version:
-                    return
-                with db.budget(seconds=WARM_BUDGET, lane="warm"):  # the call below takes no MCP slot
-                    tb.call(name, {})
             for term in WARM_SEARCH_TERMS:
                 for readme_flag in (False, True):
                     if stopped.is_set() or db.data_version() != version:

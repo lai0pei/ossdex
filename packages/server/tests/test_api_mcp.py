@@ -157,217 +157,45 @@ def test_license_kinds_query_param(client):
     assert client.get("/api/repos", params={"license_kinds": "bogus"}).status_code == 422
 
 
-def test_mcp_exposes_tools_prompts_and_a_readme_resource(tb):
+def test_mcp_exposes_nine_small_tools_and_a_readme_resource(tb):
     import asyncio
+    import json
 
     from ossdex_server.mcp import create_mcp
 
     mcp = create_mcp(tb)
 
     async def run():
-        tools = {t.name for t in await mcp.list_tools()}
-        prompts = {p.name for p in await mcp.list_prompts()}
-        saas = await mcp.get_prompt("saas_base", {"idea": "a CRM", "language": "Go"})
-        vertical = await mcp.get_prompt(
-            "vertical_saas_idea", {"repo_or_niche": "n8n", "target_industry": "Healthcare"}
-        )
-        art_repo = await mcp.get_prompt(
-            "articulate_repo_ideas", {"full_name": "acme/rag-kit", "target_audience": "FinTech"}
-        )
-        art_stack = await mcp.get_prompt(
-            "articulate_stack_ideas", {"repos": "acme/rag-kit, acme/langchain-agent", "domain_hint": "Support Copilot"}
-        )
-        learn_repo = await mcp.get_prompt(
-            "learn_repo_80_20", {"full_name": "acme/rag-kit", "background": "Python beginner"}
-        )
-        learn_stack = await mcp.get_prompt(
-            "learn_stack_80_20", {"repos": "acme/rag-kit, acme/langchain-agent"}
-        )
+        tools = await mcp.list_tools()
+        prompts = await mcp.list_prompts()
         res = await mcp.read_resource("ossdex://repo/acme/rag-kit")
-        listed = await mcp.call_tool("list_repos", {"license_kinds": ["permissive"], "limit": 2})
-        return tools, prompts, saas, vertical, art_repo, art_stack, learn_repo, learn_stack, res, listed
+        listed = await mcp.call_tool("list_repos", {"license_kind": "permissive", "limit": 2})
+        return tools, prompts, res, listed
 
-    tools, prompts, saas, vertical, art_repo, art_stack, learn_repo, learn_stack, res, listed = asyncio.run(run())
-    assert {"find_similar", "compare_repos", "count_repos", "search_repos", "list_repos",
-            "get_repo", "get_readme_section", "get_rising", "get_trending", "facets"} <= tools
-    assert prompts == {
-        "saas_base",
-        "freelance_niches",
-        "oss_solution",
-        "vertical_saas_idea",
-        "compose_product_stack",
-        "fork_and_rebrand_audit",
-        "competitive_moat_analysis",
-        "breakout_opportunity_scan",
-        "evaluate_product_brief",
-        "articulate_repo_ideas",
-        "articulate_stack_ideas",
-        "learn_repo_80_20",
-        "learn_stack_80_20",
-    }
-    sol = asyncio.run(mcp.get_prompt("oss_solution", {"problem": "retry logic", "constraints": "Python"}))
-    sol_text = sol.messages[0].content.text
-    assert "retry logic" in sol_text and "Python" in sol_text
-    assert "at most 5" in sol_text and "current approach" in sol_text and "do not edit" in sol_text
-    text = saas.messages[0].content.text
-    assert "a CRM" in text and "in Go" in text and "permissive" in text and "not legal advice" in text
-    v_text = vertical.messages[0].content.text
-    assert "n8n" in v_text and "Healthcare" in v_text and "compliance" in v_text
-    r_text = art_repo.messages[0].content.text
-    assert "acme/rag-kit" in r_text and "FinTech" in r_text and "80/20 Value Split" in r_text
-    s_text = art_stack.messages[0].content.text
-    assert "acme/rag-kit" in s_text and "Support Copilot" in s_text and "1+1=3" in s_text
-    lr_text = learn_repo.messages[0].content.text
-    assert "acme/rag-kit" in lr_text and "Python beginner" in lr_text and "80/20" in lr_text and "Must-Know Now" in lr_text
-    ls_text = learn_stack.messages[0].content.text
-    assert "acme/rag-kit" in ls_text and "80/20" in ls_text and "Integration Surface" in ls_text
+    tools, prompts, res, listed = asyncio.run(run())
+    assert {t.name for t in tools} == {"find_similar", "compare_repos", "count_repos", "search_repos",
+                                       "list_repos", "get_repo", "get_readme_section", "facets",
+                                       "trending"}
+    assert prompts == []
+    # Budget for small local models: the whole tools/list must stay tiny (was ~52k chars).
+    assert sum(len(json.dumps(t.model_dump(exclude_none=True))) for t in tools) <= 12_000
+    assert all(len(t.inputSchema.get("properties", {})) <= 6 for t in tools)
     assert "wraps langchain retrievers" in next(iter(res)).content
     assert "acme/" in str(listed)
 
 
-def test_mcp_inputs_carry_enums_and_descriptions(tb):
-    import asyncio
-
-    from ossdex_server import repo_query as rq
-    from ossdex_server.mcp import EXCLUDED_MCP_FILTERS, create_mcp
-
-    tools = {t.name: t.inputSchema["properties"] for t in asyncio.run(create_mcp(tb).list_tools())}
-    kinds = str(tools["list_repos"]["license_kinds"])
-    assert "permissive" in kinds and "network_copyleft" in kinds and "SaaS" in kinds
-    assert "created_year" in str(tools["count_repos"]["group_by"])
-    assert "fork" in tools["find_similar"]["min_forks"]["description"].lower()
-    assert "stars" in str(tools["list_repos"]["sort"])
-    expected_filters = set(rq.RepoFilters.model_fields) - EXCLUDED_MCP_FILTERS
-    for name in (
-        "search_repos",
-        "list_repos",
-        "find_similar",
-        "count_repos",
-        "find_niches",
-        "get_rising",
-        "facets",
-    ):
-        missing = expected_filters - set(tools[name].keys())
-        assert not missing, f"{name} missing filters: {sorted(missing)}"
-    assert {"find_niches", "opportunity_report"} <= tools.keys()
-    assert "gain_1d" in str(tools["list_repos"]["sort"]) and "gain_7d" in str(tools["list_repos"]["sort"])
-    assert "saas" in str(tools["evaluate_brief"]["angles"])
-    claims_desc = tools["evaluate_brief"]["brief_claims"]["description"]
-    for key in ("deployable", "velocity", "fork_ratio", "license"):
-        assert key in claims_desc
-
-
-def test_mcp_guidance_invariants(tb):
-    import asyncio
-    import re
-
-    from ossdex_server.mcp import INSTRUCTIONS, create_mcp
-
-    mcp = create_mcp(tb)
-    mcp_tools = asyncio.run(mcp.list_tools())
-    assert len(INSTRUCTIONS) <= 2000
-    for t in mcp_tools:
-        assert t.name in INSTRUCTIONS, f"{t.name} missing from INSTRUCTIONS"
-        assert "Use when" in (t.description or ""), f"{t.name} description missing 'Use when'"
-        assert not re.search(r"\bF\d+\b", t.description or ""), f"{t.name} leaks failure code in description"
-        assert t.title, f"{t.name} missing title"
-
-    # evaluate_brief suggested_calls reference registered tools with valid arguments
-    brief = tb.call("evaluate_brief", {"full_name": "acme/langchain-agent"})
-    assert brief["suggested_calls"]
-    for call in brief["suggested_calls"]:
-        assert call["tool"] in tb.tools
-        tb.tools[call["tool"]].args.model_validate(call["args"])
-
-    # Unknown repos carry suggest -> search_repos
-    for tool_name in (
-        "get_repo",
-        "find_similar",
-        "classify_artifact",
-        "license_audit",
-        "get_commercial_landscape",
-        "evaluate_brief",
-    ):
-        err = tb.call(tool_name, {"full_name": "nobody/missing-repo"})
-        assert "error" in err
-        assert err["suggest"]["tool"] == "search_repos"
-        assert err["suggest"]["args"]["query"] == "missing-repo"
-
-    # Prompt guidance checks
-    async def get_prompts():
-        return (
-            await mcp.get_prompt("evaluate_product_brief", {"full_name": "acme/rag-kit"}),
-            await mcp.get_prompt("saas_base", {"idea": "CRM"}),
-            await mcp.get_prompt("vertical_saas_idea", {"repo_or_niche": "n8n", "target_industry": "Legal"}),
-            await mcp.get_prompt("articulate_repo_ideas", {"full_name": "acme/rag-kit"}),
-        )
-
-    ev, sb, vs, ar = asyncio.run(get_prompts())
-    ev_text = ev.messages[0].content.text
-    assert ev_text.index("evaluate_brief") < ev_text.index("get_commercial_landscape")
-    for p in (sb, vs, ar):
-        assert p.messages[0].content.text.rstrip().endswith(
-            "Before recommending a repo, run evaluate_brief on it."
-        )
-
-
-def test_mcp_filtered_tools_and_facets(tb, db_path):
-    import asyncio
-    import json
-    import sqlite3
-
-    from ossdex_server.mcp import create_mcp
-
-    c = sqlite3.connect(db_path)
-    # Seed a curated list membership for count_repos(in_lists=...) and 45 topics for long-tail facets
-    c.execute("INSERT INTO repo_lists(ghr_id, list_id, section) VALUES (2, 1, 'Agents')")
-    extra_topics = [f"zz-niche-topic-{i:02d}" for i in range(45)]
-    c.execute(
-        "UPDATE repos SET topics = ? WHERE ghr_id = 4",
-        (json.dumps(["rust", "database", *extra_topics]),),
-    )
-    c.commit()
-    c.close()
-
-    mcp = create_mcp(tb)
-
-    async def run():
-        sim = await mcp.call_tool("find_similar", {"full_name": "acme/langchain-agent", "topics": ["rag"]})
-        cnt = await mcp.call_tool(
-            "count_repos", {"group_by": "language", "in_lists": ["acme/golang-api"]}
-        )
-        rising_multi = await mcp.call_tool("get_rising", {"languages": ["go"], "topics": ["api"]})
-        rising_alias = await mcp.call_tool("get_rising", {"language": "go"})
-        rising_30d = await mcp.call_tool("get_rising", {"days": 30})
-        f_global = await mcp.call_tool("facets", {})
-        f_rust = await mcp.call_tool("facets", {"languages": ["rust"]})
-        f_tail = await mcp.call_tool("facets", {"kind": "topics", "q": "zz-niche-topic-44"})
-        return sim, cnt, rising_multi, rising_alias, rising_30d, f_global, f_rust, f_tail
-
-    sim, cnt, rising_multi, rising_alias, rising_30d, f_global, f_rust, f_tail = asyncio.run(run())
-    assert "acme/rag-kit" in str(sim) and "acme/rust-db" not in str(sim)
-    assert '"total_matching": 1' in str(cnt)
-    assert "acme/golang-api" in str(rising_multi) and "acme/langchain-agent" not in str(rising_multi)
-    assert "acme/golang-api" in str(rising_alias)
-    assert "acme/langchain-agent" in str(rising_30d)
-    assert str(f_rust) != str(f_global)
-    assert "zz-niche-topic-44" in str(f_tail)
-
-
-def test_mcp_get_rising_defaults_to_daily(tb):
+def test_mcp_trending_defaults_to_a_week_and_filters(tb):
     import asyncio
 
     from ossdex_server.mcp import create_mcp
 
     mcp = create_mcp(tb)
-
-    async def run():
-        res = await mcp.call_tool("get_rising", {})
-        return res
-
-    res = asyncio.run(run())
-    # FastMCP call_tool returns CallToolResult with content
-    assert res is not None
+    props = {t.name: t for t in asyncio.run(mcp.list_tools())}["trending"].inputSchema["properties"]
+    assert set(props) == {"period", "language", "topic", "limit"} and props["period"]["default"] == "week"
+    res = asyncio.run(mcp.call_tool("trending", {}))
+    assert "acme/langchain-agent" in str(res)
+    go = asyncio.run(mcp.call_tool("trending", {"period": "day", "language": "go"}))
+    assert "golang-api" in str(go) and "langchain-agent" not in str(go)
 
 
 def test_enrichment_filters_over_http(client, db_path):
@@ -391,11 +219,8 @@ def test_enrichment_filters_over_http(client, db_path):
     assert isinstance(d["repo_type"]["evidence"], list)
 
 
-def test_trending_api_and_mcp(client, tb, db_path):
-    import asyncio
+def test_trending_api(client, db_path):
     import sqlite3
-
-    from ossdex_server.mcp import create_mcp
 
     # Empty when no trending snapshot exists yet
     empty = client.get("/api/trending").json()
@@ -437,23 +262,9 @@ def test_trending_api_and_mcp(client, tb, db_path):
 
     assert client.get("/api/trending", params={"since": "hourly"}).status_code == 422
 
-    # MCP tool
-    mcp = create_mcp(tb)
-    res_repos = asyncio.run(mcp.call_tool("get_trending", {"since": "daily"}))
-    assert "acme/langchain-agent" in str(res_repos)
-    # MCP lists only the snapshot: no backfilled gainers, no `source` field
-    assert "golang-api" not in str(res_repos) and '"source"' not in str(res_repos)
-    assert "gain_day" not in str(res_repos) and "backfill_pending" not in str(res_repos)
-    props = {t.name: t for t in asyncio.run(mcp.list_tools())}["get_trending"].inputSchema["properties"]
-    assert set(props) == {"since", "limit"}
-    assert "built_by" not in str(res_repos) and "GitHub Trending" not in str(res_repos)
-
-    # trended filter over HTTP and MCP list_repos
     tr_http = client.get("/api/repos", params={"trended": "true"}).json()
     assert [i["full_name"] for i in tr_http["items"]] == ["acme/langchain-agent"]
     assert client.get("/api/facets").json()["trended"] == 1
-    tr_mcp = asyncio.run(mcp.call_tool("list_repos", {"trended": True}))
-    assert "acme/langchain-agent" in str(tr_mcp) and "acme/rust-db" not in str(tr_mcp)
 
     # /api/facets/values
     fv = client.get("/api/facets/values", params={"kind": "topics", "q": "lang"}).json()
@@ -497,16 +308,6 @@ def test_api_cache_respects_no_store(db):
     asyncio.run(hit(mw))
     h = asyncio.run(hit(mw))
     assert len(calls) == 1 and h[b"x-cache"] == b"hit"
-
-
-def test_mcp_trending_without_snapshot_has_note_and_no_backfill(tb):
-    import asyncio
-
-    from ossdex_server.mcp import create_mcp
-
-    res = asyncio.run(create_mcp(tb).call_tool("get_trending", {"since": "weekly"}))
-    assert "no trending data collected yet" in str(res)
-    assert "golang-api" not in str(res)
 
 
 def test_trending_old_db_without_tables(settings, db_path):
@@ -636,3 +437,30 @@ def test_explore_warmup_fills_cache(client, tb):
     client.app.state.warm_cache()
     for path in ("/api/explore/topics", "/api/explore/lists", "/api/explore/languages"):
         assert tb.cache.get(("api", path, ())) is not None
+
+
+def test_small_model_mistakes_work_through_the_mcp_layer(tb):
+    import asyncio
+    import json
+    from typing import get_args
+
+    from ossdex_core.licenses import LicenseKind
+    from ossdex_server.mcp import create_mcp
+
+    mcp = create_mcp(tb)
+
+    def call(name, args):
+        res = asyncio.run(mcp.call_tool(name, args))
+        content = res[0] if isinstance(res, tuple) else res  # (content, structured) on newer mcp
+        text = content[0].text
+        return text, json.loads(text)
+
+    for kind in get_args(LicenseKind):  # every kind the schema offers must be accepted
+        assert "error" not in call("list_repos", {"license_kind": kind})[1], kind
+    assert "acme/" in str(call("trending", {"period": "weekly"})[1])  # the old spelling
+    link = call("get_repo", {"full_name": "https://github.com/acme/rag-kit.git"})[1]
+    assert link["repo"] == "acme/rag-kit"
+    text, _ = call("list_repos", {})
+    assert "\n" not in text  # compact JSON
+    props = {t.name: t for t in asyncio.run(mcp.list_tools())}["search_repos"].inputSchema["properties"]
+    assert props["limit"]["maximum"] == 25

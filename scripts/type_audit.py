@@ -13,7 +13,7 @@ import time
 from collections import Counter
 
 from ossdex_core.config import load_settings
-from ossdex_server.brief_tools import classify_artifact
+from ossdex_server import repo_query as rq
 from ossdex_server.db import VISIBLE, ReadDb
 from ossdex_server.repo_types import REPO_TYPE_LABELS, classify_repo_type
 
@@ -115,20 +115,24 @@ def main() -> None:
     for fn, lang, desc in general_samples:
         print(f"  {fn:36s} [{lang:10s}] {desc}")
 
-    # Check golden examples + classify_artifact consistency
+    # Check the golden examples against the type the API reports
     rdb = ReadDb(db_path)
     try:
-        print("\n=== Golden Examples & classify_artifact Consistency ===")
+        print("\n=== Golden Examples ===")
         hits = 0
         for full_name, expected in GOLDEN_EXAMPLES:
-            art = classify_artifact(rdb, full_name)
-            got = art["repo_type"]["id"]
+            detail = rq.repo_detail(rdb, full_name)
+            if detail is None:
+                print(f"  [SKIP] {full_name}: not in the database")
+                continue
+            art = rq.public_detail(detail)["repo_type"]
+            got = art["id"]
             ok = got == expected
             hits += int(ok)
             mark = "OK  " if ok else "MISS"
             print(
                 f"  [{mark}] {full_name:44s} expected={expected:17s} got={got:17s} "
-                f"(kind={art['kind']}, conf={art['confidence']}, ev={art['evidence'][:2]})"
+                f"(ev={art['evidence'][:2]})"
             )
         print(f"\nGolden accuracy: {hits}/{len(GOLDEN_EXAMPLES)} ({hits / len(GOLDEN_EXAMPLES) * 100:.1f}%)")
     finally:

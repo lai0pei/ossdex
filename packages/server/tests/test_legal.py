@@ -4,7 +4,6 @@ import sqlite3
 from dataclasses import replace
 
 from fastapi.testclient import TestClient
-from ossdex_server import brief_tools as bt
 from ossdex_server.api import create_app
 from ossdex_server.db import ReadDb
 from ossdex_server.mcp import INSTRUCTIONS
@@ -18,18 +17,6 @@ def test_status_exposes_contact_email_not_db_path(settings, db_path):
         s = TestClient(create_app(replace(settings, contact_email="legal@example.org"),
                                   toolbox=Toolbox(db, settings))).get("/api/status").json()
         assert s["contact_email"] == "legal@example.org" and "db_path" not in s
-    finally:
-        db.close()
-
-
-def test_license_audit_and_name_collision_carry_disclaimers(db_path):
-    db = ReadDb(db_path)
-    try:
-        for name in ("acme/langchain-agent", "nope/missing"):
-            d = bt.license_audit(db, name)["disclaimer"]
-            assert "not legal advice" in d and "transitive dependencies" in d
-        d = bt.check_name_collision(db, "zzz-unique-name-1")["disclaimer"]
-        assert "not trademark clearance" in d and "USPTO" in d
     finally:
         db.close()
 
