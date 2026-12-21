@@ -432,11 +432,46 @@ def test_explore_api_contract(client, db_path):
     assert client.get("/api/explore/languages", params={"sort": "x"}).status_code == 422
 
 
-def test_explore_warmup_fills_cache(client, tb):
+def test_explore_warmup_fills_cache(client, tb, db_path, monkeypatch):
+    import sqlite3
+
+    from ossdex_server import api, repo_query
+
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT INTO repo_lists(ghr_id, list_id, section) VALUES (2, 4, 'Agents')")
+    c.commit()
+    c.close()
+    monkeypatch.setattr(api, "LANG_HUB_PAGE", 1)  # the fixture has only a few repos per language
+    real = repo_query.explore_list_detail
+    monkeypatch.setattr(repo_query, "explore_list_detail",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("one bad list")))
     tb.cache.snapshot()
-    client.app.state.warm_cache()
+    client.app.state.warm_cache()  # a failing step must not stop the steps after it
+    monkeypatch.setattr(repo_query, "explore_list_detail", real)
     for path in ("/api/explore/topics", "/api/explore/lists", "/api/explore/languages"):
         assert tb.cache.get(("api", path, ())) is not None
+
+    # The URLs the web app sends. The first request for each must already be a cache hit: that
+    # only happens when the warmed key equals the key the middleware builds from the request.
+    topic = repo_query.explore_topics(tb.db)["items"][0]["topic"]
+    lang = repo_query.explore_languages(tb.db)["items"][0]["language"]
+    for url in (
+        "/api/explore/topics?sort=gain_7d&limit=60",
+        "/api/explore/lists?sort=repos&limit=60",
+        "/api/explore/languages?sort=repos",
+        f"/api/repos?page=1&page_size=48&topics={topic}&sort=gain_7d",
+        f"/api/explore/topics?q={topic}&focus={topic}&limit=5",
+        f"/api/repos?languages={lang}&page_size=1&sort=gain_7d",
+        "/api/discover/niches?limit=8",
+        "/api/trending?since=weekly&limit=50&backfill=1",
+    ):
+        r = client.get(url)
+        assert r.status_code == 200, url
+        if "backfill_pending" in r.text:  # never cached, by design
+            continue
+        assert r.headers["x-cache"] == "hit", url
+    # the list-detail warm step failed above, so that page is a miss, but the others still warmed
+    assert client.get("/api/explore/lists/acme/rust-db").headers["x-cache"] == "miss"
 
 
 def test_small_model_mistakes_work_through_the_mcp_layer(tb):

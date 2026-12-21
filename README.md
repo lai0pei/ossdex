@@ -65,19 +65,11 @@ Start with "Use ossdex to…" and ask in plain words. The assistant picks the to
 
 | you want to… | try asking | tools it uses |
 |---|---|---|
-| **Find a project to build on** | "Find a permissive, maintained project I can build an invoicing SaaS on." | `search_repos`, `list_repos`, `saas_base` |
+| **Find a project** | "Find a permissive, maintained project I can build an invoicing app on." | `search_repos`, `list_repos` |
 | **Find alternatives** | "Find open-source alternatives to Notion and compare the top three." | `find_similar`, `compare_repos` |
-| **See what is rising** | "What is rising this week in Rust? Is it a one-day spike or steady growth?" | `get_rising`, `classify_growth` |
-| **See what is trending** | "What is trending this week, including brand-new projects?" | `get_trending` |
-| **Spot a niche** | "Which topics are gaining stars fastest, and how crowded are they?" | `find_niches`, `count_repos`, `facets`, `opportunity_report` |
-| **Understand one project** | "What exactly is `owner/repo`: an app, a library, a template? Show me its install section." | `get_repo`, `classify_artifact`, `get_readme_section` |
-| **Check the license** | "Can I host `owner/repo` as a paid service?" | `license_audit` |
-| **Check where it can run** | "Can `owner/repo` run on serverless, or does it need a GPU or a background worker? What does it depend on?" | `platform_compat`, `get_runtime_dependencies` |
-| **Check it is alive and used** | "Is `owner/repo` still maintained? Are people really using it, or just forking it?" | `get_maintainer_health`, `get_package_adoption`, `analyze_forks` |
-| **See the business around it** | "Who sells a hosted version of `owner/repo`? Any funding or relicensing news?" | `get_commercial_landscape`, `get_company_events` |
-| **Name your product** | "Is the name 'Driftbase' already used by another project?" | `check_name_collision` |
-| **Test an idea** | "Check my idea against common failure modes: a self-hosted invoicing app for dentists." | `evaluate_brief` |
-
+| **See what is trending** | "What is trending this week in Rust?" | `trending` |
+| **Size a niche** | "Which topics are big among permissive Go projects?" | `count_repos`, `facets` |
+| **Understand one project** | "What is `owner/repo`? Show me its install section." | `get_repo`, `get_readme_section` |
 
 ## What it is (and isn't) for
 

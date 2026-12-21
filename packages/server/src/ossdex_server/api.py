@@ -6,6 +6,7 @@ import functools
 import logging
 import os
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -31,6 +32,7 @@ log = logging.getLogger("ossdex.api")
 
 WARM_BUDGET = 60  # seconds the cache warmup may spend on one step (visitors get 5)
 WARM_RETRY = 60  # seconds before a failed warmup tries again
+LANG_HUB_PAGE = 24  # repos on a language hub page (web/src/LanguagesView.tsx HUB_PAGE)
 
 WARM_SEARCH_TERMS = (
     "agent",
@@ -148,16 +150,21 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                     return
                 with db.budget(seconds=WARM_BUDGET, lane="warm"):
                     rq.gain_snapshot(db, days)
-            for path, fn in (
-                ("/api/explore/topics", lambda: rq.explore_topics(db)),
-                ("/api/explore/lists", lambda: rq.explore_lists(db)),
-                ("/api/explore/languages", lambda: rq.explore_languages(db)),
+            explore: dict[str, dict] = {}
+            for name, fn in (
+                ("topics", lambda: rq.explore_topics(db)),
+                ("lists", lambda: rq.explore_lists(db)),
+                ("languages", lambda: rq.explore_languages(db)),
             ):
                 if stopped.is_set() or db.data_version() != version:
                     return
                 with db.budget(seconds=WARM_BUDGET, lane="warm"):
-                    payload = fn()
-                cache.put_api_json(path, "", payload, version)
+                    explore[name] = fn()
+                cache.put_api_json(f"/api/explore/{name}", "", explore[name], version)
+                # the web app always sends its sort (and limit) explicitly: same payload, other key
+                qs = {"topics": "sort=gain_7d&limit=60", "lists": "sort=repos&limit=60",
+                      "languages": "sort=repos"}[name]
+                cache.put_api_json(f"/api/explore/{name}", qs, explore[name], version)
             for t in rq.DISCOVER_THEMES:
                 if stopped.is_set() or db.data_version() != version:
                     return
@@ -177,6 +184,45 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                             page=1, page_size=100,
                         )
                     cache.put_api_json("/api/repos", qs, payload, version)
+            # Hub pages: the URLs the web app sends for the top topics, every language that fills a
+            # page, and the top Awesome lists (queries must match TopicsView/LanguagesView/api.ts).
+            hub_steps: list[tuple[str, str, Callable[[], dict]]] = []
+            for since in ("daily", "weekly", "monthly"):
+                hub_steps.append(("/api/trending", f"since={since}&limit=50&backfill=1",
+                                  lambda s=since: rq.trending(db, s, 50, True)))
+            hub_steps.append(("/api/discover/niches", "limit=8", lambda: rq.discover_niches(db, limit=8)))
+            for c in explore["topics"]["items"]:
+                t = c["topic"]
+                hub_steps.append((
+                    "/api/repos", urlencode({"page": 1, "page_size": 48, "topics": t, "sort": "gain_7d"}),
+                    lambda t=t: rq.list_repos(db, rq.RepoFilters(topics=[t]), "gain_7d", 1, 48)))
+                hub_steps.append((
+                    "/api/explore/topics", urlencode({"q": t, "focus": t, "limit": 5}),
+                    lambda t=t: rq.explore_topics(db, q=t, focus=t, limit=5)))
+            for c in explore["languages"]["items"]:
+                if c["repos"] >= LANG_HUB_PAGE:  # only languages that fill a hub page
+                    lang = c["language"]
+                    hub_steps.append((
+                        "/api/repos", urlencode({"languages": lang, "page_size": LANG_HUB_PAGE,
+                                   "sort": "gain_7d"}),
+                        lambda lang=lang: rq.list_repos(
+                            db, rq.RepoFilters(languages=[lang]), "gain_7d", 1, LANG_HUB_PAGE)))
+            for c in explore["lists"]["items"]:
+                full = c["full_name"]
+                hub_steps.append((f"/api/explore/lists/{full}", "",
+                                  lambda full=full: rq.explore_list_detail(db, full) or {}))
+            for path, qs, fn in hub_steps:
+                if stopped.is_set() or db.data_version() != version:
+                    return
+                try:
+                    with db.budget(seconds=WARM_BUDGET, lane="warm"):
+                        payload = fn()
+                except Exception:  # one bad page must not stop the rest of the warmup
+                    log.warning("warmup skipped %s?%s", path, qs, exc_info=True)
+                    continue
+                if not payload or payload.get("backfill_pending"):  # 404s and `no-store` replies
+                    continue
+                cache.put_api_json(path, qs, payload, version)
         except Exception:  # background warmup must never crash or block serving
             log.warning("cache warmup failed; retrying in %ss", WARM_RETRY, exc_info=True)
             with warm_lock:
