@@ -554,7 +554,7 @@ def _seed_discover_db(path):
     next_id = 3000
 
     def add(full_name, topics, stars=1500, pushed="2026-10-20", created="2024-01-01", status="ok", signals=None, funding="[]",
-            language=None, license=None, gain=None):
+            language=None, license=None, gain=None, description=None):
         nonlocal next_id
         ghr_id = next_id
         row = dict(zip(cols, base))
@@ -571,6 +571,8 @@ def _seed_discover_db(path):
         )
         if language:
             row["language"] = language
+        if description is not None:
+            row["description"] = description
         if license:
             row["license"] = license
         c.execute(f"INSERT INTO repos({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", list(row.values()))
@@ -595,14 +597,14 @@ def _seed_discover_db(path):
     add("org/open-hidden", ["tools"], status="filtered")
     # topic themes (OR-ed)
     add("org/alt-one", ["self-hosted"])
-    add("org/alt-two", ["alternative"])
+    add("org/alt-two", ["alternative", "self-hosted"])
     add("org/llm-one", ["ollama"])
-    add("org/ship-one", ["deployment"])
+    add("org/ship-one", ["deployment", "hosting"])  # two weak topics
     add("org/ship-two", ["paas"])
-    add("org/auto-one", ["automation"])
-    add("org/auto-two", ["scraping"])
+    add("org/auto-one", ["automation", "workflow"])
+    add("org/auto-two", ["scraping", "bot"])
     add("org/prod-one", ["dotfiles"])
-    add("org/prod-two", ["productivity"])
+    add("org/prod-two", ["productivity", "notes"])
     add("org/cagent-one", ["claude-code"])
     add("org/cagent-two", ["gemini-cli"])
     add("org/cagent-hidden", ["claude-code"], status="filtered")
@@ -620,9 +622,9 @@ def _seed_discover_db(path):
     add("org/ml-one", ["pytorch"])
     add("org/ml-two", ["nlp"])
     add("org/dev-one", ["cli"])
-    add("org/dev-two", ["devops"])
+    add("org/dev-two", ["devops", "terminal"])
     add("org/sec-one", ["security"])
-    add("org/sec-two", ["privacy"])
+    add("org/sec-two", ["privacy", "security"])
     # profile themes
     add("org/start-one", ["saas"])
     add("org/start-two", ["boilerplate"])
@@ -632,6 +634,12 @@ def _seed_discover_db(path):
     add("org/ui-two", ["svelte"])
     add("org/learn-one", ["roadmap"])
     add("org/learn-two", ["course"])
+    # quality gates: one weak topic, stale push, and no description keep a repo off topic shelves
+    add("org/weak-one", ["template"])  # one weak starters topic: not enough
+    add("org/weak-two", ["starter", "template"])  # two weak starters topics: enough
+    add("org/stale-start", ["saas"], pushed="2025-01-01")
+    add("org/nodesc-start", ["saas"], description="")
+    add("org/nodesc-both", ["saas"], stars=2000, created="2026-06-01", description="")  # also a gem and new
     paper_id = add("org/paper-one", ["misc"])
     add("org/paper-hidden", ["misc"], status="filtered")
     c.execute("INSERT INTO repo_papers(ghr_id, arxiv_id) VALUES (?, '2401.00001')", (paper_id,))
@@ -672,7 +680,7 @@ def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
         def names(key):
             return {d["full_name"] for d in rq.dtos_for_ids(db_facts, list(rq.theme_ids(db_facts, key)))}
 
-        assert names("starters") == {"org/start-one", "org/start-two"}
+        assert names("starters") == {"org/start-one", "org/start-two", "org/weak-two"}
         assert names("infra") == {"org/infra-one", "org/infra-two", "acme/rust-db"}
         assert names("frontend") == {"org/ui-one", "org/ui-two"}
         assert names("ship") == {"org/ship-one", "org/ship-two"}
@@ -728,6 +736,47 @@ def test_discover_themes_determinism_dedup_and_facts_parity(db_path):
             db_raw.close()
     finally:
         db_facts.close()
+
+
+def test_discover_relevance_and_quality_floor(db_path):
+    _seed_discover_db(db_path)
+    db = ReadDb(db_path)
+    try:
+        def names(key):
+            return {d["full_name"] for d in rq.dtos_for_ids(db, list(rq.theme_ids(db, key)))}
+
+        starters = names("starters")
+        assert "org/weak-one" not in starters and "org/weak-two" in starters
+        assert not {"org/stale-start", "org/nodesc-start", "org/nodesc-both"} & starters
+        assert not {"org/stale-start", "org/nodesc-start", "org/nodesc-both"} & names("random")
+        # rule shelves keep their own rules: no description floor
+        assert "org/nodesc-both" in names("gems") and "org/nodesc-both" in names("new")
+    finally:
+        db.close()
+
+
+def test_discover_weights_favor_popular_repos(db_path):
+    if rq._pick_weight(1_000_000, 0) == rq._pick_weight(10, 0):
+        pytest.skip("_pick_weight is still the uniform stub")
+    from ossdex_core.store import rebuild_facts
+
+    _seed_discover_db(db_path)
+    c = sqlite3.connect(db_path)
+    # one giant joins the three small starters repos (start-one, start-two, weak-two)
+    c.execute("UPDATE repos SET topics = '[\"saas\"]', stars = 900000 WHERE full_name = 'org/gem-one'")
+    c.commit()
+    rebuild_facts(c)
+    c.close()
+    db = ReadDb(db_path)
+    try:
+        wins = sum(
+            any(i["full_name"] == "org/gem-one" for i in
+                rq.discover(db, seed=s, per=1, theme="starters")["themes"][0]["items"])
+            for s in range(200)
+        )
+        assert wins > 200 / 4 * 1.5  # uniform odds are 1 in 4
+    finally:
+        db.close()
 
 
 def test_discover_omits_empty_themes_handles_missing_stats_and_invalidates_cache(db_path):

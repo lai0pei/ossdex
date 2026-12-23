@@ -1048,7 +1048,8 @@ class Theme:
     key: str
     title: str
     blurb: str
-    any_topics: tuple[str, ...] = ()
+    any_topics: tuple[str, ...] = ()  # strong: one is enough
+    weak_topics: tuple[str, ...] = ()  # loose tags: need two, or one strong topic
     name_prefix: str | None = None
     rule: str | None = None
 
@@ -1068,19 +1069,22 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         key="alternatives",
         title="Open-source alternatives & self-hosted",
         blurb="Self-hosted apps and open replacements for hosted software.",
-        any_topics=("open-source-alternative", "alternative", "self-hosted", "selfhosted"),
+        any_topics=("open-source-alternative", "self-hosted", "selfhosted"),
+        weak_topics=("alternative",),
     ),
     Theme(
         key="llm",
         title="LLMs & chatbots",
         blurb="Language models, local runners, RAG stacks, and chat interfaces.",
-        any_topics=("llm", "large-language-models", "chatgpt", "openai", "claude", "gpt", "rag", "ollama"),
+        any_topics=("llm", "large-language-models", "chatgpt", "rag", "ollama"),
+        weak_topics=("openai", "claude", "gpt"),
     ),
     Theme(
         key="agents",
         title="AI agents & MCP",
         blurb="Autonomous coding agents, tool-use frameworks, and MCP servers.",
-        any_topics=("ai-agents", "agent", "agents", "mcp", "claude-code", "codex", "agent-skills"),
+        any_topics=("ai-agents", "mcp", "claude-code", "agent-skills"),
+        weak_topics=("agent", "agents", "codex"),
     ),
     Theme(
         key="money",
@@ -1107,38 +1111,34 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
             "investing",
             "personal-finance",
             "accounting",
-            "budget",
-            "invoice",
             "invoicing",
-            "billing",
-            "payments",
-            "payment",
-            "stripe",
-            "money",
             "crypto",
             "cryptocurrency",
             "bitcoin",
-            "blockchain",
             "defi",
         ),
+        weak_topics=("money", "budget", "billing", "payment", "payments", "stripe", "invoice", "blockchain"),
     ),
     Theme(
         key="ml",
         title="Machine learning",
         blurb="Deep learning, PyTorch, vision, NLP, and core ML tooling.",
-        any_topics=("machine-learning", "deep-learning", "pytorch", "computer-vision", "nlp", "ai"),
+        any_topics=("machine-learning", "deep-learning", "pytorch", "computer-vision", "nlp"),
+        weak_topics=("ai",),
     ),
     Theme(
         key="devtools",
         title="Dev tools & terminal",
         blurb="CLIs, terminal apps, automation, and everyday developer utilities.",
-        any_topics=("cli", "terminal", "developer-tools", "devops", "automation"),
+        any_topics=("cli", "terminal", "developer-tools"),
+        weak_topics=("devops", "automation"),
     ),
     Theme(
         key="security",
         title="Security & privacy",
         blurb="Auditing, encryption, network defense, and privacy-first tools.",
-        any_topics=("security", "privacy"),
+        any_topics=("security",),
+        weak_topics=("privacy",),
     ),
     Theme(
         key="gems",
@@ -1162,7 +1162,8 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         key="starters",
         title="SaaS, templates & starter kits",
         blurb="Boilerplates, starter kits and full-stack templates to build a product on.",
-        any_topics=("boilerplate", "starter-kit", "starter", "template", "saas", "nextjs-template", "fullstack"),
+        any_topics=("boilerplate", "starter-kit", "saas", "nextjs-template"),
+        weak_topics=("starter", "template", "fullstack"),
     ),
     Theme(
         key="papers",
@@ -1174,13 +1175,15 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         key="infra",
         title="Cloud, infra & databases",
         blurb="Kubernetes, containers, databases, observability and serverless.",
-        any_topics=("kubernetes", "docker", "database", "postgresql", "postgres", "redis", "cloud-native", "observability", "serverless"),
+        weak_topics=("docker",),
+        any_topics=("kubernetes", "database", "postgresql", "postgres", "redis", "cloud-native", "observability", "serverless"),
     ),
     Theme(
         key="frontend",
         title="Frontend, UI & design",
         blurb="UI frameworks, component libraries and design systems.",
-        any_topics=("react", "nextjs", "vue", "svelte", "tailwindcss", "ui", "components", "design-system", "css"),
+        any_topics=("react", "nextjs", "vue", "svelte", "tailwindcss", "design-system"),
+        weak_topics=("ui", "components", "css"),
     ),
     Theme(
         key="curated",
@@ -1192,31 +1195,36 @@ DISCOVER_THEMES: tuple[Theme, ...] = (
         key="learning",
         title="Courses, books & roadmaps",
         blurb="Tutorials, roadmaps, books and interview prep.",
-        any_topics=("course", "tutorial", "roadmap", "learning", "book", "education", "system-design", "interview"),
+        any_topics=("course", "tutorial", "roadmap", "system-design", "interview"),
+        weak_topics=("learning", "book", "education"),
     ),
     Theme(
         key="ship",
         title="Ship & deploy",
         blurb="Deployment platforms, self-hosting and CI/CD to get a project live.",
-        any_topics=("deployment", "deploy", "paas", "self-hosting", "hosting", "ci-cd", "continuous-delivery", "heroku-alternative"),
+        any_topics=("deploy", "paas", "self-hosting", "ci-cd", "continuous-delivery", "heroku-alternative"),
+        weak_topics=("deployment", "hosting"),
     ),
     Theme(
         key="automate",
         title="Automate repetitive work",
         blurb="Workflow automation, scraping, bots and no-code tools.",
-        any_topics=("automation", "workflow-automation", "workflow", "no-code", "low-code", "scraping", "web-scraping", "bot", "rpa"),
+        any_topics=("workflow-automation", "no-code", "low-code", "web-scraping", "rpa"),
+        weak_topics=("automation", "workflow", "scraping", "bot"),
     ),
     Theme(
         key="productivity",
         title="Personal productivity",
         blurb="Dotfiles, notes, launchers and cheat sheets for a faster day.",
-        any_topics=("productivity", "dotfiles", "note-taking", "notes", "pkm", "knowledge-management", "launcher", "time-tracking", "cheatsheet", "cheatsheets"),
+        any_topics=("dotfiles", "note-taking", "pkm", "knowledge-management", "time-tracking"),
+        weak_topics=("productivity", "notes", "launcher", "cheatsheet", "cheatsheets"),
     ),
     Theme(
         key="coding_agents",
         title="Coding agents: Claude Code, Codex, Gemini CLI",
         blurb="Plugins, skills, MCP servers and configs for AI coding agents.",
-        any_topics=("claude-code", "claude-code-plugin", "codex", "codex-cli", "gemini-cli", "mcp-server", "model-context-protocol", "agent-skills", "claude-skills", "cursor-rules"),
+        weak_topics=("codex",),
+        any_topics=("claude-code", "claude-code-plugin", "codex-cli", "gemini-cli", "mcp-server", "model-context-protocol", "agent-skills", "claude-skills", "cursor-rules"),
     ),
     Theme(
         key="random",
@@ -1256,21 +1264,27 @@ def theme_ids(db: ReadDb, theme: Theme | str) -> tuple[int, ...]:
                 (like,),
             )
         ids = tuple(sorted(r[0] for r in rows))
-    elif t.any_topics:
-        topics = [topic.lower() for topic in t.any_topics]
+    elif t.any_topics or t.weak_topics:
+        strong = {topic.lower() for topic in t.any_topics}
+        weak = {topic.lower() for topic in t.weak_topics} - strong
+        topics = sorted(strong | weak)
         marks = ",".join("?" * len(topics))
         if db.has_facts:
             visible = db.visible_ids()
-            rows = db.query(f"SELECT DISTINCT ghr_id FROM repo_topics WHERE topic IN ({marks})", topics)
-            ids = tuple(sorted(r[0] for r in rows if r[0] in visible))
+            rows = db.query(f"SELECT ghr_id, topic FROM repo_topics WHERE topic IN ({marks})", topics)
+            rows = [r for r in rows if r[0] in visible]
         else:
             rows = db.query(
-                f"SELECT r.ghr_id FROM repos r WHERE {VISIBLE} AND EXISTS ("
-                "SELECT 1 FROM json_each(CASE WHEN json_valid(r.topics) THEN r.topics ELSE '[]' END) "
-                f"WHERE lower(value) IN ({marks}))",
+                "SELECT r.ghr_id, lower(j.value) FROM repos r, "
+                "json_each(CASE WHEN json_valid(r.topics) THEN r.topics ELSE '[]' END) j "
+                f"WHERE {VISIBLE} AND lower(j.value) IN ({marks})",
                 topics,
             )
-            ids = tuple(sorted(r[0] for r in rows))
+        # one strong topic, or two distinct weak ones
+        hits: dict[int, set[str]] = {}
+        for gid, topic in rows:
+            hits.setdefault(gid, set()).add(topic)
+        ids = tuple(sorted(g for g, h in hits.items() if h & strong or len(h) >= 2))
     elif t.rule in ("gems", "new"):
         anchor = date.fromisoformat(day) if (day := db.latest_day()) else date.today()
         if t.rule == "gems":
@@ -1301,23 +1315,72 @@ def theme_ids(db: ReadDb, theme: Theme | str) -> tuple[int, ...]:
     else:
         raise ValueError(f"unhandled theme rule: {t.key}")
 
+    if t.any_topics or t.rule == "random":  # quality floor: maintained and described
+        eligible = _discover_quality(db)[0]
+        ids = tuple(gid for gid in ids if gid in eligible)
+
     if db.data_version() == version:
         db.set_theme_cache(version, t.key, ids)
     return ids
 
 
-def _sample_shelf_ids(ids: tuple[int, ...], want: int, rng: random.Random, seen: set[int] | None) -> list[int]:
+def _pick_weight(stars: int, gain_7d: int) -> float:
+    """Relative chance that a repo is drawn for a shelf; must be > 0.
+
+    Trade-off: log-scaled stars keep mid-size repos in play (raw stars would show the same giants
+    on every shelf); a growth term on `gain_7d` favors fresh momentum."""
+    # TODO(human): replace this flat weight, e.g. 1 + log10(1 + stars) + log10(1 + max(gain_7d, 0))
+    return 1.0
+
+
+def _discover_quality(db: ReadDb) -> tuple[frozenset[int], dict[int, float]]:
+    """`(eligible ids, draw weights)` for topic and random shelves, cached per database version.
+    Eligible = pushed within a year of the newest snapshot and has a description."""
+    version = db.data_version()
+    cached = db.memo_get(version, "discover_quality")
+    if cached is not None:
+        return cached
+    if db.has_facts:
+        sql = "SELECT ghr_id, stars, pushed_at, description FROM repo_facts"
+    else:
+        sql = f"SELECT ghr_id, stars, pushed_at, description FROM repos WHERE {VISIBLE}"
+    anchor = date.fromisoformat(day) if (day := db.latest_day()) else date.today()
+    cutoff = (anchor - timedelta(days=365)).isoformat()
+    snap = gain_snapshot(db, 7)
+    gains = snap.gains if snap else {}
+    eligible: set[int] = set()
+    weights: dict[int, float] = {}
+    for gid, stars, pushed, desc in db.query(sql):
+        if pushed and pushed[:10] >= cutoff and desc and desc.strip():
+            eligible.add(gid)
+            weights[gid] = max(_pick_weight(stars or 0, gains.get(gid, 0)), 1e-9)
+    result = (frozenset(eligible), weights)
+    if db.data_version() == version:
+        db.memo_put(version, "discover_quality", result)
+    return result
+
+
+def _sample_shelf_ids(
+    ids: tuple[int, ...], want: int, rng: random.Random, seen: set[int] | None,
+    weights: dict[int, float] | None = None,
+) -> list[int]:
+    def draw(pool: list[int], k: int) -> list[int]:
+        if weights is None:
+            return rng.sample(pool, k)
+        # Efraimidis–Spirakis: key = u^(1/w); `pool` is in sorted-id order so a seed is reproducible
+        return heapq.nlargest(k, pool, key=lambda g: rng.random() ** (1 / weights.get(g, 1.0)))
+
     if want <= 0 or not ids:
         return []
     if seen is None:
-        return rng.sample(ids, want)
+        return draw(list(ids), want)
     fresh = [gid for gid in ids if gid not in seen]
     if len(fresh) >= want:
-        return rng.sample(fresh, want)
-    picked = rng.sample(fresh, len(fresh))
+        return draw(fresh, want)
+    picked = draw(fresh, len(fresh))
     picked_set = set(picked)
     remainder = [gid for gid in ids if gid not in picked_set]
-    picked.extend(rng.sample(remainder, want - len(picked)))
+    picked.extend(draw(remainder, want - len(picked)))
     return picked
 
 
@@ -1373,7 +1436,8 @@ def discover(
             continue
         want = max(0, min(per, len(ids)))
         rng = random.Random(f"{seed}:{t.key}")
-        picked = _sample_shelf_ids(ids, want, rng, seen)
+        weighted = t.any_topics or t.rule == "random"
+        picked = _sample_shelf_ids(ids, want, rng, seen, _discover_quality(db)[1] if weighted else None)
         if seen is not None:
             seen.update(picked)
         shelves.append((t, len(ids), picked))
