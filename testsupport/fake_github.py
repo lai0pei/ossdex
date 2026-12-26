@@ -24,6 +24,7 @@ def make_repo(i: int, *, stars: int, created: str = "2020-01-01", license: str |
 
 def node(r: dict, *, light: bool = False) -> dict:
     lic = r["license"]
+    parent = r.get("parent")
     base = {
         "databaseId": r["id"], "id": f"R_{r['id']}", "nameWithOwner": r["name"],
         "url": f"https://github.com/{r['name']}",
@@ -32,6 +33,7 @@ def node(r: dict, *, light: bool = False) -> dict:
         "pushedAt": r["pushed"],
         "isArchived": r["archived"], "isFork": r["fork"], "isMirror": r["mirror"],
         "isTemplate": r["template"],
+        "parent": {"databaseId": parent["id"], "nameWithOwner": parent["name"]} if parent else None,
     }
     if light:
         return base
@@ -50,7 +52,11 @@ def node(r: dict, *, light: bool = False) -> dict:
 
 
 def _matches(r: dict, q: str) -> bool:
-    for tok in q.split():
+    tokens = q.split()
+    # Real GitHub repository search excludes forks unless fork:true or fork:only is present.
+    if r["fork"] and not any(t in ("fork:true", "fork:only") for t in tokens):
+        return False
+    for tok in tokens:
         if tok.startswith("stars:"):
             v = tok[6:]
             if v.startswith(">="):
@@ -74,6 +80,11 @@ def _matches(r: dict, q: str) -> bool:
         elif tok.startswith("-topic:"):
             if tok[7:] in r["topics"]:
                 return False
+        elif tok == "fork:only":
+            if not r["fork"]:
+                return False
+        elif tok == "fork:true":
+            continue
         elif tok in ("fork:false", "archived:false", "mirror:false", "template:false"):
             if r[tok.split(":")[0]]:
                 return False

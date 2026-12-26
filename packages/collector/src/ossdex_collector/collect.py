@@ -57,7 +57,7 @@ class DiscoverReport:
 
 
 def base_query(exclude_topics: tuple[str, ...]) -> str:
-    parts = ["fork:false", "archived:false", "mirror:false", "template:false", "is:public"]
+    parts = ["fork:true", "archived:false", "mirror:false", "template:false", "is:public"]
     parts += [f"-topic:{t}" for t in exclude_topics]
     return " ".join(parts)
 
@@ -135,6 +135,8 @@ def needs_full_search(conn: sqlite3.Connection, settings: Settings,
         return True
     want_lic = "1" if settings.require_license else "0"
     if get_meta(conn, "require_license") != want_lic:
+        return True
+    if get_meta(conn, "include_forks") != "1":
         return True
     if state and state.get("exclude") != list(settings.exclude_topics):
         return True
@@ -256,6 +258,7 @@ def discover(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
     started = datetime.fromisoformat(state["started"]) if state else None
     resume = bool(state and not state.get("finished") and state["min_stars"] == min_stars
                   and state["exclude"] == list(exclude) and state.get("planned")
+                  and state.get("include_forks") is True
                   and datetime.now(UTC) - started < PLAN_MAX_AGE)
     if resume:
         report.resumed = True
@@ -263,7 +266,7 @@ def discover(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
     else:
         started_at = now_iso()
         state = {"min_stars": min_stars, "exclude": list(exclude), "started": started_at,
-                 "planned": False, "finished": False}
+                 "include_forks": True, "planned": False, "finished": False}
         set_meta(conn, "discover_run", json.dumps(state))
         conn.execute("DELETE FROM slices")
         conn.commit()
@@ -288,6 +291,7 @@ def discover(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *,
     apply_threshold(conn, min_stars)
     set_meta(conn, "require_license", "1" if settings.require_license else "0")
     if report.failed_slices == 0:
+        set_meta(conn, "include_forks", "1")
         state["finished"] = True
         set_meta(conn, "discover_run", json.dumps(state))
         set_meta(conn, "full_search_at", now_iso())

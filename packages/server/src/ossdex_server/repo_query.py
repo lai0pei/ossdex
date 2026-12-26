@@ -768,10 +768,63 @@ def facet_values(
     return items[:limit]
 
 
-def repo_detail(db: ReadDb, full_name: str) -> dict | None:
+TRACKED_FORKS_LIMIT = 50
+
+
+def _fork_relations(db: ReadDb, ghr_id: int, parent_id: int | None, parent_name: str | None) -> tuple[dict | None, list[dict], int]:
+    """Direct parent (DB record if visible, else GitHub fallback) and visible direct child forks."""
+    parent: dict | None = None
+    if parent_id != ghr_id:
+        if parent_id is not None:
+            prow = db.one(
+                f"SELECT full_name, url, stars FROM repos r WHERE ghr_id = ? AND {VISIBLE}",
+                (parent_id,),
+            )
+            if prow is not None:
+                parent = {
+                    "full_name": prow["full_name"],
+                    "url": prow["url"] or f"https://github.com/{prow['full_name']}",
+                    "stars": prow["stars"],
+                    "indexed": True,
+                }
+        if parent is None and parent_name:
+            parent = {
+                "full_name": parent_name,
+                "url": f"https://github.com/{parent_name}",
+                "stars": None,
+                "indexed": False,
+            }
+
+    children = db.query(
+        "SELECT r.ghr_id, r.full_name, r.description, r.language, r.stars "
+        f"FROM repos r WHERE r.parent_ghr_id = ? AND r.ghr_id != ? AND {VISIBLE} "
+        "ORDER BY r.stars DESC, r.ghr_id LIMIT ?",
+        (ghr_id, ghr_id, TRACKED_FORKS_LIMIT + 1),
+    )
+    if len(children) > TRACKED_FORKS_LIMIT:
+        total = db.scalar(
+            f"SELECT COUNT(*) FROM repos r WHERE r.parent_ghr_id = ? AND r.ghr_id != ? AND {VISIBLE}",
+            (ghr_id, ghr_id),
+        ) or len(children)
+        children = children[:TRACKED_FORKS_LIMIT]
+    else:
+        total = len(children)
+    tracked = [{
+        "ghr_id": c["ghr_id"],
+        "full_name": c["full_name"],
+        "description": c["description"],
+        "language": c["language"],
+        "stars": c["stars"],
+    } for c in children]
+    return parent, tracked, total
+
+
+def repo_detail(db: ReadDb, full_name: str, *, include_forks: bool = True) -> dict | None:
     cols, cparams = _select_cols(db.latest_day())
+    with_parent = include_forks and db.has_parent
+    parent_cols = ", r.parent_ghr_id, r.parent_full_name" if with_parent else ""
     row = db.one(
-        f"SELECT {cols}, r.readme FROM repos r "
+        f"SELECT {cols}, r.is_fork{parent_cols}, r.readme FROM repos r "
         f"WHERE lower(r.full_name) = lower(?) AND {VISIBLE}", cparams + [full_name],
     )
     if row is None:
@@ -792,8 +845,16 @@ def repo_detail(db: ReadDb, full_name: str) -> dict | None:
                    "url": f"https://arxiv.org/abs/{r['arxiv_id']}"} for r in db.query(
             "SELECT rp.arxiv_id, p.title FROM repo_papers rp LEFT JOIN papers p "
             "ON p.arxiv_id = rp.arxiv_id WHERE rp.ghr_id = ? ORDER BY rp.arxiv_id", (row["ghr_id"],))]
+    parent, tracked_forks, tracked_forks_total = (
+        _fork_relations(db, row["ghr_id"], row["parent_ghr_id"], row["parent_full_name"])
+        if with_parent else (None, [], 0)
+    )
     return {
         **dto,
+        "is_fork": bool(row["is_fork"]),
+        "parent": parent,
+        "tracked_forks": tracked_forks,
+        "tracked_forks_total": tracked_forks_total,
         "lists": lists, "papers": papers,
         "money": money_for(db, [row["ghr_id"]]).get(row["ghr_id"]),
         "homepage": row["homepage"], "open_issues": row["open_issues"], "readme": row["readme"],

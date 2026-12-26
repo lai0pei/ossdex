@@ -88,7 +88,7 @@ def _search_new(gh: GitHub, conn: sqlite3.Connection, settings: Settings, report
     """Brand-new repos for one window via the official search API; qualifying ones that reach
     the star threshold are indexed, the rest come back as plain rows."""
     days, floor = WINDOWS[since]
-    q = f"created:>={(today - timedelta(days=days)).isoformat()} stars:>={floor}"
+    q = f"created:>={(today - timedelta(days=days)).isoformat()} stars:>={floor} fork:true"
     try:
         nodes, _, _ = gh.search_page(q)
     except GithubError as e:

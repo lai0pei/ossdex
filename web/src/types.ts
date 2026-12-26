@@ -74,7 +74,26 @@ export interface RepoTypeInfo {
   evidence: string[];
 }
 
+export interface ParentRepo {
+  full_name: string;
+  url: string;
+  stars: number | null;
+  indexed: boolean;
+}
+
+export interface TrackedFork {
+  ghr_id: number;
+  full_name: string;
+  description: string | null;
+  language: string | null;
+  stars: number | null;
+}
+
 export interface RepoDetail extends Repo {
+  is_fork?: boolean;
+  parent?: ParentRepo | null;
+  tracked_forks?: TrackedFork[];
+  tracked_forks_total?: number;
   homepage: string | null;
   open_issues: number | null;
   readme_excerpt: string | null; // first ~1,500 characters; the full README is on GitHub

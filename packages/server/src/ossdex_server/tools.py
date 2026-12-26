@@ -277,7 +277,7 @@ class Toolbox:
 
 
     def _get_repo(self, a: GetRepoArgs) -> dict:
-        d = rq.repo_detail(self.db, a.full_name)
+        d = rq.repo_detail(self.db, a.full_name, include_forks=False)
         if d is None:
             return {"error": f"{a.full_name} is not in the database. Check the spelling as "
                              "owner/repo, or call search_repos with the name.",
@@ -314,7 +314,7 @@ class Toolbox:
         rows, missing = [], []
         now = datetime.now(UTC)
         for name in dict.fromkeys(a.full_names):
-            d = rq.repo_detail(self.db, name)
+            d = rq.repo_detail(self.db, name, include_forks=False)
             if d is None:
                 missing.append(name)
                 continue

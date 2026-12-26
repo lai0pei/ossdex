@@ -68,26 +68,31 @@ def test_search_results_stored_unindexed_below_threshold(tmp_path, monkeypatch):
     viral["name"] = "new/viral"
     big = make_repo(11, stars=1500, created=_ago(0))
     big["name"] = "new/big"
-    fork = make_repo(12, stars=400, created=_ago(0), fork=True)
+    archived = make_repo(12, stars=400, created=_ago(0), archived=True)
+    archived["name"] = "new/archived"
+    fork = make_repo(14, stars=1200, created=_ago(0), fork=True, parent={"id": 11, "name": "new/big"})
     fork["name"] = "new/forked"
     old = make_repo(13, stars=9000, created="2020-01-01")  # not new: never found by search
-    _fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [viral, big, fork, old])
+    _fake, mock, conn, gh, settings = _setup(tmp_path, monkeypatch, [viral, big, archived, fork, old])
     try:
         rep = collect_trending(gh, conn, settings)
         rows = conn.execute("SELECT full_name, ghr_id, stars, stars_gained FROM trending_repos "
                             "WHERE since = 'daily' ORDER BY rank").fetchall()
         assert [(r["full_name"], r["ghr_id"], r["stars_gained"]) for r in rows] == [
-            ("new/big", 11, 1500), ("new/viral", 10, 300)]
-        # only the repo at or above min_stars was indexed; the viral one is a plain row
+            ("new/big", 11, 1500), ("new/forked", 14, 1200), ("new/viral", 10, 300)]
+        # qualifying repos at or above min_stars (including forks) are indexed; viral is a plain row
         assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 11 AND enrich_status = 'ok'").fetchone()
+        assert conn.execute(
+            "SELECT is_fork, parent_ghr_id, parent_full_name FROM repos WHERE ghr_id = 14"
+        ).fetchone()[:] == (1, 11, "new/big")
         assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 10").fetchone() is None
         assert conn.execute("SELECT 1 FROM repos WHERE ghr_id = 12").fetchone() is None
-        assert rep.repos_upserted >= 1 and rep.repos_unindexed >= 1
-        assert rep.repos_skipped.get("fork", 0) >= 1
+        assert rep.repos_upserted >= 2 and rep.repos_unindexed >= 1
+        assert rep.repos_skipped.get("archived", 0) >= 1
         # weekly (>=200 stars) and monthly (>=500) floors apply
         weekly = {r[0] for r in conn.execute("SELECT full_name FROM trending_repos WHERE since='weekly'")}
         monthly = {r[0] for r in conn.execute("SELECT full_name FROM trending_repos WHERE since='monthly'")}
-        assert weekly == {"new/big", "new/viral"} and monthly == {"new/big"}
+        assert weekly == {"new/big", "new/forked", "new/viral"} and monthly == {"new/big", "new/forked"}
         # a rerun replaces rows instead of duplicating them
         before = conn.execute("SELECT COUNT(*) FROM trending_repos").fetchone()[0]
         collect_trending(gh, conn, settings)

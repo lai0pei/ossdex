@@ -60,6 +60,7 @@ REPO_FIELDS = """
   licenseInfo { spdxId key }
   stargazerCount forkCount openIssues: issues(states: OPEN) { totalCount }
   pushedAt createdAt isArchived isFork isMirror isTemplate
+  parent { databaseId nameWithOwner }
   fundingLinks { platform url }
 """
 
@@ -68,6 +69,7 @@ LIGHT_FIELDS = """
   licenseInfo { spdxId key }
   stargazerCount forkCount
   pushedAt isArchived isFork isMirror isTemplate
+  parent { databaseId nameWithOwner }
 """
 
 RATE = "rateLimit { cost remaining resetAt }"

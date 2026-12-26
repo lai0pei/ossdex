@@ -342,6 +342,48 @@ export default function RepoDrawer({
       {r && (
         <div className="modal-body">
           <div className="modal-overview">
+            {r.parent ? (
+              <div className="fork-parent-line">
+                {r.parent.indexed && onOpenRepo ? (
+                  <button
+                    type="button"
+                    className="fork-parent-link"
+                    onClick={() => onOpenRepo(r.parent!.full_name)}
+                    title={`Open ${r.parent.full_name}`}
+                  >
+                    <IconFork size={13} />
+                    <span>
+                      Forked from <strong>{r.parent.full_name}</strong>
+                    </span>
+                    {r.parent.stars != null && (
+                      <span className="fork-parent-meta">★ {fmtStars(r.parent.stars)}</span>
+                    )}
+                  </button>
+                ) : (
+                  <a
+                    className="fork-parent-link"
+                    href={r.parent.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Not indexed in local database — open on GitHub"
+                  >
+                    <IconFork size={13} />
+                    <span>
+                      Forked from <strong>{r.parent.full_name}</strong>
+                    </span>
+                    <IconExternal size={11} />
+                  </a>
+                )}
+              </div>
+            ) : r.is_fork ? (
+              <div className="fork-parent-line">
+                <span className="fork-badge-muted">
+                  <IconFork size={13} />
+                  <span>Fork</span>
+                </span>
+              </div>
+            ) : null}
+
             {r.description && <p className="drawer-desc">{r.description}</p>}
 
             {(() => {
@@ -853,6 +895,43 @@ export default function RepoDrawer({
                   </div>
                 </div>
                 <TrendChart points={r.history} metric={chartMetric} />
+              </section>
+            )}
+
+            {(r.tracked_forks?.length ?? 0) > 0 && (
+              <section className="similar-strip-box">
+                <div className="fork-section-head">
+                  <h3 className="section-title">
+                    <IconFork size={13} />
+                    <span>
+                      Tracked Forks ({r.tracked_forks_total ?? r.tracked_forks!.length})
+                    </span>
+                  </h3>
+                  <span className="fork-section-note">
+                    {(r.tracked_forks_total ?? r.tracked_forks!.length) > r.tracked_forks!.length
+                      ? `Top ${r.tracked_forks!.length} of ${r.tracked_forks_total} · by stars`
+                      : "Direct forks in DB · by stars"}
+                  </span>
+                </div>
+                <div className="similar-strip">
+                  {r.tracked_forks!.map((f) => (
+                    <div key={f.ghr_id} className="similar-card-item">
+                      <button
+                        type="button"
+                        className="similar-card"
+                        title={f.description ?? f.full_name}
+                        onClick={() => (onOpenRepo ? onOpenRepo(f.full_name) : undefined)}
+                      >
+                        <div className="similar-name">{f.full_name}</div>
+                        {f.description && <div className="fork-card-desc">{f.description}</div>}
+                        <div className="similar-meta">
+                          {f.language && <span>{f.language}</span>}
+                          <span>★ {fmtStars(f.stars)}</span>
+                        </div>
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </section>
             )}
 

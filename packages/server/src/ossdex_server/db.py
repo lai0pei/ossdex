@@ -214,6 +214,14 @@ class ReadDb:
     def has_trending(self) -> bool:  # trending_repos snapshots
         return self._has("trending_repos")
 
+    @property
+    def has_parent(self) -> bool:  # parent_ghr_id / parent_full_name columns on repos
+        return self.memo(
+            "has_parent",
+            lambda: {"parent_ghr_id", "parent_full_name"}
+            <= {r[1] for r in self.query("PRAGMA table_info(repos)")},
+        )
+
     def memo(self, key, build):
         """`build()`'s result, remembered until the database changes. Concurrent cold callers may
         each build; a result computed under an older version is never stored."""

@@ -1,8 +1,8 @@
 """The writable side of ossdex.db: schema, upserts and the visibility rules.
 
 `enrich_status` decides what the web side shows: `ok` is visible; `gone` (deleted on GitHub),
-`filtered` (no longer qualifies: fork, archived, unlicensed...) and `below` (under the current star
-threshold) are hidden. Nothing is deleted until `ossdex prune`.
+`filtered` (no longer qualifies: archived, mirror, template, unlicensed...) and `below` (under the
+current star threshold) are hidden. Nothing is deleted until `ossdex prune`.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ CREATE TABLE repos (
   url TEXT,
   language TEXT, description TEXT, topics TEXT,
   homepage TEXT, license TEXT, archived INTEGER, is_fork INTEGER,
+  parent_ghr_id INTEGER, parent_full_name TEXT,
   stars INTEGER, forks INTEGER, open_issues INTEGER, stars_at TEXT,
   created_at TEXT, pushed_at TEXT,
   readme TEXT, readme_sha TEXT, readme_at TEXT,
@@ -39,6 +40,7 @@ CREATE INDEX IF NOT EXISTS repos_language ON repos(lower(language));
 CREATE INDEX IF NOT EXISTS repos_pushed ON repos(pushed_at);
 CREATE INDEX IF NOT EXISTS repos_created ON repos(created_at);
 CREATE INDEX IF NOT EXISTS repos_forks ON repos(forks);
+CREATE INDEX IF NOT EXISTS repos_parent ON repos(parent_ghr_id, stars DESC, ghr_id, enrich_status);
 
 CREATE TABLE repo_stats (
   ghr_id INTEGER NOT NULL REFERENCES repos, day TEXT NOT NULL,
@@ -426,11 +428,18 @@ def connect(path: Path | str) -> sqlite3.Connection:
     elif version != SCHEMA_VERSION:
         conn.close()
         raise RuntimeError(f"{path} has schema version {version}, expected {SCHEMA_VERSION}")
+    # Additive columns for older databases (no schema-version bump).
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(repos)")}
+    if "parent_ghr_id" not in cols:
+        conn.execute("ALTER TABLE repos ADD COLUMN parent_ghr_id INTEGER")
+    if "parent_full_name" not in cols:
+        conn.execute("ALTER TABLE repos ADD COLUMN parent_full_name TEXT")
     # Ensure helpful secondary indexes exist
     conn.execute("CREATE INDEX IF NOT EXISTS repos_language ON repos(lower(language))")
     conn.execute("CREATE INDEX IF NOT EXISTS repos_pushed ON repos(pushed_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS repos_created ON repos(created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS repos_forks ON repos(forks)")
+    conn.execute("CREATE INDEX IF NOT EXISTS repos_parent ON repos(parent_ghr_id, stars DESC, ghr_id, enrich_status)")
     conn.executescript(ENRICH_SCHEMA)
     conn.commit()
     cleanup_trending(conn)
@@ -455,8 +464,6 @@ def touch_sync(conn: sqlite3.Connection) -> None:
 def reject_reason(node: dict, exclude_topics: tuple[str, ...] = (), *,
                   require_license: bool = True) -> str | None:
     """Why a GitHub repo node is not a repo we keep, or None if it qualifies."""
-    if node.get("isFork"):
-        return "fork"
     if node.get("isArchived"):
         return "archived"
     if node.get("isMirror"):
@@ -584,19 +591,23 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
     _free_name_clash(conn, name, ghr_id)
     existed = conn.execute("SELECT 1 FROM repos WHERE ghr_id = ?", (ghr_id,)).fetchone() is not None
     lic = node.get("licenseInfo") or {}
+    parent = node.get("parent") or {}
     stars = node.get("stargazerCount")
     conn.execute(
         """INSERT INTO repos (ghr_id, node_id, full_name, url, language, description, topics,
-             homepage, license, archived, is_fork, stars, forks, open_issues, stars_at,
+             homepage, license, archived, is_fork, parent_ghr_id, parent_full_name,
+             stars, forks, open_issues, stars_at,
              created_at, pushed_at, first_seen, last_seen, enriched_at, enrich_status)
            VALUES (:id, :node, :name, :url, :lang, :desc, :topics, :home, :lic, :arch, :fork,
-             :stars, :forks, :issues, :now, :created, :pushed, :now, :now, :now, 'ok')
+             :parent_id, :parent_name, :stars, :forks, :issues, :now, :created, :pushed,
+             :now, :now, :now, 'ok')
            ON CONFLICT(ghr_id) DO UPDATE SET
              node_id = excluded.node_id, full_name = excluded.full_name, url = excluded.url,
              language = excluded.language, description = excluded.description,
              topics = excluded.topics, homepage = excluded.homepage, license = excluded.license,
-             archived = excluded.archived, is_fork = excluded.is_fork, stars = excluded.stars,
-             forks = excluded.forks, open_issues = excluded.open_issues,
+             archived = excluded.archived, is_fork = excluded.is_fork,
+             parent_ghr_id = excluded.parent_ghr_id, parent_full_name = excluded.parent_full_name,
+             stars = excluded.stars, forks = excluded.forks, open_issues = excluded.open_issues,
              stars_at = excluded.stars_at, created_at = excluded.created_at,
              pushed_at = excluded.pushed_at, last_seen = excluded.last_seen,
              enriched_at = excluded.enriched_at, enrich_status = 'ok'""",
@@ -606,6 +617,7 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
          "desc": node.get("description"), "topics": json.dumps(node_topics(node)),
          "home": node.get("homepageUrl") or None, "lic": lic.get("spdxId") or lic.get("key"),
          "arch": int(bool(node.get("isArchived"))), "fork": int(bool(node.get("isFork"))),
+         "parent_id": parent.get("databaseId"), "parent_name": parent.get("nameWithOwner"),
          "stars": stars, "forks": node.get("forkCount"),
          "issues": (node.get("openIssues") or {}).get("totalCount"), "now": now,
          "created": node.get("createdAt"), "pushed": node.get("pushedAt")})
@@ -620,17 +632,20 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
 
 def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> None:
     """Light daily update from a `NODES_LIGHT` node: updates stars, forks, push time, rename and
-    license/status fields plus today's star snapshot. Preserves `enrich_status` (so `below` repos
-    wait for `apply_threshold`) and never touches topics, open_issues, description, language,
+    license/status/parent fields plus today's star snapshot. Preserves `enrich_status` (so `below`
+    repos wait for `apply_threshold`) and never touches topics, open_issues, description, language,
     homepage or repo_money."""
     ghr_id, name = node["databaseId"], node["nameWithOwner"]
     _free_name_clash(conn, name, ghr_id)
     lic = node.get("licenseInfo") or {}
+    parent = node.get("parent") or {}
     stars = node.get("stargazerCount")
     conn.execute(
         """UPDATE repos SET
              full_name = :name, url = :url, license = :lic,
-             archived = :arch, is_fork = :fork, stars = :stars, forks = :forks,
+             archived = :arch, is_fork = :fork,
+             parent_ghr_id = :parent_id, parent_full_name = :parent_name,
+             stars = :stars, forks = :forks,
              stars_at = :now, pushed_at = :pushed, last_seen = :now, enriched_at = :now
            WHERE ghr_id = :id""",
         {
@@ -640,6 +655,8 @@ def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> N
             "lic": lic.get("spdxId") or lic.get("key"),
             "arch": int(bool(node.get("isArchived"))),
             "fork": int(bool(node.get("isFork"))),
+            "parent_id": parent.get("databaseId"),
+            "parent_name": parent.get("nameWithOwner"),
             "stars": stars,
             "forks": node.get("forkCount"),
             "now": now,

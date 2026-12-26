@@ -1098,3 +1098,108 @@ def test_build_wait_is_limited_by_the_remaining_request_budget(db):
     with pytest.raises(rq.QueryTimeout), db.budget(0.2), rq._one_build(lock, db):
         pass
     assert time.monotonic() - start < 2
+
+
+def test_repo_detail_parent_and_tracked_forks(db_path):
+    with sqlite3.connect(db_path) as c:
+        # Visible child fork of repo 1 (acme/golang-api)
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 1, parent_full_name = 'old/name' "
+            "WHERE ghr_id = 2"
+        )
+        # Second visible child fork of repo 1 with fewer stars
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 1, parent_full_name = 'acme/golang-api' "
+            "WHERE ghr_id = 3"
+        )
+        # Hidden child fork of repo 1 must not appear in tracked_forks
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 1, parent_full_name = 'acme/golang-api' "
+            "WHERE ghr_id = 8"
+        )
+        # Fork whose parent is hidden/absent in DB falls back to GitHub link
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 7, parent_full_name = 'gone/deleted' "
+            "WHERE ghr_id = 4"
+        )
+        # Self-referencing parent is ignored
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 9, parent_full_name = 'foo/vector-search' "
+            "WHERE ghr_id = 9"
+        )
+
+    d = ReadDb(db_path)
+    try:
+        parent = rq.repo_detail(d, "acme/golang-api")
+        assert parent["parent"] is None
+        assert parent["tracked_forks_total"] == 2
+        assert [f["full_name"] for f in parent["tracked_forks"]] == [
+            "acme/langchain-agent", "acme/rag-kit"
+        ]
+
+        child = rq.repo_detail(d, "acme/langchain-agent")
+        assert child["is_fork"] is True
+        assert child["parent"]["indexed"] is True
+        assert child["parent"]["full_name"] == "acme/golang-api"
+        assert child["parent"]["stars"] == 5000
+
+        orphan = rq.repo_detail(d, "acme/rust-db")
+        assert orphan["parent"] == {
+            "full_name": "gone/deleted",
+            "url": "https://github.com/gone/deleted",
+            "stars": None,
+            "indexed": False,
+        }
+
+        self_ref = rq.repo_detail(d, "foo/vector-search")
+        assert self_ref["parent"] is None
+        assert self_ref["tracked_forks"] == []
+    finally:
+        d.close()
+
+
+def test_repo_detail_caps_tracked_forks_at_limit(db_path):
+    with sqlite3.connect(db_path) as c:
+        for i in range(100, 152):
+            c.execute(
+                "INSERT INTO repos(ghr_id, full_name, url, stars, forks, is_fork, "
+                "parent_ghr_id, parent_full_name, enrich_status) "
+                "VALUES (?, ?, ?, ?, 10, 1, 1, 'acme/golang-api', 'ok')",
+                (i, f"forks/f-{i}", f"https://github.com/forks/f-{i}", 1000 + i),
+            )
+    d = ReadDb(db_path)
+    try:
+        parent = rq.repo_detail(d, "acme/golang-api")
+        assert parent["tracked_forks_total"] == 52
+        assert len(parent["tracked_forks"]) == 50
+        assert parent["tracked_forks"][0]["full_name"] == "forks/f-151"
+        assert parent["tracked_forks"][-1]["full_name"] == "forks/f-102"
+    finally:
+        d.close()
+
+
+def test_repo_detail_handles_unmigrated_db_without_parent_columns(tmp_path):
+    import sqlite3
+
+    from ossdex_core.store import SCHEMA
+
+    p = tmp_path / "legacy.db"
+    old_schema = SCHEMA.replace("  parent_ghr_id INTEGER, parent_full_name TEXT,\n", "").replace(
+        "CREATE INDEX IF NOT EXISTS repos_parent ON repos(parent_ghr_id, stars DESC, ghr_id, enrich_status);\n", ""
+    )
+    with sqlite3.connect(p) as c:
+        c.executescript(old_schema)
+        c.execute("PRAGMA user_version = 1")
+        c.execute(
+            "INSERT INTO repos(ghr_id, full_name, url, stars, forks, is_fork, enrich_status) "
+            "VALUES (1, 'a/b', 'https://github.com/a/b', 1000, 10, 1, 'ok')"
+        )
+    d = ReadDb(p)
+    try:
+        detail = rq.repo_detail(d, "a/b")
+        assert detail["is_fork"] is True
+        assert detail["parent"] is None
+        assert detail["tracked_forks"] == []
+        assert detail["tracked_forks_total"] == 0
+    finally:
+        d.close()

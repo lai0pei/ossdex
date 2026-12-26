@@ -499,3 +499,23 @@ def test_small_model_mistakes_work_through_the_mcp_layer(tb):
     assert "\n" not in text  # compact JSON
     props = {t.name: t for t in asyncio.run(mcp.list_tools())}["search_repos"].inputSchema["properties"]
     assert props["limit"]["maximum"] == 25
+
+
+def test_api_repo_detail_exposes_parent_and_tracked_forks(client, db_path):
+    import sqlite3
+
+    with sqlite3.connect(db_path) as c:
+        c.execute(
+            "UPDATE repos SET is_fork = 1, parent_ghr_id = 1, parent_full_name = 'acme/golang-api' "
+            "WHERE ghr_id = 2"
+        )
+    parent = client.get("/api/repos/acme/golang-api").json()
+    assert parent["is_fork"] is False
+    assert parent["parent"] is None
+    assert parent["tracked_forks_total"] == 1
+    assert [f["full_name"] for f in parent["tracked_forks"]] == ["acme/langchain-agent"]
+
+    child = client.get("/api/repos/acme/langchain-agent").json()
+    assert child["is_fork"] is True
+    assert child["parent"]["indexed"] is True
+    assert child["parent"]["full_name"] == "acme/golang-api"

@@ -20,6 +20,7 @@ from ossdex_core.store import (
     apply_threshold,
     connect,
     get_meta,
+    now_iso,
     prune,
     reject_reason,
     set_meta,
@@ -67,7 +68,7 @@ def world(tmp_path):
     repos += [make_repo(20, stars=2000, license=None),            # unlicensed: read, then dropped
               make_repo(21, stars=999),                           # below the threshold
               make_repo(22, stars=3000, topics=("awesome",)),     # excluded topic
-              make_repo(23, stars=3500, fork=True)]               # fork
+              make_repo(23, stars=3500, archived=True)]           # archived
     w = start(repos, tmp_path)
     yield w
     w.mock.stop()
@@ -259,7 +260,7 @@ def test_refresh_marks_gone_filtered_and_below(world):
     world.conn.commit()
     del world.fake.by_id[1]  # repo 1 was deleted on GitHub
     world.fake.repos[:] = [r for r in world.fake.repos if r["id"] != 1]
-    world.fake.by_id[2]["fork"] = True  # repo 2 became a fork: search no longer returns it
+    world.fake.by_id[2]["archived"] = True  # repo 2 became archived: search no longer returns it
     world.fake.by_id[5]["license"] = None  # repo 5 lost its license: search still returns it
     world.fake.by_id[3]["stars"] = 400  # repo 3 fell under the threshold, still open source
     world.fake.by_id[4]["name"] = "renamed/repo4"  # repo 4 was renamed (and is still found)
@@ -354,7 +355,7 @@ def test_a_reused_name_frees_up_the_old_holder(world):
 def test_reject_reasons():
     ok = {"licenseInfo": {"spdxId": "MIT"}, "repositoryTopics": {"nodes": []}}
     assert reject_reason(ok) is None
-    assert reject_reason({**ok, "isFork": True}) == "fork"
+    assert reject_reason({**ok, "isFork": True}) is None
     assert reject_reason({**ok, "isArchived": True}) == "archived"
     assert reject_reason({**ok, "isMirror": True}) == "mirror"
     assert reject_reason({**ok, "isTemplate": True}) == "template"
@@ -644,6 +645,51 @@ def test_needs_full_search_triggers(world):
     set_meta(world.conn, "full_search_at", "2020-01-01T00:00:00Z")
     world.conn.commit()
     assert needs_full_search(world.conn, world.settings) is True
+
+    # Missing include_forks marker -> True (upgrade backfill)
+    set_meta(world.conn, "full_search_at", now_iso())
+    assert needs_full_search(world.conn, world.settings) is False
+    world.conn.execute("DELETE FROM meta WHERE key = 'include_forks'")
+    world.conn.commit()
+    assert needs_full_search(world.conn, world.settings) is True
+
+
+def test_discover_and_light_refresh_track_forks_and_parents(tmp_path):
+    parent = make_repo(1, stars=5000)
+    child_in_db = make_repo(
+        2, stars=2000, fork=True, parent={"id": 1, "name": parent["name"]}
+    )
+    child_orphan = make_repo(
+        3, stars=1500, fork=True, parent={"id": 999, "name": "missing/upstream"}
+    )
+    w = start([parent, child_in_db, child_orphan], tmp_path)
+    try:
+        rep = discover(w.gh, w.conn, w.settings)
+        assert rep.finished and rep.new == 3
+        assert get_meta(w.conn, "include_forks") == "1"
+        got = {
+            r["ghr_id"]: (r["is_fork"], r["parent_ghr_id"], r["parent_full_name"])
+            for r in w.conn.execute(
+                "SELECT ghr_id, is_fork, parent_ghr_id, parent_full_name FROM repos"
+            )
+        }
+        assert got[1] == (0, None, None)
+        assert got[2] == (1, 1, parent["name"])
+        assert got[3] == (1, 999, "missing/upstream")
+
+        # Light refresh picks up parent rename without wiping rich fields
+        w.fake.by_id[2]["parent"] = {"id": 1, "name": "renamed/parent"}
+        w.conn.execute("UPDATE repos SET last_seen = '2020-01-01T00:00:00Z'")
+        w.conn.commit()
+        refresh(w.gh, w.conn, w.settings, cutoff="2030-01-01T00:00:00Z", light=True)
+        row = w.conn.execute(
+            "SELECT parent_full_name, description FROM repos WHERE ghr_id = 2"
+        ).fetchone()
+        assert row["parent_full_name"] == "renamed/parent"
+        assert row["description"] == child_in_db["description"]
+    finally:
+        w.mock.stop()
+        w.conn.close()
 
 
 def test_parallel_workers_match_single_worker_output(tmp_path):

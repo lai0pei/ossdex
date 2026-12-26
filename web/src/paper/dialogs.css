@@ -314,6 +314,10 @@
 
 /* ---------- Similar ---------- */
 .repo-modal .similar-strip-box { background: transparent; }
+.repo-modal .fork-parent-link { border-radius: var(--paper-radius); }
+.repo-modal .fork-parent-link strong { font-family: var(--font-title); }
+.repo-modal .fork-parent-meta,
+.repo-modal .fork-section-note { font-family: var(--font-mono); }
 .repo-modal .similar-card,
 .repo-modal .similar-card-item {
   background: var(--panel);
