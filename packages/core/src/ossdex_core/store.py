@@ -122,15 +122,16 @@ CREATE TABLE IF NOT EXISTS repo_facts (
   created_at TEXT,
   pushed_at TEXT,
   has_readme INTEGER NOT NULL,
-  topics TEXT
+  topics TEXT,
+  language_raw TEXT
 );
 CREATE INDEX IF NOT EXISTS repo_facts_stars ON repo_facts(stars DESC, ghr_id);
 CREATE INDEX IF NOT EXISTS repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id);
 CREATE INDEX IF NOT EXISTS repo_facts_license_lower ON repo_facts(license_lower);
 CREATE INDEX IF NOT EXISTS repo_facts_license ON repo_facts(license);
-CREATE INDEX IF NOT EXISTS repo_facts_forks ON repo_facts(forks DESC, ghr_id);
-CREATE INDEX IF NOT EXISTS repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id);
-CREATE INDEX IF NOT EXISTS repo_facts_created ON repo_facts(created_at DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_forks ON repo_facts(forks DESC, stars DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_pushed ON repo_facts(pushed_at DESC, stars DESC, ghr_id);
+CREATE INDEX IF NOT EXISTS repo_facts_created ON repo_facts(created_at DESC, stars DESC, ghr_id);
 CREATE INDEX IF NOT EXISTS repo_facts_name ON repo_facts(full_name_lower);
 
 CREATE TABLE IF NOT EXISTS repo_topics (
@@ -221,19 +222,19 @@ def today_iso() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
-FACTS_TRACK = "1"  # bump when the facts SQL changes: forces one full rebuild
+FACTS_TRACK = "2"  # bump when the facts SQL changes: forces one full rebuild
 
 
 def _facts_columns_sql(target: str, where: str) -> str:
     return f"""
         INSERT INTO {target} (
           ghr_id, full_name, full_name_lower, description, stars, forks, language, license,
-          license_lower, created_at, pushed_at, has_readme, topics
+          license_lower, created_at, pushed_at, has_readme, topics, language_raw
         )
         SELECT
           ghr_id, full_name, lower(full_name), description, stars, forks, lower(language),
           license, lower(license), created_at, pushed_at,
-          CASE WHEN readme IS NOT NULL THEN 1 ELSE 0 END, topics
+          CASE WHEN readme IS NOT NULL THEN 1 ELSE 0 END, topics, language
         FROM repos
         WHERE {_VISIBLE_SQL}{where}"""
 
@@ -338,7 +339,8 @@ def _rebuild_full(conn: sqlite3.Connection) -> None:
           created_at TEXT,
           pushed_at TEXT,
           has_readme INTEGER NOT NULL,
-          topics TEXT
+          topics TEXT,
+          language_raw TEXT
         )
     """)
     conn.execute(_facts_columns_sql("repo_facts_new", ""))
@@ -370,9 +372,11 @@ def _rebuild_full(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX repo_facts_lang_stars ON repo_facts(language, stars DESC, ghr_id)")
     conn.execute("CREATE INDEX repo_facts_license_lower ON repo_facts(license_lower)")
     conn.execute("CREATE INDEX repo_facts_license ON repo_facts(license)")
-    conn.execute("CREATE INDEX repo_facts_forks ON repo_facts(forks DESC, ghr_id)")
-    conn.execute("CREATE INDEX repo_facts_pushed ON repo_facts(pushed_at DESC, ghr_id)")
-    conn.execute("CREATE INDEX repo_facts_created ON repo_facts(created_at DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_forks ON repo_facts(forks DESC, stars DESC, ghr_id)")
+    conn.execute("CREATE INDEX repo_facts_pushed ON repo_facts(pushed_at DESC, stars DESC, ghr_id)")
+    conn.execute(
+        "CREATE INDEX repo_facts_created ON repo_facts(created_at DESC, stars DESC, ghr_id)"
+    )
     conn.execute("CREATE INDEX repo_facts_name ON repo_facts(full_name_lower)")
 
     conn.execute("DROP TABLE IF EXISTS repo_topics")
@@ -560,13 +564,17 @@ def _note_run_day(conn: sqlite3.Connection, day: str) -> None:
 
 
 def record_snapshot(conn: sqlite3.Connection, ghr_id: int, day: str, stars: int | None,
-                    forks: int | None) -> bool:
+                    forks: int | None, *, snap_state: set[str] | None = None) -> bool:
     """Sparse star snapshots. Write `(ghr_id, day, stars, forks)` only when the repo has no row,
     its latest row has other stars or forks, or its latest row is `STATS_CHECKPOINT_DAYS` or more
     days old (a checkpoint). Readers take, for any target day, the latest row with day <= target."""
     if stars is None:
         return False
-    _note_run_day(conn, day)
+    day_key = f"day:{day}"
+    if snap_state is None or day_key not in snap_state:
+        _note_run_day(conn, day)
+        if snap_state is not None:
+            snap_state.add(day_key)
     last = conn.execute("SELECT day, stars, forks FROM repo_stats WHERE ghr_id = ? "
                         "ORDER BY day DESC LIMIT 1", (ghr_id,)).fetchone()
     if last is not None and last[1] == stars and last[2] == forks:
@@ -577,14 +585,20 @@ def record_snapshot(conn: sqlite3.Connection, ghr_id: int, day: str, stars: int 
         if age < STATS_CHECKPOINT_DAYS:
             # The first skipped day makes the table sparse; tell the server (it forward-fills
             # sparklines and history only when this marker is present).
-            conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('repo_stats_sparse', '1')")
+            if snap_state is None or "sparse" not in snap_state:
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta(key, value) VALUES ('repo_stats_sparse', '1')"
+                )
+                if snap_state is not None:
+                    snap_state.add("sparse")
             return False
     conn.execute("INSERT OR REPLACE INTO repo_stats(ghr_id, day, stars, forks) VALUES (?,?,?,?)",
                  (ghr_id, day, stars, forks))
     return True
 
 
-def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> bool:
+def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str,
+                snap_state: set[str] | None = None) -> bool:
     """Insert or update one repo from a GraphQL node and record today's star snapshot.
     Returns True when the repo is new. README columns are never touched here."""
     ghr_id, name = node["databaseId"], node["nameWithOwner"]
@@ -626,11 +640,12 @@ def upsert_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> 
         conn.execute("INSERT INTO repo_money(ghr_id, funding) VALUES (?, ?) "
                      "ON CONFLICT(ghr_id) DO UPDATE SET funding = excluded.funding",
                      (ghr_id, json.dumps(links)))
-    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"))
+    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"), snap_state=snap_state)
     return not existed
 
 
-def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> None:
+def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str,
+               snap_state: set[str] | None = None) -> None:
     """Light daily update from a `NODES_LIGHT` node: updates stars, forks, push time, rename and
     license/status/parent fields plus today's star snapshot. Preserves `enrich_status` (so `below`
     repos wait for `apply_threshold`) and never touches topics, open_issues, description, language,
@@ -663,7 +678,7 @@ def touch_repo(conn: sqlite3.Connection, node: dict, *, now: str, day: str) -> N
             "pushed": node.get("pushedAt"),
         },
     )
-    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"))
+    record_snapshot(conn, ghr_id, day, stars, node.get("forkCount"), snap_state=snap_state)
 
 
 def mark(conn: sqlite3.Connection, ghr_id: int, status: str, now: str) -> None:

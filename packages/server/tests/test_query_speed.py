@@ -322,3 +322,97 @@ def test_failed_warmup_is_retried(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert len(calls) > 1
+
+
+def test_perf_query_plans_and_explore_skips_repos_scan(tmp_path, monkeypatch):
+    path = _build_rich_db(tmp_path / "plans.db")
+    conn = connect(path)
+    finish(conn)
+    conn.close()
+
+    db = ReadDb(path)
+    try:
+        assert db.has_facts_lang_raw is True
+
+        # _build_explore should derive language spellings from repo_facts.language_raw without
+        # scanning the wide `repos` table for languages.
+        sqls: list[str] = []
+        real_query = db.query
+        monkeypatch.setattr(
+            db, "query", lambda sql, params=(): (sqls.append(sql), real_query(sql, params))[1]
+        )
+        res = rq.explore_languages(db)
+        assert res["total_languages"] == 3
+        assert not any("SELECT language, COUNT(*) FROM repos" in s for s in sqls)
+        monkeypatch.undo()
+
+        # Secondary sort indexes on repo_facts must be covering and need no temp B-tree.
+        for sort in ("stars", "forks", "pushed", "created"):
+            order, _ = rq._order_by(sort, None)
+            plan = " | ".join(
+                r[3]
+                for r in db.query(
+                    "EXPLAIN QUERY PLAN SELECT r.ghr_id FROM repo_facts r "
+                    f"ORDER BY {order} LIMIT 10"
+                )
+            )
+            assert "COVERING INDEX" in plan, (sort, plan)
+            assert "TEMP B-TREE" not in plan, (sort, plan)
+
+        # Sparkline query ordered by (ghr_id, day) matches repo_stats PK order with no temp B-tree.
+        spark_plan = " | ".join(
+            r[3]
+            for r in db.query(
+                "EXPLAIN QUERY PLAN SELECT ghr_id, day, stars FROM repo_stats "
+                "WHERE ghr_id IN (1, 2) AND stars IS NOT NULL ORDER BY ghr_id, day ASC"
+            )
+        )
+        assert "TEMP B-TREE" not in spark_plan, spark_plan
+
+        # Exact-name pin query uses the covering repo_facts_name index.
+        pin_plan = " | ".join(
+            r[3]
+            for r in db.query(
+                "EXPLAIN QUERY PLAN SELECT r.ghr_id FROM repo_facts r "
+                "WHERE r.full_name_lower = ? OR r.full_name_lower LIKE ? ESCAPE '\\'",
+                ("react", "%/react"),
+            )
+        )
+        assert "COVERING INDEX repo_facts_name" in pin_plan, pin_plan
+    finally:
+        db.close()
+
+
+def test_readme_match_bounded_bm25_preserves_total(db, monkeypatch):
+    allowed = rq.matching_ids(db, rq.RepoFilters())
+    full_ids, _ = sr._readme_match(db, ["langchain"], allowed, rank=True)
+    assert len(full_ids) >= 2
+
+    # Force the BM25 cap below the number of matching chunks; total matching repos must stay exact.
+    monkeypatch.setattr(sr, "README_BM25_LIMIT", 1)
+    capped_ids, _ = sr._readme_match(db, ["langchain"], allowed, rank=True)
+    assert set(capped_ids) == set(full_ids) and len(capped_ids) == len(full_ids)
+
+
+def test_dtos_for_ids_reuses_cached_gain_snapshots(tmp_path, monkeypatch):
+    path = _build_rich_db(tmp_path / "cached_gains.db")
+    conn = connect(path)
+    finish(conn)
+    conn.close()
+
+    db = ReadDb(path)
+    try:
+        cold = rq.dtos_for_ids(db, [1, 2, 3, 4])
+        for days in (1, 7, 30):
+            rq.gain_snapshot(db, days)
+
+        sqls: list[str] = []
+        real_query = db.query
+        monkeypatch.setattr(
+            db, "query", lambda sql, params=(): (sqls.append(sql), real_query(sql, params))[1]
+        )
+        warm = rq.dtos_for_ids(db, [1, 2, 3, 4])
+        assert warm == cold
+        assert all("repo_stats" not in s for s in sqls)
+    finally:
+        db.close()

@@ -148,7 +148,8 @@ def needs_full_search(conn: sqlite3.Connection, settings: Settings,
 
 
 def _store_page(conn: sqlite3.Connection, nodes: list[dict], exclude: tuple[str, ...], day: str,
-                now: str, report: DiscoverReport, *, require_license: bool) -> None:
+                now: str, report: DiscoverReport, *, require_license: bool,
+                snap_state: set[str] | None = None) -> None:
     report.pages += 1
     for node in nodes:
         report.seen += 1
@@ -159,7 +160,7 @@ def _store_page(conn: sqlite3.Connection, nodes: list[dict], exclude: tuple[str,
                             (node["databaseId"],)).fetchone():
                 mark(conn, node["databaseId"], "filtered", now)
             continue
-        if upsert_repo(conn, node, now=now, day=day):
+        if upsert_repo(conn, node, now=now, day=day, snap_state=snap_state):
             report.new += 1
         else:
             report.updated += 1
@@ -172,9 +173,11 @@ def _read_slices(gh: GitHub, conn: sqlite3.Connection, slices: list[tuple[str, s
     only fetch one page at a time; all SQLite writes and cursor commits stay on the main thread."""
     if not slices:
         return
+    snap_state: set[str] = set()
 
     def commit_page(query: str, nodes: list[dict], page: dict) -> tuple[str | None, bool]:
-        _store_page(conn, nodes, exclude, day, now, report, require_license=require_license)
+        _store_page(conn, nodes, exclude, day, now, report, require_license=require_license,
+                    snap_state=snap_state)
         cursor = page.get("endCursor")
         done = not page.get("hasNextPage")
         if persist_slices:
@@ -418,6 +421,7 @@ def refresh(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *, cutoff:
            "AND node_id IS NOT NULL AND (last_seen IS NULL OR last_seen < ?) ORDER BY stars DESC")
     todo = conn.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (cutoff,)).fetchall()
     day, now = today_iso(), now_iso()
+    snap_state: set[str] = set()
     batches = [todo[i:i + REFRESH_BATCH] for i in range(0, len(todo), REFRESH_BATCH)]
 
     def fetch(b: list) -> list:
@@ -436,9 +440,9 @@ def refresh(gh: GitHub, conn: sqlite3.Connection, settings: Settings, *, cutoff:
                 report.filtered += 1
             else:
                 if light:
-                    touch_repo(conn, node, now=now, day=day)
+                    touch_repo(conn, node, now=now, day=day, snap_state=snap_state)
                 else:
-                    upsert_repo(conn, node, now=now, day=day)
+                    upsert_repo(conn, node, now=now, day=day, snap_state=snap_state)
                 report.updated += 1
         conn.commit()
         log(f"refreshed {report.checked}/{len(todo)}")

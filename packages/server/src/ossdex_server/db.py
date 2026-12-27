@@ -249,6 +249,13 @@ class ReadDb:
             "repo_facts", "repo_topics", "repo_signals") and self.meta("facts_ready") == "1")
 
     @property
+    def has_facts_lang_raw(self) -> bool:  # repo_facts includes original-cased language_raw
+        return self.has_facts and self.memo(
+            "has_facts_lang_raw",
+            lambda: "language_raw" in {r[1] for r in self.query("PRAGMA table_info(repo_facts)")},
+        )
+
+    @property
     def has_cjk_fts(self) -> bool:  # trigram FTS5 index over unspaced-script chunks
         def build() -> bool:
             if not (self._has("chunks_cjk", "chunks_cjk_fts") and self.meta("cjk_fts_ready") == "1"):

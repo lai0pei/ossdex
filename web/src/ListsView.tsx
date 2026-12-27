@@ -121,12 +121,16 @@ function Directory({ onChange }: Props) {
   );
 }
 
+const PAGE_STEP = 48;
+
 function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Props) {
   const name = state.focus;
   const [section, setSection] = useState<string | null>(null);
   const [sort, setSort] = useState<InSort>("stars");
   const [search, setSearch] = useState("");
+  const [visibleCount, setVisibleCount] = useState(PAGE_STEP);
   const [similar, setSimilar] = useState<Repo | null>(null);
+  const debouncedSearch = useDebounced(search, 200);
   useEffect(() => {
     setSection(null);
     setSearch("");
@@ -136,9 +140,13 @@ function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Prop
     queryFn: ({ signal }) => fetchExploreListDetail(name, signal),
   });
   const d = query.data;
-  const saved = new Set(savedRepos.map((r) => r.toLowerCase()));
+  const saved = useMemo(() => new Set(savedRepos.map((r) => r.toLowerCase())), [savedRepos]);
   const selected = state.repo.toLowerCase();
-  const needle = search.trim().toLowerCase();
+  const needle = debouncedSearch.trim().toLowerCase();
+
+  useEffect(() => {
+    setVisibleCount(PAGE_STEP);
+  }, [name, section, sort, needle]);
 
   const shown = useMemo(() => {
     let rows = (d?.repos ?? []).filter(
@@ -224,21 +232,34 @@ function Reader({ state, onChange, onOpenRepo, savedRepos, onToggleSaved }: Prop
       ) : shown.length === 0 ? (
         <div className="explore-empty">No repositories match.</div>
       ) : (
-        <div className="explore-posters">
-          {shown.map((r) => (
-            <div key={r.ghr_id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {section === null && r.list_section && <span className="explore-section-tag">{r.list_section}</span>}
-              <PosterCard
-                repo={r}
-                selected={selected === r.full_name.toLowerCase()}
-                saved={saved.has(r.full_name.toLowerCase())}
-                onOpenRepo={onOpenRepo}
-                onToggleSaved={onToggleSaved}
-                onFindSimilar={setSimilar}
-              />
+        <>
+          <div className="explore-posters">
+            {shown.slice(0, visibleCount).map((r) => (
+              <div key={r.ghr_id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {section === null && r.list_section && <span className="explore-section-tag">{r.list_section}</span>}
+                <PosterCard
+                  repo={r}
+                  selected={selected === r.full_name.toLowerCase()}
+                  saved={saved.has(r.full_name.toLowerCase())}
+                  onOpenRepo={onOpenRepo}
+                  onToggleSaved={onToggleSaved}
+                  onFindSimilar={setSimilar}
+                />
+              </div>
+            ))}
+          </div>
+          {shown.length > visibleCount && (
+            <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setVisibleCount((n) => n + PAGE_STEP)}
+              >
+                Show more ({Math.min(PAGE_STEP, shown.length - visibleCount)} of {shown.length - visibleCount} remaining)
+              </button>
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
       {similar && (
         <SimilarSheet

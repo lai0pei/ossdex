@@ -23,6 +23,7 @@ from .repo_query import (
 
 RRF_K = 60
 CANDIDATES = 300
+README_BM25_LIMIT = 2000  # cap BM25 sorting in _readme_match; tail repos rank by stars
 LEXICAL_WEIGHT = 1.0
 POPULARITY_WEIGHT = 0.003  # x log10(stars); 0.005+ beats README-only matches in test_similar (see scripts/golden_search.py)
 NAME_PIN_BOOST = 1.0  # an exact repo-name match always ranks first
@@ -304,8 +305,10 @@ def search(
             )
         else:
             rows = db.query(
-                "SELECT f.rowid AS id, c.ghr_id, c.kind FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-                "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts, 1.0, 3.0) LIMIT ?",
+                "SELECT f.id, c.ghr_id, c.kind "
+                "FROM (SELECT rowid AS id FROM chunks_fts WHERE chunks_fts MATCH ? "
+                "ORDER BY bm25(chunks_fts, 1.0, 3.0) LIMIT ?) f "
+                "JOIN chunks c ON c.id = f.id",
                 (match, CANDIDATES),
             )
         keys = []
@@ -379,20 +382,37 @@ def search(
     q_name = _normalize_query(q).strip().lower()
     if q_name and " " not in q_name and q_name.isascii():
         for name in [q_name, *(a for a in SYNONYMS.get(q_name, ()) if " " not in a)]:
-            pin_sql = (f"SELECT ghr_id, stars FROM {table} r WHERE (r.full_name_lower = ? "
-                       if use_facts else
-                       "SELECT ghr_id, stars FROM repos r WHERE (lower(r.full_name) = ? ")
-            like_col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
-            pinned = None
-            for r in db.query(f"{pin_sql}OR {like_col} LIKE ? ESCAPE '\\') AND {where}",
-                              [name, "%/" + re.sub(r"([%_\\])", r"\\\1", name), *wparams]):
-                if r["ghr_id"] in allowed and (pinned is None or (r["stars"] or 0) > (pinned["stars"] or 0)):
-                    pinned = r
-            if pinned is not None:
-                g = pinned["ghr_id"]
-                repo_score[g] = (repo_score.get(g, 0.0) + NAME_PIN_BOOST
-                                 + 0.01 * math.log10(max(pinned["stars"] or 0, 1)))
-                repo_why.setdefault(g, set()).add("name")
+            like_pat = "%/" + re.sub(r"([%_\\])", r"\\\1", name)
+            if use_facts:
+                # Select ghr_id only so SQLite uses the covering `repo_facts_name` index instead of
+                # scanning all of `repo_facts` to read `stars`.
+                cand_ids = [
+                    r[0]
+                    for r in db.query(
+                        "SELECT r.ghr_id FROM repo_facts r "
+                        "WHERE r.full_name_lower = ? OR r.full_name_lower LIKE ? ESCAPE '\\'",
+                        (name, like_pat),
+                    )
+                    if r[0] in allowed
+                ]
+                cand_stars = _stars_for_ids(db, cand_ids)
+                pinned_id = max(cand_ids, key=lambda gid: cand_stars.get(gid, 0), default=None)
+                pinned_stars = cand_stars.get(pinned_id, 0) if pinned_id is not None else 0
+            else:
+                pinned_id, pinned_stars = None, -1
+                for r in db.query(
+                    "SELECT ghr_id, stars FROM repos r WHERE (lower(r.full_name) = ? "
+                    f"OR lower(r.full_name) LIKE ? ESCAPE '\\') AND {where}",
+                    [name, like_pat, *wparams],
+                ):
+                    if r["ghr_id"] in allowed and (r["stars"] or 0) > pinned_stars:
+                        pinned_id, pinned_stars = r["ghr_id"], r["stars"] or 0
+            if pinned_id is not None:
+                repo_score[pinned_id] = (
+                    repo_score.get(pinned_id, 0.0) + NAME_PIN_BOOST
+                    + 0.01 * math.log10(max(pinned_stars, 1))
+                )
+                repo_why.setdefault(pinned_id, set()).add("name")
 
     stars = _stars_for_ids(db, list(repo_score))
     for g in repo_score:
@@ -788,15 +808,35 @@ def _readme_match(
             match = prepared_fts[0][1]
             best: dict[int, int] = {}
             ranked: list[int] = []
-            for r in db.query(
-                "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-                "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
-                (match,),
-            ):
+            top_rows = db.query(
+                "SELECT f.id, c.ghr_id, c.kind "
+                "FROM (SELECT rowid AS id FROM chunks_fts WHERE chunks_fts MATCH ? "
+                "ORDER BY bm25(chunks_fts) LIMIT ?) f "
+                "JOIN chunks c ON c.id = f.id",
+                (match, README_BM25_LIMIT),
+            )
+            for r in top_rows:
+                if r[2] != "readme":
+                    continue
                 gid = r[1]
                 if gid in allowed and gid not in best:
                     best[gid] = r[0]
                     ranked.append(gid)
+            if len(top_rows) == README_BM25_LIMIT:
+                # More chunks matched than the BM25 cap: append the rest by stars so `total` stays
+                # exact without sorting tens of thousands of chunks by BM25.
+                seen = set(ranked)
+                rest = [
+                    r[0]
+                    for r in db.query(
+                        "SELECT DISTINCT c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
+                        "WHERE chunks_fts MATCH ? AND c.kind = 'readme'",
+                        (match,),
+                    )
+                    if r[0] in allowed and r[0] not in seen
+                ]
+                if rest:
+                    ranked.extend(_sort_ids_covering(db, rest, "stars"))
             return ranked, best
 
         inter = set(allowed)
@@ -818,22 +858,30 @@ def _readme_match(
         if all_frequent:
             return _sort_ids_covering(db, sorted(inter), "stars"), {}
 
-        match_or = fts_query(" ".join(t for t, _ in prepared_fts))
-        if not match_or:
-            return sorted(inter), {}
+        # Rank single-chunk AND matches first by BM25 (bounded), then append cross-chunk / tail
+        # matches from `inter` ordered by stars instead of sorting the entire OR union by BM25.
+        match_and = " AND ".join(m for _, m in prepared_fts)
         best = {}
         ranked = []
         for r in db.query(
-            "SELECT f.rowid AS id, c.ghr_id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid "
-            "WHERE chunks_fts MATCH ? AND c.kind = 'readme' ORDER BY bm25(chunks_fts)",
-            (match_or,),
+            "SELECT f.id, c.ghr_id, c.kind "
+            "FROM (SELECT rowid AS id FROM chunks_fts WHERE chunks_fts MATCH ? "
+            "ORDER BY bm25(chunks_fts) LIMIT ?) f "
+            "JOIN chunks c ON c.id = f.id",
+            (match_and, README_BM25_LIMIT),
         ):
+            if r[2] != "readme":
+                continue
             gid = r[1]
             if gid in inter and gid not in best:
                 best[gid] = r[0]
                 ranked.append(gid)
                 if len(ranked) == len(inter):
                     break
+        if len(ranked) < len(inter):
+            seen = set(ranked)
+            rest = [gid for gid in inter if gid not in seen]
+            ranked.extend(_sort_ids_covering(db, rest, "stars"))
         return ranked, best
 
     # Mixed or pure unspaced-script query: run fast FTS5 terms (rarest first) to narrow candidates,

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import "./poster.css";
 import {
   ActivityDot,
@@ -33,7 +34,7 @@ export function RepoName({ fullName }: { fullName: string }) {
 }
 
 /** Visual editorial poster card for Discover rails and expanded theme grids. */
-export function PosterCard({
+export const PosterCard = memo(function PosterCard({
   repo,
   selected,
   saved,
@@ -176,7 +177,7 @@ export function PosterCard({
       </div>
     </article>
   );
-}
+});
 
 /** Loading placeholder matching the editorial PosterCard dimensions. */
 export function PosterSkeleton() {

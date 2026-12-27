@@ -463,36 +463,6 @@ mark {
   color: var(--accent);
 }
 
-/* Star chart wrapper & axes */
-.star-chart-wrap {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: 1fr auto;
-  gap: 4px 8px;
-  align-items: center;
-}
-
-.chart-y-axis {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  height: 68px;
-  text-align: right;
-}
-
-.chart-x-axis {
-  grid-column: 2;
-  display: flex;
-  justify-content: space-between;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  padding: 2px 4px 0;
-}
-
 .similar-strip-box {
   border-top: 1px solid var(--line);
   padding-top: 14px;
@@ -1987,19 +1957,6 @@ mark {
   transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.gain-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--gain-text);
-  background: var(--gain-bg);
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-variant-numeric: tabular-nums;
-}
-
 .gh-ext-link {
   display: inline-flex;
   align-items: center;
@@ -2378,11 +2335,6 @@ mark {
   font-variant-numeric: tabular-nums;
 }
 
-.trend-box {
-  border-top: 1px solid var(--line);
-  padding-top: 14px;
-}
-
 .section-head {
   display: flex;
   justify-content: space-between;
@@ -2398,38 +2350,6 @@ mark {
 
 .section-title svg {
   color: var(--accent);
-}
-
-.gain-pills {
-  display: flex;
-  gap: 6px;
-}
-
-.star-chart {
-  width: 100%;
-  max-width: 100%;
-  height: 72px;
-  display: block;
-  overflow: visible;
-}
-
-.chart-line {
-  stroke-dasharray: 1;
-  stroke-dashoffset: 0;
-  animation: drawLine 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.chart-area {
-  animation: fadeIn 0.55s ease-out 0.15s both;
-}
-
-.chart-dot {
-  transition: r 0.15s ease;
-  cursor: pointer;
-}
-
-.chart-dot:hover {
-  r: 4.5px;
 }
 
 /* Dedicated README Document Reader Window */
@@ -2566,41 +2486,6 @@ mark {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-}
-
-/* Modal Drawer Growth & Velocity Enhancements */
-.trend-title-group {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.trend-metric-toggle {
-  display: inline-flex;
-  align-items: center;
-  background: var(--panel-subtle);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 2px;
-  gap: 2px;
-}
-
-.trend-toggle-btn {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.trend-toggle-btn.active {
-  background: var(--panel);
-  color: var(--accent);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
 }
 
 .license-advice-box {
@@ -3011,37 +2896,9 @@ mark {
 
 /* Single-Repo Product Idea Brief Box in Drawer */
 .product-brief-box {
-  background: var(--panel-subtle);
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
-  border-radius: 12px;
-  padding: 14px 16px;
-  margin: 14px 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.product-brief-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.product-brief-title-wrap {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.product-brief-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
 }
 
 .product-verdict-pill {
@@ -3064,13 +2921,6 @@ mark {
 .product-verdict-pill.level-restrictive {
   background: rgba(239, 68, 68, 0.12);
   color: #ef4444;
-}
-
-.product-brief-summary {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 0;
-  line-height: 1.45;
 }
 
 .product-signals-grid {
@@ -3172,11 +3022,6 @@ mark {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 4px;
-  padding: 12px;
-  background: var(--panel-subtle);
-  border: 1px solid var(--line);
-  border-radius: 10px;
 }
 
 .prompt-library-head {
@@ -3374,43 +3219,144 @@ mark {
   gap: 5px;
 }
 
-.brief-collapse-wrap {
+/* Quiet inline metadata rows in RepoDrawer */
+.drawer-meta-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.drawer-meta-label {
+  flex: 0 0 56px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.drawer-meta-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  min-width: 0;
+}
+
+.meta-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--muted);
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 0.14s ease;
+}
+
+.meta-link--phrase {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--line-strong) 75%, transparent);
+  text-underline-offset: 2px;
+}
+
+.meta-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: 2px;
+}
+
+/* Unified collapsible sections in RepoDrawer */
+.drawer-fold {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel-subtle);
 }
 
-.brief-collapse-summary {
+.drawer-fold-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 10px 12px;
-  font-size: 12.5px;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--text);
   cursor: pointer;
   user-select: none;
+  list-style: none;
 }
 
-.brief-collapse-summary:hover {
-  color: var(--text);
+.drawer-fold-summary::-webkit-details-marker {
+  display: none;
 }
 
-.brief-collapse-wrap[open] > .product-brief-box {
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 10px 10px;
+.drawer-fold-summary:hover {
+  color: var(--accent);
 }
 
-.prompt-library-title {
-  margin: 0;
+.drawer-fold-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.01em;
+  min-width: 0;
+}
+
+.drawer-fold-title svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.drawer-fold-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drawer-fold-right .product-verdict-pill,
+.drawer-fold-right .drawer-fold-pill {
+  white-space: normal;
+}
+
+.drawer-fold-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.drawer-fold-chev {
+  color: var(--muted);
+  transition: transform 0.16s ease;
+}
+
+.drawer-fold[open] > .drawer-fold-summary .drawer-fold-chev {
+  transform: rotate(180deg);
+}
+
+.drawer-fold-body {
+  border-top: 1px solid var(--line);
+  padding: 12px;
 }
 
 /* One scrolling row of prompt chips; the selected prompt's details show in one card below */

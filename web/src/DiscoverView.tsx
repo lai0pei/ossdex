@@ -224,9 +224,7 @@ function StarTrend({ points }: { points: number[] | undefined }) {
 
 function SpotlightCard({
   picks,
-  index,
-  onCycle,
-  saved,
+  savedSet,
   autoRotate,
   onOpenRepo,
   onToggleSaved,
@@ -234,15 +232,15 @@ function SpotlightCard({
   onOpenTopic,
 }: {
   picks: SpotlightPick[];
-  index: number;
-  onCycle: (nextIndex: number) => void;
-  saved: boolean;
+  savedSet: ReadonlySet<string>;
   autoRotate: boolean;
   onOpenRepo: (fullName: string) => void;
   onToggleSaved: (fullName: string) => void;
   onOpenTheme: (themeKey: string) => void;
   onOpenTopic: (topic: string) => void;
 }) {
+  // Keep rotation state local so the 8s spotlight advance never re-renders the shelves below.
+  const [index, setIndex] = useState(0);
   // Suspend the auto-advance progress animation while offscreen or in a background tab.
   const cardRef = useRef<HTMLElement | null>(null);
   const [offscreen, setOffscreen] = useState(false);
@@ -271,6 +269,7 @@ function SpotlightCard({
   if (!current) return null;
 
   const { shelf, repo } = current;
+  const saved = savedSet.has(repo.full_name);
   const ghUrl = repo.url || `https://github.com/${repo.full_name}`;
   const tier = starTier(repo.stars);
   const topics = (repo.topics ?? []).slice(0, 4);
@@ -299,7 +298,7 @@ function SpotlightCard({
               type="button"
               className="btn discover-spotlight-nav"
               aria-label="Previous spotlight"
-              onClick={() => onCycle((index - 1 + picks.length) % picks.length)}
+              onClick={() => setIndex((i) => (i - 1 + picks.length) % picks.length)}
             >
               <IconChevronLeft size={13} />
             </button>
@@ -310,7 +309,7 @@ function SpotlightCard({
               type="button"
               className="btn discover-spotlight-nav"
               aria-label="Next spotlight"
-              onClick={() => onCycle((index + 1) % picks.length)}
+              onClick={() => setIndex((i) => (i + 1) % picks.length)}
             >
               <IconChevronRight size={13} />
             </button>
@@ -400,7 +399,7 @@ function SpotlightCard({
           className="discover-spotlight-progress"
           aria-hidden="true"
           style={offscreen || tabHidden ? { animationPlayState: "paused" } : undefined}
-          onAnimationEnd={() => onCycle((index + 1) % picks.length)}
+          onAnimationEnd={() => setIndex((i) => (i + 1) % picks.length)}
         />
       )}
     </article>
@@ -526,6 +525,8 @@ function MarqueeRail({
     kick();
   }, [paused, kick]);
 
+  const count = Children.count(children);
+
   useEffect(() => {
     const wrap = wrapRef.current;
     const set = setRef.current;
@@ -564,7 +565,7 @@ function MarqueeRail({
       cancelAnimationFrame(s.raf);
       s.raf = 0;
     };
-  }, [kick, children]);
+  }, [kick, count]);
 
   const step = (dir: -1 | 1) => {
     const first = setRef.current?.firstElementChild as HTMLElement | null;
@@ -577,8 +578,6 @@ function MarqueeRail({
     st.current.hovered = v;
     kick();
   };
-
-  const count = Children.count(children);
 
   return (
     <div
@@ -628,6 +627,7 @@ function DiscoverRail({
   rowIndex,
   paused,
   itemCount,
+  nativeRail,
   children,
 }: {
   label: string;
@@ -635,11 +635,10 @@ function DiscoverRail({
   rowIndex: number;
   paused: boolean;
   itemCount: number;
+  nativeRail: boolean;
   children: ReactNode;
 }) {
-  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const coarse = useMediaQuery("(pointer: coarse)");
-  if (reduced || coarse || itemCount < MARQUEE_MIN_ITEMS) {
+  if (nativeRail || itemCount < MARQUEE_MIN_ITEMS) {
     return (
       <NativeRail label={label} stale={stale}>
         {children}
@@ -660,6 +659,7 @@ function PersonalShelf({
   repos,
   rowIndex,
   paused,
+  nativeRail,
   selectedLower,
   isSaved,
   onOpenRepo,
@@ -673,6 +673,7 @@ function PersonalShelf({
   repos: Repo[];
   rowIndex: number;
   paused: boolean;
+  nativeRail: boolean;
   selectedLower: string;
   isSaved: (fullName: string) => boolean;
   onOpenRepo: (fullName: string) => void;
@@ -696,7 +697,7 @@ function PersonalShelf({
         </div>
         {action && <div className="discover-shelf-actions">{action}</div>}
       </div>
-      <DiscoverRail label={title} stale={false} rowIndex={rowIndex} paused={paused} itemCount={repos.length}>
+      <DiscoverRail label={title} stale={false} rowIndex={rowIndex} paused={paused} itemCount={repos.length} nativeRail={nativeRail}>
         {repos.map((repo) => (
           <PosterCard
             key={repo.ghr_id}
@@ -829,6 +830,8 @@ export default function DiscoverView(props: {
     });
   };
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const nativeRail = reducedMotion || coarsePointer;
   const [similarFor, setSimilarFor] = useState<Repo | null>(null);
   const railsPaused = !motionOn || overlayOpen || Boolean(state.repo) || similarFor !== null;
 
@@ -898,7 +901,6 @@ export default function DiscoverView(props: {
   const [shelfOverrides, setShelfOverrides] = useState<Record<string, DiscoverTheme>>({});
   const [shelfBusy, setShelfBusy] = useState<Record<string, boolean>>({});
   const [shelfError, setShelfError] = useState<Record<string, string>>({});
-  const [spotlightIdx, setSpotlightIdx] = useState(0);
   const [activeJumpKey, setActiveJumpKey] = useState<string>("");
   const shelfCtrlsRef = useRef<Record<string, AbortController>>({});
   const shelfReqIdRef = useRef<Record<string, number>>({});
@@ -914,7 +916,6 @@ export default function DiscoverView(props: {
     setShelfOverrides({});
     setShelfBusy({});
     setShelfError({});
-    setSpotlightIdx(0);
   }, [seed, profile.id, lensKey]);
 
   useEffect(() => {
@@ -1036,7 +1037,8 @@ export default function DiscoverView(props: {
     onChange({ view: "list", theme: "", topics: [n.topic], sort: "gain_7d", languages: state.dlanguages });
 
   const selectedRepoLower = state.repo.toLowerCase();
-  const isSaved = (fullName: string) => savedRepos.includes(fullName);
+  const savedSet = useMemo(() => new Set(savedRepos), [savedRepos]);
+  const isSaved = useCallback((fullName: string) => savedSet.has(fullName), [savedSet]);
   const findSimilar = useCallback((repo: Repo) => setSimilarFor(repo), []);
   const closeSimilar = useCallback(() => setSimilarFor(null), []);
 
@@ -1234,7 +1236,6 @@ export default function DiscoverView(props: {
   }
 
   const loadingInitial = q.isFetching && !data;
-  const activeSpotlight = spotlights[spotlightIdx % Math.max(1, spotlights.length)];
   const nicheList = niches.data ?? [];
   const savedShelf = becauseSaved.data;
   const recentList = recent.data ?? [];
@@ -1336,12 +1337,11 @@ export default function DiscoverView(props: {
         </div>
       )}
 
-      {!loadingInitial && activeSpotlight && (
+      {!loadingInitial && spotlights.length > 0 && (
         <SpotlightCard
+          key={`${seed}-${profile.id}-${lensKey}`}
           picks={spotlights}
-          index={spotlightIdx}
-          onCycle={setSpotlightIdx}
-          saved={isSaved(activeSpotlight.repo.full_name)}
+          savedSet={savedSet}
           autoRotate={motionOn && !reducedMotion && !overlayOpen && !state.repo && similarFor === null}
           onOpenRepo={onOpenRepo}
           onToggleSaved={onToggleSaved}
@@ -1380,6 +1380,7 @@ export default function DiscoverView(props: {
             repos={savedShelf.repos}
             rowIndex={0}
             paused={railsPaused}
+            nativeRail={nativeRail}
             selectedLower={selectedRepoLower}
             isSaved={isSaved}
             onOpenRepo={onOpenRepo}
@@ -1476,6 +1477,7 @@ export default function DiscoverView(props: {
                   rowIndex={shelfIdx}
                   paused={railsPaused}
                   itemCount={Math.min(shelf.items.length, SHELF_CARD_COUNT)}
+                  nativeRail={nativeRail}
                 >
                   {shelf.items.slice(0, SHELF_CARD_COUNT).map((repo) => (
                     <PosterCard
@@ -1529,6 +1531,7 @@ export default function DiscoverView(props: {
             repos={recentList}
             rowIndex={1}
             paused={railsPaused}
+            nativeRail={nativeRail}
             selectedLower={selectedRepoLower}
             isSaved={isSaved}
             onOpenRepo={onOpenRepo}

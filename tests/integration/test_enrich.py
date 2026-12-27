@@ -121,3 +121,23 @@ def test_card_and_prune(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM repo_papers").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM paper_src WHERE ghr_id = 2").fetchone()[0] == 0
     conn.close()
+
+
+def test_enrich_skips_reading_readme_when_sha_unchanged(tmp_path):
+    from ossdex_collector.enrich import money_signals
+
+    conn = connect(tmp_path / "t.db")
+    add_repo(conn, 1, "a/model", readme="hosted version + arxiv.org/abs/2301.00001")
+    conn.commit()
+    assert extract_papers(conn)["scanned"] == 1
+    assert money_signals(conn)["scanned"] == 1
+
+    traced: list[str] = []
+    conn.set_trace_callback(traced.append)
+    try:
+        assert extract_papers(conn)["scanned"] == 0
+        assert money_signals(conn)["scanned"] == 0
+    finally:
+        conn.set_trace_callback(None)
+    assert not any("SELECT readme, readme_sha" in s for s in traced)
+    conn.close()

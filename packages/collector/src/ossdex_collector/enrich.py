@@ -112,15 +112,18 @@ def link_awesome(conn: sqlite3.Connection) -> dict[str, int]:
 def extract_papers(conn: sqlite3.Connection) -> dict[str, int]:
     """Fill `repo_papers` for repos whose README changed since last time (by `readme_sha`)."""
     done = {r[0]: r[1] for r in conn.execute("SELECT ghr_id, readme_sha FROM paper_src")}
-    ids = [r[0] for r in conn.execute(
-        "SELECT ghr_id FROM repos WHERE enrich_status = 'ok' AND readme IS NOT NULL")]
+    todo = [
+        r[0]
+        for r in conn.execute(
+            "SELECT ghr_id, readme_sha FROM repos WHERE enrich_status = 'ok' AND readme IS NOT NULL"
+        )
+        if done.get(r[0]) != (r[1] or "")
+    ]
     scanned = linked = skipped = 0
-    for ghr_id in ids:
+    for ghr_id in todo:
         repo = conn.execute("SELECT readme, readme_sha FROM repos WHERE ghr_id = ?",
                             (ghr_id,)).fetchone()
         sha = repo["readme_sha"] or ""
-        if done.get(ghr_id) == sha:
-            continue
         scanned += 1
         found = arxiv_ids(repo["readme"])
         conn.execute("DELETE FROM repo_papers WHERE ghr_id = ?", (ghr_id,))
@@ -146,15 +149,18 @@ def money_signals(conn: sqlite3.Connection) -> dict[str, int]:
     (`repo_money.funding`) come from discover and are left alone."""
     done = {r[0]: r[1] for r in conn.execute(
         "SELECT ghr_id, readme_sha FROM repo_money WHERE signals IS NOT NULL")}
-    ids = [r[0] for r in conn.execute(
-        "SELECT ghr_id FROM repos WHERE enrich_status = 'ok' AND readme IS NOT NULL")]
+    todo = [
+        r[0]
+        for r in conn.execute(
+            "SELECT ghr_id, readme_sha FROM repos WHERE enrich_status = 'ok' AND readme IS NOT NULL"
+        )
+        if r[0] not in done or done[r[0]] != (r[1] or "")
+    ]
     scanned = tagged = 0
-    for ghr_id in ids:
+    for ghr_id in todo:
         repo = conn.execute("SELECT readme, readme_sha FROM repos WHERE ghr_id = ?",
                             (ghr_id,)).fetchone()
         sha = repo["readme_sha"] or ""
-        if ghr_id in done and done[ghr_id] == sha:
-            continue
         scanned += 1
         tags = money_tags(repo["readme"])
         tagged += bool(tags)

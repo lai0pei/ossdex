@@ -310,18 +310,19 @@ def matching_ids(db: ReadDb, f: RepoFilters) -> set[int] | frozenset[int]:
 
 
 def _order_by(sort: str, anchor: str | None) -> tuple[str, list]:
-    exprs = {
-        "stars": ("r.stars DESC", []),
-        "forks": ("r.forks DESC", []),
-        "pushed": ("r.pushed_at DESC", []),
-        "created": ("r.created_at DESC", []),
-        "oldest": ("r.created_at ASC", []),
-    }
-    for days in (1, 7, 30):
-        ok = window_ok(anchor, days)
-        exprs[f"gain_{days}d"] = (f"{gain_expr(days)} DESC", [anchor]) if ok else ("NULL", [])
-    expr, params = exprs.get(sort, exprs["stars"])
-    return f"{expr} NULLS LAST, r.stars DESC, r.ghr_id", params
+    # SQLite DESC already puts NULLs last; omitting `NULLS LAST` lets SQLite satisfy ORDER BY
+    # directly from the `repo_facts_*` covering indexes instead of a full-table temp sort.
+    if sort in ("forks", "pushed", "created"):
+        col = {"forks": "r.forks", "pushed": "r.pushed_at", "created": "r.created_at"}[sort]
+        return f"{col} DESC, r.stars DESC, r.ghr_id", []
+    if sort == "oldest":
+        return "r.created_at ASC NULLS LAST, r.stars DESC, r.ghr_id", []
+    days = _gain_days(sort)
+    if days is not None:
+        if window_ok(anchor, days):
+            return f"{gain_expr(days)} DESC NULLS LAST, r.stars DESC, r.ghr_id", [anchor]
+        return "r.stars DESC, r.ghr_id", []
+    return "r.stars DESC, r.ghr_id", []
 
 
 def _topics(raw: str | None) -> list[str]:
@@ -337,10 +338,12 @@ REPO_COLS = ("r.ghr_id, r.full_name, r.url, r.description, r.language, r.topics,
              "(r.readme IS NOT NULL) AS has_readme")
 
 
-def _select_cols(anchor: str | None) -> tuple[str, list]:
+def _select_cols(
+    anchor: str | None, *, skip_gains: frozenset[int] = frozenset()
+) -> tuple[str, list]:
     cols, params = [REPO_COLS], []
     for days in (1, 7, 30):
-        if window_ok(anchor, days):
+        if days not in skip_gains and window_ok(anchor, days):
             cols.append(f"{gain_expr(days)} AS g{days}")
             params.append(anchor)
         else:
@@ -375,7 +378,8 @@ def enrich_dtos(db: ReadDb, dtos: list[dict]) -> list[dict]:
     # 1. Sparkline points: recent star history per repo (up to 14 latest snapshots)
     sparklines: dict[int, list[int]] = {gid: [] for gid in gids}
     rows = db.query(
-        f"SELECT ghr_id, day, stars FROM repo_stats WHERE ghr_id IN ({marks}) AND stars IS NOT NULL ORDER BY day ASC",
+        f"SELECT ghr_id, day, stars FROM repo_stats WHERE ghr_id IN ({marks}) "
+        "AND stars IS NOT NULL ORDER BY ghr_id, day ASC",
         gids,
     )
     series: dict[int, list[tuple[str, object]]] = {gid: [] for gid in gids}
@@ -441,6 +445,23 @@ def list_repos(db: ReadDb, f: RepoFilters, sort: str = "stars", page: int = 1,
                 page_ids = list(snap.ranked[start:start + page_size])
             elif not allowed:
                 return {"items": [], "total": 0, "mode": "list"}
+            elif len(allowed) <= 500:
+                allowed_list = list(allowed)
+                marks = ",".join("?" * len(allowed_list))
+                stars = {
+                    r[0]: r[1] or 0
+                    for r in db.query(
+                        f"SELECT ghr_id, stars FROM {table} WHERE ghr_id IN ({marks})",
+                        allowed_list,
+                    )
+                }
+                gains = snap.gains
+                matched = sorted(
+                    allowed_list,
+                    key=lambda gid: (gid not in gains, -gains.get(gid, 0), -stars.get(gid, 0), gid),
+                )
+                total = len(matched)
+                page_ids = matched[start:start + page_size]
             else:
                 matched = [gid for gid in snap.ranked if gid in allowed]
                 total = len(matched)
@@ -488,14 +509,49 @@ def list_repos(db: ReadDb, f: RepoFilters, sort: str = "stars", page: int = 1,
         total = db.scalar(f"SELECT COUNT(*) FROM repo_facts r WHERE {where}", params) or 0
         if total == 0:
             return {"items": [], "total": 0, "mode": "list"}
-        order, oparams = _order_by(sort, anchor)
-        page_ids = [
-            r[0]
-            for r in db.query(
-                f"SELECT r.ghr_id FROM repo_facts r WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                params + oparams + [page_size, start],
+        if sort == "oldest":
+            # Keep NULL created_at last while letting SQLite use the `repo_facts_created` index.
+            nn_where = (
+                f"({where}) AND r.created_at IS NOT NULL"
+                if where != "1 = 1"
+                else "r.created_at IS NOT NULL"
             )
-        ]
+            page_ids = [
+                r[0]
+                for r in db.query(
+                    f"SELECT r.ghr_id FROM repo_facts r WHERE {nn_where} "
+                    "ORDER BY r.created_at ASC, r.stars DESC, r.ghr_id LIMIT ? OFFSET ?",
+                    params + [page_size, start],
+                )
+            ]
+            if len(page_ids) < page_size:
+                nn_total = (
+                    db.scalar(f"SELECT COUNT(*) FROM repo_facts r WHERE {nn_where}", params) or 0
+                )
+                null_where = (
+                    f"({where}) AND r.created_at IS NULL"
+                    if where != "1 = 1"
+                    else "r.created_at IS NULL"
+                )
+                null_offset = max(0, start - nn_total)
+                null_limit = page_size - len(page_ids)
+                page_ids.extend(
+                    r[0]
+                    for r in db.query(
+                        f"SELECT r.ghr_id FROM repo_facts r WHERE {null_where} "
+                        "ORDER BY r.stars DESC, r.ghr_id LIMIT ? OFFSET ?",
+                        params + [null_limit, null_offset],
+                    )
+                )
+        else:
+            order, oparams = _order_by(sort, anchor)
+            page_ids = [
+                r[0]
+                for r in db.query(
+                    f"SELECT r.ghr_id FROM repo_facts r WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    params + oparams + [page_size, start],
+                )
+            ]
         dtos = enrich_dtos(db, dtos_for_ids(db, page_ids))
         return {"items": dtos, "total": total, "mode": "list"}
 
@@ -515,7 +571,14 @@ def dtos_for_ids(db: ReadDb, ids: list[int], f: RepoFilters | None = None) -> li
     """DTOs for the given repos, in the order given."""
     if not ids:
         return []
-    cols, cparams = _select_cols(db.latest_day())
+    anchor = db.latest_day()
+    cached_snaps: dict[int, GainSnapshot] = {}
+    for days in (1, 7, 30):
+        if window_ok(anchor, days):
+            snap = gain_snapshot(db, days, cached_only=True)
+            if snap is not None:
+                cached_snaps[days] = snap
+    cols, cparams = _select_cols(anchor, skip_gains=frozenset(cached_snaps))
     by_id = {}
     for i in range(0, len(ids), 500):
         part = ids[i:i + 500]
@@ -523,7 +586,13 @@ def dtos_for_ids(db: ReadDb, ids: list[int], f: RepoFilters | None = None) -> li
                         cparams + part)
         for r in rows:
             by_id[r["ghr_id"]] = r
-    return rows_to_dtos([by_id[i] for i in ids if i in by_id])
+    dtos = rows_to_dtos([by_id[i] for i in ids if i in by_id])
+    if cached_snaps:
+        for dto in dtos:
+            gid = dto["ghr_id"]
+            for days, snap in cached_snaps.items():
+                dto[f"gain_{days}d"] = snap.gains.get(gid)
+    return dtos
 
 
 def _facet_counts(
@@ -1605,7 +1674,13 @@ def _explore_data(db: ReadDb) -> dict:
 
 
 def _build_explore(db: ReadDb) -> dict:
-    if db.has_facts:
+    use_lang_raw = db.has_facts_lang_raw
+    if use_lang_raw:
+        sql = (
+            "SELECT ghr_id, full_name, stars, language, topics, pushed_at, license, language_raw "
+            "FROM repo_facts"
+        )
+    elif db.has_facts:
         sql = "SELECT ghr_id, full_name, stars, language, topics, pushed_at, license FROM repo_facts"
     else:
         sql = ("SELECT ghr_id, full_name, stars, lower(language), topics, pushed_at, license "
@@ -1617,23 +1692,24 @@ def _build_explore(db: ReadDb) -> dict:
     gains = snap.gains if snap else {}
     # id -> (name, stars, language (lowercase), topics, active, permissive, gain_7d)
     rows: dict[int, tuple] = {}
-    for gid, name, stars, lang, topics, pushed, lic in db.query(sql):
+    spellings: dict[str, Counter] = {}
+    for rec in db.query(sql):
+        gid, name, stars, lang, topics, pushed, lic = rec[:7]
         rows[gid] = (
             name, stars or 0, lang or None,
             tuple(sorted({t.lower() for t in _topics(topics) if t})),
             bool(pushed) and pushed[:10] >= cutoff, license_kind(lic) == "permissive",
             gains.get(gid, 0),
         )
-    # canonical display casing: the most frequent spelling per lowercase language
-    # No VISIBLE filter on purpose: it would force a row lookup per repo in the wide `repos` table
-    # (seconds on a big database) while this only needs counts to pick a spelling, so the
-    # covering `repos_language` index alone answers it.
-    spellings: dict[str, Counter] = {}
-    for lang, n in db.query(
-        "SELECT language, COUNT(*) FROM repos WHERE language IS NOT NULL "
-        "AND language <> '' GROUP BY language"
-    ):
-        spellings.setdefault(lang.lower(), Counter())[lang] += n
+        if use_lang_raw and lang and rec[7]:
+            spellings.setdefault(lang, Counter())[rec[7]] += 1
+    if not use_lang_raw:
+        # Fallback for older databases whose `repo_facts` lacks `language_raw`.
+        for lang, n in db.query(
+            "SELECT language, COUNT(*) FROM repos WHERE language IS NOT NULL "
+            "AND language <> '' GROUP BY language"
+        ):
+            spellings.setdefault(lang.lower(), Counter())[lang] += n
     display = {k: min(c, key=lambda s: (-c[s], s.isupper(), s)) for k, c in spellings.items()}
 
     def top_repos(ids, n):

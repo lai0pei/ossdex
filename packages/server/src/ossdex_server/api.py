@@ -33,6 +33,9 @@ log = logging.getLogger("ossdex.api")
 WARM_BUDGET = 60  # seconds the cache warmup may spend on one step (visitors get 5)
 WARM_RETRY = 60  # seconds before a failed warmup tries again
 LANG_HUB_PAGE = 24  # repos on a language hub page (web/src/LanguagesView.tsx HUB_PAGE)
+WARM_HUB_TOPICS = 15  # cap per-worker hub pre-warming so startup doesn't thrash CPU or LRU cache
+WARM_HUB_LANGUAGES = 15
+WARM_HUB_LISTS = 5
 
 WARM_SEARCH_TERMS = (
     "agent",
@@ -191,7 +194,7 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                 hub_steps.append(("/api/trending", f"since={since}&limit=50&backfill=1",
                                   lambda s=since: rq.trending(db, s, 50, True)))
             hub_steps.append(("/api/discover/niches", "limit=8", lambda: rq.discover_niches(db, limit=8)))
-            for c in explore["topics"]["items"]:
+            for c in explore["topics"]["items"][:WARM_HUB_TOPICS]:
                 t = c["topic"]
                 hub_steps.append((
                     "/api/repos", urlencode({"page": 1, "page_size": 48, "topics": t, "sort": "gain_7d"}),
@@ -199,15 +202,18 @@ def create_app(settings: Settings | None = None, *, toolbox: Toolbox | None = No
                 hub_steps.append((
                     "/api/explore/topics", urlencode({"q": t, "focus": t, "limit": 5}),
                     lambda t=t: rq.explore_topics(db, q=t, focus=t, limit=5)))
-            for c in explore["languages"]["items"]:
-                if c["repos"] >= LANG_HUB_PAGE:  # only languages that fill a hub page
-                    lang = c["language"]
-                    hub_steps.append((
-                        "/api/repos", urlencode({"languages": lang, "page_size": LANG_HUB_PAGE,
-                                   "sort": "gain_7d"}),
-                        lambda lang=lang: rq.list_repos(
-                            db, rq.RepoFilters(languages=[lang]), "gain_7d", 1, LANG_HUB_PAGE)))
-            for c in explore["lists"]["items"]:
+            warm_langs = [
+                c["language"]
+                for c in explore["languages"]["items"]
+                if c["repos"] >= LANG_HUB_PAGE
+            ]
+            for lang in warm_langs[:WARM_HUB_LANGUAGES]:
+                hub_steps.append((
+                    "/api/repos", urlencode({"languages": lang, "page_size": LANG_HUB_PAGE,
+                               "sort": "gain_7d"}),
+                    lambda lang=lang: rq.list_repos(
+                        db, rq.RepoFilters(languages=[lang]), "gain_7d", 1, LANG_HUB_PAGE)))
+            for c in explore["lists"]["items"][:WARM_HUB_LISTS]:
                 full = c["full_name"]
                 hub_steps.append((f"/api/explore/lists/{full}", "",
                                   lambda full=full: rq.explore_list_detail(db, full) or {}))

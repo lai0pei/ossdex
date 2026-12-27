@@ -136,7 +136,7 @@ export default function App() {
     queryKey: ["facets", effectiveFacetKey],
     queryFn: ({ signal }) => fetchFacets(new URLSearchParams(effectiveFacetKey), signal),
     placeholderData: keepPreviousData,
-    enabled: !inTrending,
+    enabled: !inTrending && !inExplore,
   });
   const openRepo = useCallback(
     (repo: string) => {

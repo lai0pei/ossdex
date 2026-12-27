@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import { fetchRepo, fetchSimilar, isTransient } from "./api";
 import { fmtStars, OwnerAvatar } from "./RepoList";
 import { useElapsed } from "./loading";
-import type { RepoTypeId, StarPoint } from "./types";
+import type { RepoTypeId } from "./types";
 import { agoWithDate, langColor } from "./ago";
 import { analyzeSingleRepo } from "./ideaAnalysis";
 import {
@@ -16,7 +16,6 @@ import {
 } from "./promptLibrary";
 import {
   IconActivity,
-  IconAward,
   IconBookmark,
   IconBookOpen,
   IconCheck,
@@ -29,11 +28,11 @@ import {
   IconFork,
   IconGitHub,
   IconGlobe,
+  IconHash,
   IconLoader,
   IconShieldCheck,
   IconSparkles,
   IconStar,
-  IconTrendingUp,
   IconX,
 } from "./icons";
 
@@ -48,15 +47,6 @@ const KIND_NOTES: Record<string, string> = {
 
 const OVERRIDES_KEY = "ossdex.repoTypeOverrides";
 const MAX_OVERRIDES = 200;
-const COLLAPSED_BRIEF_TYPES = new Set<RepoTypeId>([
-  "learning",
-  "knowledge",
-  "game",
-  "end_user_app",
-  "browser_extension",
-  "dataset",
-  "research",
-]);
 
 function readTypeOverrides(): Record<string, RepoTypeId> {
   try {
@@ -81,57 +71,6 @@ function writeTypeOverride(repoName: string, typeId: RepoTypeId | null): Record<
     /* ignore storage quota errors */
   }
   return bounded;
-}
-
-function TrendChart({ points, metric }: { points: StarPoint[]; metric: "stars" | "forks" }) {
-  const pts = points.filter((p) => (metric === "stars" ? p.stars != null : p.forks != null));
-  if (pts.length < 2) return null;
-  const w = 560;
-  const h = 76;
-  const vals = pts.map((p) => (metric === "stars" ? (p.stars as number) : (p.forks as number)));
-  const lo = Math.min(...vals);
-  const hi = Math.max(...vals);
-  const x = (i: number) => (i / (pts.length - 1)) * (w - 16) + 8;
-  const y = (v: number) => (hi === lo ? h / 2 : h - 14 - ((v - lo) / (hi - lo || 1)) * (h - 26));
-  const linePath = pts.map((_, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(vals[i]).toFixed(1)}`).join(" ");
-  const areaPath = `${linePath} L${x(pts.length - 1).toFixed(1)},${h} L${x(0).toFixed(1)},${h} Z`;
-
-  return (
-    <div className="star-chart-wrap">
-      <div className="chart-y-axis">
-        <span>{fmtStars(hi)}</span>
-        <span>{fmtStars(lo)}</span>
-      </div>
-      <svg className="star-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${metric} history from ${lo} to ${hi}`}>
-        <defs>
-          <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        <path className="chart-area" d={areaPath} fill="url(#trendGrad)" />
-        <path
-          className="chart-line"
-          pathLength={1}
-          d={linePath}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {pts.map((p, i) => (
-          <circle key={p.day} className="chart-dot" cx={x(i)} cy={y(vals[i])} r="3" fill="var(--accent)">
-            <title>{`${p.day}: ${vals[i].toLocaleString()} ${metric}`}</title>
-          </circle>
-        ))}
-      </svg>
-      <div className="chart-x-axis">
-        <span>{pts[0].day}</span>
-        <span>{pts[pts.length - 1].day}</span>
-      </div>
-    </div>
-  );
 }
 
 export default function RepoDrawer({
@@ -172,7 +111,6 @@ export default function RepoDrawer({
         : "Loading…"
       : null;
   const similar = useQuery({ queryKey: ["repo", name, "similar"], queryFn: () => fetchSimilar(name) });
-  const [chartMetric, setChartMetric] = useState<"stars" | "forks">("stars");
   const [copiedSlug, setCopiedSlug] = useState(false);
   const [copiedTemplateId, setCopiedTemplateId] = useState<string | null>(null);
   const [selectedPromptId, setSelectedPromptId] = useState<string>("explain-plain-words");
@@ -188,6 +126,7 @@ export default function RepoDrawer({
 
   useEffect(() => {
     setShowTypeMenu(false);
+    setShowPromptPreview(false);
   }, [name]);
 
   useEffect(() => {
@@ -229,7 +168,6 @@ export default function RepoDrawer({
     };
   }, [onClose]);
 
-  const hasStarHistory = r && (r.history.filter((p) => p.stars != null).length >= 2 || r.gain_1d != null || r.gain_7d != null);
   const [owner, repoSlug] = name.includes("/") ? name.split("/", 2) : ["", name];
 
   // Rewrite relative markdown image / link URLs so they point to GitHub
@@ -395,7 +333,6 @@ export default function RepoDrawer({
                 ageYears && r.stars ? Math.round(r.stars / Math.max(parseFloat(ageYears), 0.5)) : null;
               const kindAdvice = r.license_kind ? KIND_NOTES[r.license_kind] : KIND_NOTES.none;
               const idea = analyzeSingleRepo(r, effectiveType);
-              const collapseBrief = COLLAPSED_BRIEF_TYPES.has(effectiveType);
               const otherCount = promptGroups.otherByType.reduce((sum, g) => sum + g.prompts.length, 0);
               const detectedMeta = r.repo_type;
               const typeTooltip = overrideType
@@ -404,72 +341,32 @@ export default function RepoDrawer({
                   ? `Detected as ${detectedMeta.label} (${Math.round(detectedMeta.confidence * 100)}% confidence${detectedMeta.evidence.length ? ` · ${detectedMeta.evidence.join("; ")}` : ""}). Click to override.`
                   : "Click to choose repo type";
 
-              const briefContent = (
-                <section className="product-brief-box">
-                  <div className="product-brief-header">
-                    <div className="product-brief-title-wrap">
-                      <span className="product-brief-badge">
-                        <IconSparkles size={13} />
-                        <span>Product Idea Brief</span>
-                      </span>
-                      <span className={`product-verdict-pill level-${idea.licensePosture.level}`}>
-                        {idea.licensePosture.badge}
-                      </span>
-                    </div>
+              const lists = r.lists ?? [];
+              const signals = r.money?.signals ?? [];
+              const papers = r.papers ?? [];
+              const metaSummary = [
+                r.topics.length ? `${r.topics.length} ${r.topics.length === 1 ? "topic" : "topics"}` : "",
+                lists.length ? `${lists.length} ${lists.length === 1 ? "list" : "lists"}` : "",
+                signals.length ? `${signals.length} ${signals.length === 1 ? "signal" : "signals"}` : "",
+                papers.length ? `${papers.length} ${papers.length === 1 ? "paper" : "papers"}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+
+              const renderMetaRow = <T,>(
+                label: string,
+                items: T[],
+                renderItem: (item: T) => ReactNode,
+                title?: string,
+              ) => {
+                if (items.length === 0) return null;
+                return (
+                  <div className="drawer-meta-row" title={title}>
+                    <span className="drawer-meta-label">{label}</span>
+                    <div className="drawer-meta-links">{items.map(renderItem)}</div>
                   </div>
-
-                  <p className="product-brief-summary">{idea.licensePosture.summary}</p>
-
-                  <details className="brief-fold">
-                    <summary>Signals ({2 + (idea.businessPrecedents.length > 0 ? 1 : 0)})</summary>
-                    <div className="product-signals-grid">
-                      <div className="product-signal-item">
-                        <span className="signal-item-label">Deployment Signal</span>
-                        <span className="signal-item-val">{idea.deploymentSignal}</span>
-                      </div>
-                      <div className="product-signal-item">
-                        <span className="signal-item-label">Velocity</span>
-                        <span className="signal-item-val">{idea.velocitySignal}</span>
-                      </div>
-                      {idea.businessPrecedents.length > 0 && (
-                        <div className="product-signal-item">
-                          <span className="signal-item-label">Precedents</span>
-                          <span className="signal-item-val">{idea.businessPrecedents.join(", ")}</span>
-                        </div>
-                      )}
-                    </div>
-                  </details>
-
-                  <details className="brief-fold">
-                    <summary>Product angles ({idea.playbooks.length})</summary>
-                    <div className="playbooks-grid">
-                      {idea.playbooks.map((p) => (
-                        <div key={p.title} className="playbook-card">
-                          <div className="playbook-head">
-                            <span className="playbook-name">{p.title}</span>
-                            <span className={`playbook-type type-${p.type}`}>{p.type}</span>
-                          </div>
-                          <p className="playbook-desc">{p.description}</p>
-                          <p className="playbook-rationale">
-                            <strong>Why:</strong> {p.rationale}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-
-                  {idea.risks.length > 0 && (
-                    <details className="brief-fold risk">
-                      <summary>Risks ({idea.risks.length})</summary>
-                      <ul className="risks-list">
-                        {idea.risks.map((risk, i) => (
-                          <li key={i}>{risk}</li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </section>
-              );
+                );
+              };
 
               return (
                 <>
@@ -549,354 +446,377 @@ export default function RepoDrawer({
                     )}
                   </div>
 
-                  {/* License Guidance Callout */}
-                  <div className="license-advice-box">
-                    <div className="lic-advice-header">
-                      <IconShieldCheck size={14} />
-                      <span>{collapseBrief ? "License & Usage" : "Commercial & SaaS Use Guidance"}</span>
-                    </div>
-                    <p className="lic-advice-text">{kindAdvice}</p>
-                  </div>
-
-                  {/* Tailored AI Prompt Library (decoupled from business brief) */}
-                  <section className="prompt-library-box" aria-label="Prompts for your AI">
-                    <div className="prompt-library-head">
-                      <div className="prompt-library-head-text">
-                        <h4 className="prompt-library-title">
-                          <IconSparkles size={14} />
-                          <span>Prompts for your AI</span>
-                        </h4>
-                        <span className="muted small">
-                          Copy a tailored prompt for {r.full_name} into Claude, ChatGPT or Gemini.
+                  {metaSummary && (
+                    <details key={`meta-${name}`} className="drawer-fold">
+                      <summary className="drawer-fold-summary">
+                        <span className="drawer-fold-title">
+                          <IconHash size={13} />
+                          <span>Tags & Lists</span>
                         </span>
+                        <span className="drawer-fold-right">
+                          <span className="drawer-fold-pill">{metaSummary}</span>
+                          <IconChevronDown size={13} className="drawer-fold-chev" />
+                        </span>
+                      </summary>
+
+                      <div className="drawer-fold-body">
+                        <div className="drawer-meta-rows">
+                          {renderMetaRow("Topics", r.topics, (t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              className="meta-link"
+                              onClick={() => {
+                                if (onFilterTopic) {
+                                  onFilterTopic(t);
+                                  onClose();
+                                }
+                              }}
+                              title={`Filter by topic #${t}`}
+                            >
+                              #{t}
+                            </button>
+                          ))}
+                          {renderMetaRow("Lists", lists, (l) => (
+                            <button
+                              key={l.list}
+                              type="button"
+                              className="meta-link meta-link--phrase"
+                              onClick={() => {
+                                if (onFilterList) {
+                                  onFilterList(l.list);
+                                  onClose();
+                                }
+                              }}
+                              title={`Listed in ${l.list}${l.section ? ` › ${l.section}` : ""}. Click to filter by this list`}
+                            >
+                              {l.list.split("/").pop()}
+                              {l.section ? ` · ${l.section}` : ""}
+                            </button>
+                          ))}
+                          {renderMetaRow(
+                            "Signals",
+                            signals,
+                            (m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                className="meta-link meta-link--phrase"
+                                onClick={() => {
+                                  if (onFilterMoney) {
+                                    onFilterMoney(m);
+                                    onClose();
+                                  }
+                                }}
+                              >
+                                {m.replace("_", " ")}
+                              </button>
+                            ),
+                            "Business-model hints read from the README and funding links: companies already pay for services around this project",
+                          )}
+                          {renderMetaRow("Papers", papers, (p) => (
+                            <a
+                              key={p.arxiv_id}
+                              className="meta-link meta-link--phrase"
+                              href={p.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="The README links to this paper"
+                            >
+                              <span>{p.title ?? `arXiv:${p.arxiv_id}`}</span>
+                              <IconExternal size={10} />
+                            </a>
+                          ))}
+                        </div>
                       </div>
+                    </details>
+                  )}
 
-                      <div className="repo-type-wrap">
-                        <button
-                          type="button"
-                          className={`repo-type-chip ${overrideType ? "overridden" : ""}`}
-                          title={typeTooltip}
-                          aria-expanded={showTypeMenu}
-                          onClick={() => setShowTypeMenu((v) => !v)}
-                        >
-                          <span>
-                            {overrideType ? "Type" : "Detected"}:{" "}
-                            <strong>{REPO_TYPE_LABEL[effectiveType]}</strong>
-                          </span>
-                          <IconChevronDown size={11} />
-                        </button>
+                  {/* Tailored AI Prompt Library (folded by default) */}
+                  <details key={`prompts-${name}`} className="drawer-fold">
+                    <summary className="drawer-fold-summary">
+                      <span className="drawer-fold-title">
+                        <IconSparkles size={13} />
+                        <span>Prompts for your AI</span>
+                      </span>
+                      <span className="drawer-fold-right">
+                        <span className="drawer-fold-pill">{REPO_TYPE_LABEL[effectiveType]}</span>
+                        <IconChevronDown size={13} className="drawer-fold-chev" />
+                      </span>
+                    </summary>
 
-                        {showTypeMenu && (
-                          <>
-                            <div className="repo-type-backdrop" onClick={() => setShowTypeMenu(false)} />
-                            <div className="repo-type-menu" role="menu" aria-label="Override repository type">
-                              <div className="repo-type-menu-head">
-                                <span>Tailor prompts for repo type</span>
-                                {detectedMeta && detectedMeta.evidence.length > 0 && (
-                                  <span className="repo-type-evidence">
-                                    Signals: {detectedMeta.evidence.slice(0, 3).join(" · ")}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="repo-type-menu-list">
-                                {REPO_TYPE_OPTIONS.map((opt) => {
-                                  const active = effectiveType === opt.id;
-                                  return (
+                    <div className="drawer-fold-body">
+                      <section className="prompt-library-box" aria-label="Prompts for your AI">
+                        <div className="prompt-library-head">
+                          <div className="prompt-library-head-text">
+                            <span className="muted small">
+                              Copy a tailored prompt for {r.full_name} into Claude, ChatGPT or Gemini.
+                            </span>
+                          </div>
+
+                          <div className="repo-type-wrap">
+                            <button
+                              type="button"
+                              className={`repo-type-chip ${overrideType ? "overridden" : ""}`}
+                              title={typeTooltip}
+                              aria-expanded={showTypeMenu}
+                              onClick={() => setShowTypeMenu((v) => !v)}
+                            >
+                              <span>
+                                {overrideType ? "Type" : "Detected"}:{" "}
+                                <strong>{REPO_TYPE_LABEL[effectiveType]}</strong>
+                              </span>
+                              <IconChevronDown size={11} />
+                            </button>
+
+                            {showTypeMenu && (
+                              <>
+                                <div className="repo-type-backdrop" onClick={() => setShowTypeMenu(false)} />
+                                <div className="repo-type-menu" role="menu" aria-label="Override repository type">
+                                  <div className="repo-type-menu-head">
+                                    <span>Tailor prompts for repo type</span>
+                                    {detectedMeta && detectedMeta.evidence.length > 0 && (
+                                      <span className="repo-type-evidence">
+                                        Signals: {detectedMeta.evidence.slice(0, 3).join(" · ")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="repo-type-menu-list">
+                                    {REPO_TYPE_OPTIONS.map((opt) => {
+                                      const active = effectiveType === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          role="menuitemradio"
+                                          aria-checked={active}
+                                          className={`repo-type-option ${active ? "active" : ""}`}
+                                          onClick={() => {
+                                            const nextVal = opt.id === detectedType ? null : opt.id;
+                                            setTypeOverrides(writeTypeOverride(repoKey, nextVal));
+                                            setShowTypeMenu(false);
+                                          }}
+                                        >
+                                          <span>{opt.label}</span>
+                                          {active && <IconCheck size={12} />}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  {overrideType && (
                                     <button
-                                      key={opt.id}
                                       type="button"
-                                      role="menuitemradio"
-                                      aria-checked={active}
-                                      className={`repo-type-option ${active ? "active" : ""}`}
+                                      className="repo-type-reset"
                                       onClick={() => {
-                                        const nextVal = opt.id === detectedType ? null : opt.id;
-                                        setTypeOverrides(writeTypeOverride(repoKey, nextVal));
+                                        setTypeOverrides(writeTypeOverride(repoKey, null));
                                         setShowTypeMenu(false);
                                       }}
                                     >
-                                      <span>{opt.label}</span>
-                                      {active && <IconCheck size={12} />}
+                                      Reset to detected ({REPO_TYPE_LABEL[detectedType]})
                                     </button>
-                                  );
-                                })}
-                              </div>
-                              {overrideType && (
-                                <button
-                                  type="button"
-                                  className="repo-type-reset"
-                                  onClick={() => {
-                                    setTypeOverrides(writeTypeOverride(repoKey, null));
-                                    setShowTypeMenu(false);
-                                  }}
-                                >
-                                  Reset to detected ({REPO_TYPE_LABEL[detectedType]})
-                                </button>
-                              )}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="prompt-chip-row" role="group" aria-label="Recommended prompt templates">
-                      {promptGroups.recommended.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          className="prompt-chip"
-                          aria-pressed={selectedTemplate.id === tpl.id}
-                          title={tpl.title}
-                          onClick={() => setSelectedPromptId(tpl.id)}
-                        >
-                          {tpl.badge}
-                        </button>
-                      ))}
-                      {promptGroups.recommended.length > 0 && promptGroups.general.length > 0 && (
-                        <span className="prompt-chip-sep" aria-hidden="true" />
-                      )}
-                      {promptGroups.general.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          className="prompt-chip prompt-chip--general"
-                          aria-pressed={selectedTemplate.id === tpl.id}
-                          title={tpl.title}
-                          onClick={() => setSelectedPromptId(tpl.id)}
-                        >
-                          {tpl.badge}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="prompt-card selected">
-                      <div className="prompt-card-head">
-                        <span className="prompt-card-title">{selectedTemplate.title}</span>
-                        <span className="prompt-card-badge">{selectedTemplate.category}</span>
-                      </div>
-                      <p className="prompt-card-summary">{selectedTemplate.summary}</p>
-                      <div className="prompt-tool-tags">
-                        {selectedTemplate.toolsUsed.map((t) => (
-                          <span key={t} className="prompt-tool-tag font-mono">
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="prompt-card-actions">
-                        <button
-                          type="button"
-                          className="btn-subtle small-btn prompt-copy-primary"
-                          onClick={() => copyPromptById(selectedTemplate.id)}
-                        >
-                          {copiedTemplateId === selectedTemplate.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                          <span>{copiedTemplateId === selectedTemplate.id ? "Copied" : "Copy prompt"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn-subtle small-btn ${showPromptPreview ? "active" : ""}`}
-                          onClick={() => setShowPromptPreview((v) => !v)}
-                        >
-                          <IconFileText size={12} />
-                          <span>{showPromptPreview ? "Hide preview" : "Preview"}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {showPromptPreview && (
-                      <div className="prompt-preview-drawer">
-                        <div className="preview-drawer-head">
-                          <span className="preview-title">
-                            <IconCode size={13} />
-                            <span>
-                              Live Prompt Preview: <strong>{selectedTemplate.title}</strong>
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            className="icon-btn small-btn"
-                            onClick={() => setShowPromptPreview(false)}
-                            title="Close preview"
-                          >
-                            <IconX size={12} />
-                          </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
                         </div>
-                        <pre className="prompt-preview-code">
-                          {selectedTemplate.generate({ repo: r, analysis: idea, overrideType: effectiveType })}
-                        </pre>
-                      </div>
-                    )}
 
-                    {otherCount > 0 && (
-                      <details className="more-prompts-fold">
-                        <summary>More prompts ({otherCount})</summary>
-                        <div className="more-prompts-groups">
-                          {promptGroups.otherByType.map((grp) => (
-                            <div key={grp.typeId} className="more-prompts-group">
-                              <span className="more-prompts-group-label">{grp.label}</span>
-                              <div className="more-prompts-chip-wrap">
-                                {grp.prompts.map((tpl) => (
-                                  <button
-                                    key={tpl.id}
-                                    type="button"
-                                    className="prompt-chip"
-                                    aria-pressed={selectedTemplate.id === tpl.id}
-                                    title={tpl.title}
-                                    onClick={() => setSelectedPromptId(tpl.id)}
-                                  >
-                                    {tpl.badge}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
+                        <div className="prompt-chip-row" role="group" aria-label="Recommended prompt templates">
+                          {promptGroups.recommended.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className="prompt-chip"
+                              aria-pressed={selectedTemplate.id === tpl.id}
+                              title={tpl.title}
+                              onClick={() => setSelectedPromptId(tpl.id)}
+                            >
+                              {tpl.badge}
+                            </button>
+                          ))}
+                          {promptGroups.recommended.length > 0 && promptGroups.general.length > 0 && (
+                            <span className="prompt-chip-sep" aria-hidden="true" />
+                          )}
+                          {promptGroups.general.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className="prompt-chip prompt-chip--general"
+                              aria-pressed={selectedTemplate.id === tpl.id}
+                              title={tpl.title}
+                              onClick={() => setSelectedPromptId(tpl.id)}
+                            >
+                              {tpl.badge}
+                            </button>
                           ))}
                         </div>
-                      </details>
-                    )}
-                  </section>
 
-                  {/* Product Idea Brief & Strategy: collapsed for non-SaaS repo types */}
-                  {collapseBrief ? (
-                    <details className="brief-collapse-wrap">
-                      <summary className="brief-collapse-summary">
+                        <div className="prompt-card selected">
+                          <div className="prompt-card-head">
+                            <span className="prompt-card-title">{selectedTemplate.title}</span>
+                            <span className="prompt-card-badge">{selectedTemplate.category}</span>
+                          </div>
+                          <p className="prompt-card-summary">{selectedTemplate.summary}</p>
+                          <div className="prompt-tool-tags">
+                            {selectedTemplate.toolsUsed.map((t) => (
+                              <span key={t} className="prompt-tool-tag font-mono">
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="prompt-card-actions">
+                            <button
+                              type="button"
+                              className="btn-subtle small-btn prompt-copy-primary"
+                              onClick={() => copyPromptById(selectedTemplate.id)}
+                            >
+                              {copiedTemplateId === selectedTemplate.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                              <span>{copiedTemplateId === selectedTemplate.id ? "Copied" : "Copy prompt"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn-subtle small-btn ${showPromptPreview ? "active" : ""}`}
+                              onClick={() => setShowPromptPreview((v) => !v)}
+                            >
+                              <IconFileText size={12} />
+                              <span>{showPromptPreview ? "Hide preview" : "Preview"}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {showPromptPreview && (
+                          <div className="prompt-preview-drawer">
+                            <div className="preview-drawer-head">
+                              <span className="preview-title">
+                                <IconCode size={13} />
+                                <span>
+                                  Live Prompt Preview: <strong>{selectedTemplate.title}</strong>
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className="icon-btn small-btn"
+                                onClick={() => setShowPromptPreview(false)}
+                                title="Close preview"
+                              >
+                                <IconX size={12} />
+                              </button>
+                            </div>
+                            <pre className="prompt-preview-code">
+                              {selectedTemplate.generate({ repo: r, analysis: idea, overrideType: effectiveType })}
+                            </pre>
+                          </div>
+                        )}
+
+                        {otherCount > 0 && (
+                          <details className="more-prompts-fold">
+                            <summary>More prompts ({otherCount})</summary>
+                            <div className="more-prompts-groups">
+                              {promptGroups.otherByType.map((grp) => (
+                                <div key={grp.typeId} className="more-prompts-group">
+                                  <span className="more-prompts-group-label">{grp.label}</span>
+                                  <div className="more-prompts-chip-wrap">
+                                    {grp.prompts.map((tpl) => (
+                                      <button
+                                        key={tpl.id}
+                                        type="button"
+                                        className="prompt-chip"
+                                        aria-pressed={selectedTemplate.id === tpl.id}
+                                        title={tpl.title}
+                                        onClick={() => setSelectedPromptId(tpl.id)}
+                                      >
+                                        {tpl.badge}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </section>
+                    </div>
+                  </details>
+
+                  {/* Product Idea Brief & License Guidance (folded by default) */}
+                  <details key={`brief-${name}`} className="drawer-fold">
+                    <summary className="drawer-fold-summary">
+                      <span className="drawer-fold-title">
                         <IconSparkles size={13} />
-                        <span>Thinking of building a business on this?</span>
-                      </summary>
-                      {briefContent}
-                    </details>
-                  ) : (
-                    briefContent
-                  )}
+                        <span>Product Idea Brief</span>
+                      </span>
+                      <span className="drawer-fold-right">
+                        <span className={`product-verdict-pill level-${idea.licensePosture.level}`}>
+                          {idea.licensePosture.badge}
+                        </span>
+                        <IconChevronDown size={13} className="drawer-fold-chev" />
+                      </span>
+                    </summary>
+
+                    <div className="drawer-fold-body">
+                      <section className="product-brief-box">
+                        <div className="license-advice-box">
+                          <div className="lic-advice-header">
+                            <IconShieldCheck size={14} />
+                            <span>License & Commercial Guidance</span>
+                          </div>
+                          <p className="lic-advice-text">{kindAdvice}</p>
+                        </div>
+
+                        <details className="brief-fold">
+                          <summary>Signals ({2 + (idea.businessPrecedents.length > 0 ? 1 : 0)})</summary>
+                          <div className="product-signals-grid">
+                            <div className="product-signal-item">
+                              <span className="signal-item-label">Deployment Signal</span>
+                              <span className="signal-item-val">{idea.deploymentSignal}</span>
+                            </div>
+                            <div className="product-signal-item">
+                              <span className="signal-item-label">Velocity</span>
+                              <span className="signal-item-val">{idea.velocitySignal}</span>
+                            </div>
+                            {idea.businessPrecedents.length > 0 && (
+                              <div className="product-signal-item">
+                                <span className="signal-item-label">Precedents</span>
+                                <span className="signal-item-val">{idea.businessPrecedents.join(", ")}</span>
+                              </div>
+                            )}
+                          </div>
+                        </details>
+
+                        <details className="brief-fold">
+                          <summary>Product angles ({idea.playbooks.length})</summary>
+                          <div className="playbooks-grid">
+                            {idea.playbooks.map((p) => (
+                              <div key={p.title} className="playbook-card">
+                                <div className="playbook-head">
+                                  <span className="playbook-name">{p.title}</span>
+                                  <span className={`playbook-type type-${p.type}`}>{p.type}</span>
+                                </div>
+                                <p className="playbook-desc">{p.description}</p>
+                                <p className="playbook-rationale">
+                                  <strong>Why:</strong> {p.rationale}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+
+                        {idea.risks.length > 0 && (
+                          <details className="brief-fold risk">
+                            <summary>Risks ({idea.risks.length})</summary>
+                            <ul className="risks-list">
+                              {idea.risks.map((risk, i) => (
+                                <li key={i}>{risk}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </section>
+                    </div>
+                  </details>
                 </>
               );
             })()}
-
-            {(r.lists?.length ?? 0) > 0 && (
-              <div className="chips">
-                {r.lists!.map((l) => (
-                  <button
-                    key={l.list}
-                    type="button"
-                    className="chip clickable"
-                    onClick={() => {
-                      if (onFilterList) {
-                        onFilterList(l.list);
-                        onClose();
-                      }
-                    }}
-                    title={`Listed in ${l.list}${l.section ? ` › ${l.section}` : ""}. Click to filter by this list`}
-                  >
-                    <IconAward size={12} />
-                    <span>
-                      {l.list.split("/").pop()}
-                      {l.section ? ` · ${l.section}` : ""}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {r.money && (r.money.signals.length > 0 || r.money.funding.length > 0) && (
-              <div className="chips" title="Business-model hints read from the README and funding links: companies already pay for services around this project">
-                {r.money.signals.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className="chip clickable"
-                    onClick={() => {
-                      if (onFilterMoney) {
-                        onFilterMoney(m);
-                        onClose();
-                      }
-                    }}
-                  >
-                    <IconSparkles size={11} />
-                    <span>{m.replace("_", " ")}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {(r.papers?.length ?? 0) > 0 && (
-              <div className="chips">
-                {r.papers!.map((p) => (
-                  <a
-                    key={p.arxiv_id}
-                    className="chip clickable"
-                    href={p.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="The README links to this paper"
-                  >
-                    <IconFileText size={12} />
-                    <span>{p.title ?? `arXiv:${p.arxiv_id}`}</span>
-                  </a>
-                ))}
-              </div>
-            )}
-
-            {r.topics.length > 0 && (
-              <div className="chips">
-                {r.topics.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    className="chip topic clickable"
-                    onClick={() => {
-                      if (onFilterTopic) {
-                        onFilterTopic(t);
-                        onClose();
-                      }
-                    }}
-                    title={`Filter by topic #${t}`}
-                  >
-                    #{t}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {hasStarHistory && (
-              <section className="trend-box">
-                <div className="section-head">
-                  <div className="trend-title-group">
-                    <h3 className="section-title">
-                      <IconTrendingUp size={14} />
-                      <span>History & Velocity</span>
-                    </h3>
-                    <div className="trend-metric-toggle">
-                      <button
-                        type="button"
-                        className={`trend-toggle-btn ${chartMetric === "stars" ? "active" : ""}`}
-                        onClick={() => setChartMetric("stars")}
-                      >
-                        Stars
-                      </button>
-                      <button
-                        type="button"
-                        className={`trend-toggle-btn ${chartMetric === "forks" ? "active" : ""}`}
-                        onClick={() => setChartMetric("forks")}
-                      >
-                        Forks
-                      </button>
-                    </div>
-                  </div>
-                  <div className="gain-pills">
-                    {r.gain_1d != null && r.gain_1d !== 0 && (
-                      <span className="gain-badge">
-                        <IconTrendingUp size={11} />
-                        <span>{r.gain_1d > 0 ? "+" : ""}{r.gain_1d.toLocaleString()} (1d)</span>
-                      </span>
-                    )}
-                    {r.gain_7d != null && r.gain_7d !== 0 && (
-                      <span className="gain-badge">
-                        <IconTrendingUp size={11} />
-                        <span>{r.gain_7d > 0 ? "+" : ""}{r.gain_7d.toLocaleString()} (7d)</span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <TrendChart points={r.history} metric={chartMetric} />
-              </section>
-            )}
 
             {(r.tracked_forks?.length ?? 0) > 0 && (
               <section className="similar-strip-box">
