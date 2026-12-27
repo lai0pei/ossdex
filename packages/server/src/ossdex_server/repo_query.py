@@ -261,7 +261,9 @@ def where_clause(
         params += [x.lower() for x in f.names]
     if f.owner:
         col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
-        # TODO(human): keep only repos whose `col` belongs to f.owner (append to parts and params)
+        # Every "owner/..." name sorts between "owner/" and "owner0" ("0" follows "/"), so the name index applies.
+        parts.append(f"({col} >= ? AND {col} < ?)")
+        params += [f"{f.owner.lower()}/", f"{f.owner.lower()}0"]
     if f.in_lists:
         parts.append("EXISTS (SELECT 1 FROM repo_lists rl JOIN repos l ON l.ghr_id = rl.list_id "
                      f"WHERE rl.ghr_id = r.ghr_id AND lower(l.full_name) IN ({','.join('?' * len(f.in_lists))}))")
