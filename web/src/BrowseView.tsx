@@ -207,7 +207,7 @@ export default function BrowseView(props: {
 
           <span className="browse-count muted small font-mono" aria-live="polite">
             {props.resultCount !== undefined
-              ? `${props.resultCount.toLocaleString()} ${searching || advCount > 0 || s.names.length > 0 ? "matching " : ""}repositories`
+              ? `${props.resultCount.toLocaleString()} ${searching || advCount > 0 || s.names.length > 0 || s.owner ? "matching " : ""}repositories`
               : props.totalRepos !== undefined
                 ? `${props.totalRepos.toLocaleString()} repositories`
                 : ""}

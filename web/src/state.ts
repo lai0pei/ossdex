@@ -22,6 +22,7 @@ export interface ListState {
   license_kinds: string[];
   names: string[];
   money: string[]; // business-model hints: hosted_cloud, enterprise, pricing, support_consulting, sponsors
+  owner: string; // only this GitHub user's or organization's repos
   in_lists: string[]; // Awesome lists (owner/repo) the repo must be in
   min_stars: string;
   max_stars: string;
@@ -77,6 +78,7 @@ export const DEFAULTS: ListState = {
   license_kinds: [],
   names: [],
   in_lists: [],
+  owner: "",
   money: [],
   min_stars: "",
   max_stars: "",
@@ -102,7 +104,7 @@ const LISTS = ["within", "languages", "topics", "licenses", "license_kinds", "na
 const BOOLS = ["readme", "with_readme", "licensed_only", "mentions_paper", "trended", "dpermissive", "dactive"] as const;
 const LIST_PARAMS = [
   "q", "within", "readme", "sort", "page",
-  "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money",
+  "languages", "topics", "licenses", "license_kinds", "names", "in_lists", "money", "owner",
   "min_stars", "max_stars", "min_forks", "max_forks",
   "created_after", "pushed_after", "pushed_before",
   "with_readme", "mentions_paper", "trended", "licensed_only", "min_gain", "gain_days",
@@ -192,14 +194,14 @@ export function facetFilters(s: ListState): URLSearchParams {
 
 export function useListState(): [ListState, (patch: Partial<ListState>, resetPage?: boolean) => void] {
   const [state, setState] = useState<ListState>(() => parse(window.location.search));
-  const prevNavRef = useRef({ view: state.view, theme: state.theme, focus: state.focus });
+  const prevNavRef = useRef({ view: state.view, theme: state.theme, focus: state.focus, owner: state.owner });
   const dirtyRef = useRef(false);
 
   useEffect(() => {
     const onPop = () => {
       dirtyRef.current = false;
       const next = parse(window.location.search);
-      prevNavRef.current = { view: next.view, theme: next.theme, focus: next.focus };
+      prevNavRef.current = { view: next.view, theme: next.theme, focus: next.focus, owner: next.owner };
       setState(next);
     };
     window.addEventListener("popstate", onPop);
@@ -208,12 +210,12 @@ export function useListState(): [ListState, (patch: Partial<ListState>, resetPag
 
   useEffect(() => {
     const prevNav = prevNavRef.current;
-    prevNavRef.current = { view: state.view, theme: state.theme, focus: state.focus };
+    prevNavRef.current = { view: state.view, theme: state.theme, focus: state.focus, owner: state.owner };
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     const qs = serialize(state, true).toString();
     const url = qs ? `?${qs}` : window.location.pathname;
-    if (state.view !== prevNav.view || state.theme !== prevNav.theme || state.focus !== prevNav.focus) {
+    if (state.view !== prevNav.view || state.theme !== prevNav.theme || state.focus !== prevNav.focus || state.owner !== prevNav.owner) {
       window.history.pushState(null, "", url);
     } else {
       window.history.replaceState(null, "", url);

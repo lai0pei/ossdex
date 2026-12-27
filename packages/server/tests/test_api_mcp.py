@@ -136,6 +136,16 @@ def test_pagination_and_names_filter(client):
     assert {i["full_name"] for i in r["items"]} == {"acme/rag-kit", "acme/rust-db"}
 
 
+def test_owner_filter(client):
+    def found(owner):
+        items = client.get("/api/repos", params={"owner": owner}).json()["items"]
+        return {i["full_name"] for i in items}
+
+    assert found("Acme") == {"acme/golang-api", "acme/langchain-agent", "acme/rag-kit", "acme/rust-db"}
+    assert found("acm") == set()  # a whole owner, not a prefix of one
+    assert found("foo") == {"foo/vector-search"}
+
+
 def test_facets_and_detail(client):
     f = client.get("/api/facets", params={"languages": ["rust"]}).json()
     assert {x["value"] for x in f["topics"]} == {"rust", "database"}

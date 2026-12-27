@@ -63,6 +63,7 @@ def filters_dep(
     names: Annotated[list[str], Query()] = [],  # noqa: B006
     license_kinds: Annotated[list[str], Query()] = [],  # noqa: B006
     in_lists: Annotated[list[str], Query()] = [],  # noqa: B006
+    owner: str = "",
     mentions_paper: bool = False,
     trended: bool = False,
     money: Annotated[list[str], Query()] = [],  # noqa: B006

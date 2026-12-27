@@ -857,6 +857,9 @@ export function ActiveFilters(props: { state: ListState; onChange: Patch; savedR
           clear: () => onChange({ names: [] }),
         }]
       : []),
+    ...(s.owner
+      ? [{ key: "owner", kind: "other" as const, label: `${s.owner}/*`, clear: () => onChange({ owner: "" }) }]
+      : []),
     ...s.topics.map((v) => ({
       key: `topic-${v}`,
       kind: "topic" as const,

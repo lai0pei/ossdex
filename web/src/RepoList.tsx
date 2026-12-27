@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Repo, RepoPage } from "./types";
-import type { ListState } from "./state";
+import { DEFAULTS, type ListState } from "./state";
 import { agoWithDate, langColor } from "./ago";
 import {
   IconBookmark,
@@ -352,7 +352,23 @@ export function RepoRow(props: {
       <div className="rt-cell rt-num rt-rank" role="cell">{props.rank}</div>
 
       <div className="rt-cell rt-repo" role="cell">
-        <OwnerAvatar owner={owner} size={36} />
+        {owner && indexed ? (
+          <button
+            type="button"
+            className="rt-owner-btn"
+            title={`Show all ${owner}/* repositories`}
+            aria-label={`Show all ${owner} repositories`}
+            disabled={blocked}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange({ ...DEFAULTS, view: "list", owner, profile: s.profile, tsince: s.tsince, seed: s.seed });
+            }}
+          >
+            <OwnerAvatar owner={owner} size={36} />
+          </button>
+        ) : (
+          <OwnerAvatar owner={owner} size={36} />
+        )}
         <div className="rt-identity">
           <div className="rt-name-row">
             <a

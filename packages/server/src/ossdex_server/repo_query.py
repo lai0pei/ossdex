@@ -49,6 +49,7 @@ class RepoFilters(BaseModel):
     min_gain: int | None = Field(None, description="Stars gained over `gain_days` must be at least this (rising repos). Needs a few days of collected history.")
     gain_days: GainDays = Field(7, description="Window for min_gain (1 for daily, 7 for weekly, 30 for monthly).")
     names: list[str] = Field(default_factory=list, max_length=50, description="Restrict to these owner/repo names.")
+    owner: str = Field("", max_length=100, description="Only repos of this GitHub user or organization, e.g. 'laravel'. Case-insensitive.")
     in_lists: list[str] = Field(default_factory=list, max_length=50, description="Only repos listed in any of these Awesome lists (owner/repo of the list, e.g. ['vinta/awesome-python']). Use facets() 'lists' to see the ones present.")
     money: list[str] = Field(default_factory=list, max_length=50, description="Only repos with any of these business-model hints: hosted_cloud, enterprise, pricing, support_consulting (from the README) or sponsors (lists funding links). They show companies already pay for services around the project. See facets() 'money'.")
     mentions_paper: bool = Field(False, description="Only repos whose README links to an arXiv paper. This means the README mentions a paper, not that the repo implements it.")
@@ -258,6 +259,9 @@ def where_clause(
         col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
         parts.append(f"{col} IN ({','.join('?' * len(f.names))})")
         params += [x.lower() for x in f.names]
+    if f.owner:
+        col = "r.full_name_lower" if use_facts else "lower(r.full_name)"
+        # TODO(human): keep only repos whose `col` belongs to f.owner (append to parts and params)
     if f.in_lists:
         parts.append("EXISTS (SELECT 1 FROM repo_lists rl JOIN repos l ON l.ghr_id = rl.list_id "
                      f"WHERE rl.ghr_id = r.ghr_id AND lower(l.full_name) IN ({','.join('?' * len(f.in_lists))}))")

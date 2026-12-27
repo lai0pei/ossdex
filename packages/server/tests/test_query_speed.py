@@ -101,6 +101,7 @@ def test_facts_tables_match_legacy_queries_identically(tmp_path):
             rq.RepoFilters(min_gain=100, gain_days=7),
             rq.RepoFilters(names=["acme/golang-api", "acme/rag-kit"]),
             rq.RepoFilters(in_lists=["vinta/awesome-python"]),
+            rq.RepoFilters(owner="Acme"),
             rq.RepoFilters(mentions_paper=True),
             rq.RepoFilters(trended=True),
             rq.RepoFilters(money=["enterprise"]),

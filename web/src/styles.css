@@ -1217,6 +1217,15 @@ mark {
   gap: 10px;
 }
 
+.rt-owner-btn {
+  display: flex;
+  flex-shrink: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
 .rt-identity {
   min-width: 0;
   flex: 1;
@@ -2797,6 +2806,9 @@ mark {
     left: 12px;
     top: 12px;
   }
+  /* the button takes the gutter, so it adds no flex gap before the name */
+  .rt-repo .rt-owner-btn { position: absolute; left: 12px; top: 12px; }
+  .rt-repo .rt-owner-btn :is(.owner-avatar, .avatar-fallback) { position: static; }
   .rt-repo { order: 0; flex: 1 1 calc(100% - 90px); min-width: 0; }
   .rt-actions { order: 1; align-self: flex-start; }
   .rt-rank,
